@@ -79,6 +79,17 @@ class PixelRegion:
         if self.left < 0 or self.top < 0 or self.width <= 0 or self.height <= 0:
             raise ValueError(f"invalid pixel region {self}")
 
+    def even(self) -> PixelRegion:
+        """The smallest region with even edges that contains this one.
+
+        ffmpeg's crop filter silently rounds sizes (and, depending on how the decoder was
+        set up, offsets) down to the chroma grid of 4:2:0 video. A crop that is already on
+        that grid comes out exactly as asked.
+        """
+        return PixelRegion(
+            self.left & ~1, self.top & ~1, (self.right + 1) & ~1, (self.bottom + 1) & ~1
+        )
+
 
 def probe(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> VideoInfo:
     exe = ffprobe or find_tool("ffprobe")
@@ -122,7 +133,11 @@ def read_roi_frames(
     if fps <= 0:
         raise ValueError("fps must be positive")
     exe = ffmpeg or find_tool("ffmpeg")
-    crop = f"crop={region.width}:{region.height}:{region.left}:{region.top}"
+    # Crop on the chroma grid and cut the requested region out in numpy: an odd crop gets
+    # rounded by ffmpeg, and a frame size that differs from what we read shears every frame.
+    outer = region.even()
+    dx, dy = region.left - outer.left, region.top - outer.top
+    crop = f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1"
     args = [exe, "-v", "error", "-nostdin"]
     if hwaccel:
         args += ["-hwaccel", hwaccel]
@@ -132,21 +147,23 @@ def read_roi_frames(
         "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ]  # fmt: skip
 
-    frame_bytes = region.width * region.height
+    frame_bytes = outer.width * outer.height
     # stderr goes to a temp file, not a pipe: a damaged recording can make ffmpeg print an
     # error per frame, and a full stderr pipe would block it while we wait on stdout.
     with tempfile.TemporaryFile() as err_file:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err_file)
         assert proc.stdout is not None
         finished = False
+        leftover = 0
         try:
             index = 0
             while True:
                 chunk = proc.stdout.read(frame_bytes)
                 if len(chunk) < frame_bytes:
+                    leftover = len(chunk)
                     break
-                frame = np.frombuffer(chunk, dtype=np.uint8).reshape(region.height, region.width)
-                yield index / fps, frame
+                full = np.frombuffer(chunk, dtype=np.uint8).reshape(outer.height, outer.width)
+                yield index / fps, full[dy : dy + region.height, dx : dx + region.width]
                 index += 1
             finished = True
         finally:
@@ -159,6 +176,11 @@ def read_roi_frames(
             lines = err_file.read().decode("utf-8", "replace").strip().splitlines()
             detail = lines[-1] if lines else f"exit code {code}"
             raise MediaError(f"ffmpeg failed reading {path}: {detail}")
+        if leftover:
+            raise MediaError(
+                f"ffmpeg output for {path} does not split into {outer.width}x{outer.height} "
+                f"frames ({leftover} bytes left over): frame size mismatch"
+            )
 
 
 def extract_frame(

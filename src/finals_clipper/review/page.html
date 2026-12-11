@@ -33,6 +33,10 @@
   #mini { height: 56px; background: var(--panel); border-radius: 6px; margin-top: 8px; }
   aside { background: var(--panel); border-radius: 6px; padding: 14px; display: flex;
           flex-direction: column; gap: 12px; min-height: 0; }
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); padding: 8px 10px 12px; }
+    video { max-height: 45vh; }
+  }
   .title { font-size: 18px; font-weight: 600; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .chip { background: #262a32; border-radius: 12px; padding: 2px 10px; cursor: pointer;

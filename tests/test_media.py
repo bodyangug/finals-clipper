@@ -63,6 +63,12 @@ def test_pixel_region_validation() -> None:
         PixelRegion(10, 10, 10, 20)
 
 
+def test_pixel_region_even_contains_the_original() -> None:
+    assert PixelRegion(973, 893, 1434, 1066).even() == PixelRegion(972, 892, 1434, 1066)
+    assert PixelRegion(10, 20, 110, 70).even() == PixelRegion(10, 20, 110, 70)
+    assert PixelRegion(1, 1, 2, 2).even() == PixelRegion(0, 0, 2, 2)
+
+
 def test_copy_cut_is_lossless_and_never_overwrites() -> None:
     args = copy_cut_args("ffmpeg", Path("in.mkv"), Path("out.mp4"), 10.0, 25.5)
     assert args[args.index("-ss") + 1] == "10.000"

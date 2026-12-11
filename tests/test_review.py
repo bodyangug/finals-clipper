@@ -16,6 +16,7 @@ import pytest
 
 from finals_clipper.config import Roi
 from finals_clipper.events import EventType
+from finals_clipper.media import PixelRegion, extract_frame, read_roi_frames
 from finals_clipper.review.scan import ScanOptions, find_events, scan_video
 from finals_clipper.review.server import ReviewApp, parse_range, start_server
 from finals_clipper.review.store import (
@@ -307,6 +308,19 @@ def synthetic_video(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Pat
         check=True,
     )
     return video, template
+
+
+@needs_ffmpeg
+def test_odd_roi_frames_match_the_decoded_frame(synthetic_video: tuple[Path, Path]) -> None:
+    # Regression: ffmpeg rounds an odd crop of 4:2:0 video, which sheared every frame read.
+    video, _ = synthetic_video
+    region = PixelRegion(517, 377, 768, 453)  # odd left/top/width/height, popup inside
+    at = 4.0
+    frame = next(f for t, f in read_roi_frames(video, region, fps=30) if t >= at)
+    full = cv2.cvtColor(extract_frame(video, at), cv2.COLOR_BGR2GRAY)
+    expected = full[region.top : region.bottom, region.left : region.right]
+    assert frame.shape == expected.shape == (76, 251)
+    assert np.abs(frame.astype(int) - expected.astype(int)).mean() < 3
 
 
 @needs_ffmpeg
