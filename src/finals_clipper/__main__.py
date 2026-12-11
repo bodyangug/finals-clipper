@@ -1,35 +1,168 @@
-"""Command-line entry point: `uv run finals-clipper` or `uv run python -m finals_clipper`."""
+"""Command-line entry point: `uv run finals-clipper <command>`.
+
+Commands:
+  check       validate config.toml and print a summary
+  calibrate   cut a template and its search region from a recording or a screenshot
+  review      find candidate events in a recording and confirm them in the browser
+"""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
-from finals_clipper.config import AppConfig, ConfigError, load_config
+from finals_clipper.config import AppConfig, ConfigError, Roi, load_config
+from finals_clipper.events import EventType
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="finals-clipper", description=__doc__)
-    parser.add_argument(
-        "--config", type=Path, default=Path("config.toml"), help="path to config.toml"
+    parser = argparse.ArgumentParser(
+        prog="finals-clipper", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    parser.add_argument(
-        "--check", action="store_true", help="validate the config, print a summary and exit"
-    )
-    args = parser.parse_args(argv)
+    parser.add_argument("--config", type=Path, default=Path("config.toml"), help="config.toml")
+    sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("check", help="validate the config and print a summary")
+
+    cal = sub.add_parser("calibrate", help="cut a template and its search region (ROI)")
+    cal.add_argument("source", type=Path, help="recording (.mkv/.mp4) or screenshot (.png/.jpg)")
+    cal.add_argument("--at", help="moment in the video where the popup is visible, e.g. 10:21")
+    cal.add_argument("--event", type=EventType, default=EventType.ELIMINATION)
+    cal.add_argument("--out", type=Path, help="template file (default: templates/<event>.png)")
+
+    rev = sub.add_parser("review", help="find candidates in a recording and review them")
+    rev.add_argument("video", type=Path)
+    rev.add_argument("--event", type=EventType, default=EventType.ELIMINATION)
+    rev.add_argument("--rescan", action="store_true", help="scan again (old answers are backed up)")
+    rev.add_argument("--template", type=Path, action="append", help="override config templates")
+    rev.add_argument("--roi", help="override config ROI: x,y,w,h in screen fractions")
+    rev.add_argument("--threshold", type=float, help="candidate threshold (default: uncertain_low)")
+    rev.add_argument("--fps", type=float, default=30.0, help="frames analysed per second")
+    rev.add_argument("--pre", type=float, default=8.0, help="seconds shown before an event")
+    rev.add_argument("--post", type=float, default=4.0, help="seconds shown after an event")
+    rev.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
+    rev.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
+    rev.add_argument("--no-browser", action="store_true", help="do not open the browser")
+
+    args = parser.parse_args(argv)
     try:
-        config = load_config(args.config)
+        if args.command == "check":
+            config = load_config(args.config)
+            print(summary(config))
+            return 0
+        if args.command == "calibrate":
+            return cmd_calibrate(args)
+        return cmd_review(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
-    print(summary(config))
-    if args.check:
-        return 0
-    print("live mode is not implemented yet (phase 3); use --check", file=sys.stderr)
-    return 1
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    from finals_clipper.calibrate import CalibrationCancelledError, calibrate, parse_time, roi_toml
+
+    out: Path = args.out or Path("templates") / f"{args.event.value}.png"
+    at_s = parse_time(args.at) if args.at else None
+    try:
+        roi = calibrate(args.source, at_s, out, args.event.value)
+    except CalibrationCancelledError:
+        print("cancelled")
+        return 1
+    print(f"\ntemplate saved: {out}\n\nPut this into config.toml:\n")
+    print(roi_toml(args.event.value, roi))
+    print(f'[detection.{args.event.value}]\ntemplates = ["{out.as_posix()}"]')
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    from finals_clipper.media import MediaError
+    from finals_clipper.review.scan import ScanOptions, scan_video
+    from finals_clipper.review.server import serve
+    from finals_clipper.review.store import SESSION_FILE, ReviewSession, review_dir_for
+
+    video: Path = args.video.resolve()
+    if not video.is_file():
+        raise ValueError(f"video not found: {video}")
+    review_dir = review_dir_for(video)
+    session_file = review_dir / SESSION_FILE
+
+    if session_file.exists() and not args.rescan:
+        existing = ReviewSession.load(session_file)
+        if Path(existing.video.path) != video:
+            raise ValueError(f"{session_file} belongs to {existing.video.path}; use --rescan")
+        print(f"resuming review in {review_dir}", flush=True)
+    else:
+        if session_file.exists():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = session_file.with_name(f"review.{stamp}.json")
+            session_file.replace(backup)
+            print(f"previous answers backed up to {backup.name}")
+        config = load_config(args.config)
+        options = ScanOptions.from_config(
+            config,
+            args.event,
+            roi=parse_roi(args.roi) if args.roi else None,
+            templates=args.template,
+            candidate_threshold=args.threshold,
+            fps=args.fps,
+            pre_roll_s=args.pre,
+            post_roll_s=args.post,
+            hwaccel=args.hwaccel,
+        )
+        try:
+            session = scan_video(video, review_dir, options, progress=ProgressPrinter())
+        except MediaError as exc:
+            raise ValueError(str(exc)) from exc
+        print(f"\n{len(session.candidates)} candidates; review files in {review_dir}", flush=True)
+
+    serve(review_dir, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
+def parse_roi(text: str) -> Roi:
+    try:
+        x, y, w, h = (float(v) for v in text.split(","))
+    except ValueError:
+        raise ValueError(f"--roi expects x,y,w,h, got {text!r}") from None
+    return Roi(x=x, y=y, w=w, h=h)
+
+
+class ProgressPrinter:
+    """One self-updating console line per stage."""
+
+    def __init__(self) -> None:
+        self._started = time.monotonic()
+        self._last_print = 0.0
+        self._stage = ""
+
+    def __call__(self, stage: str, done: float, total: float) -> None:
+        now = time.monotonic()
+        if stage != self._stage:
+            if self._stage:
+                print()
+            self._stage, self._started = stage, now
+        if now - self._last_print < 0.25 and done < total:
+            return
+        self._last_print = now
+        if stage == "scan":
+            speed = done / max(now - self._started, 1e-6)
+            pct = 100 * done / total if total else 0
+            line = f"scanning {_clock(done)} / {_clock(total)} ({pct:3.0f}%), {speed:.0f}x realtime"
+        else:
+            line = f"cutting segments {int(done)}/{int(total)}"
+        print(f"\r{line:<70}", end="", flush=True)
+
+
+def _clock(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
 def summary(config: AppConfig) -> str:

@@ -8,6 +8,8 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
     "pydantic>=2.14.4",
 ]
 
@@ -45,13 +47,20 @@ select = [
     "RUF",
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["finals_clipper", "conftest"]
+
 [tool.ruff.lint.per-file-ignores]
 # Tests favour plain imports over TYPE_CHECKING blocks.
 "tests/**" = ["TC"]
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic reads annotations at runtime, so their imports must stay real imports.
-runtime-evaluated-base-classes = ["pydantic.BaseModel", "finals_clipper.config._Model"]
+runtime-evaluated-base-classes = [
+    "pydantic.BaseModel",
+    "finals_clipper.config._Model",
+    "finals_clipper.review.store._Model",
+]
 
 [tool.mypy]
 strict = true

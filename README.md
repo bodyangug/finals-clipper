@@ -7,17 +7,43 @@ clips with ffmpeg and deletes the source. A live mode on top of OBS's replay buf
 It never touches the game process: screen capture only, the same way OBS works.
 See [docs/plan.md](docs/plan.md) for the design and the phases.
 
-## Development
+Requirements: Python 3.12 (via pyenv), [uv](https://docs.astral.sh/uv/), ffmpeg and ffprobe
+on PATH.
 
-Requirements: Python 3.12 (via pyenv) and [uv](https://docs.astral.sh/uv/).
+## Reviewing a recording
+
+1. Cut a template from the recording itself, at a moment the elimination popup is visible:
+
+   ```powershell
+   uv run finals-clipper calibrate "D:\Recordings\match.mkv" --at 10:21
+   ```
+
+   Drag the search region first (with a margin), then the popup itself. The template goes
+   to `templates/elimination.png`; paste the printed ROI into `config.toml`.
+
+2. Scan the recording and review what was found:
+
+   ```powershell
+   uv run finals-clipper review "D:\Recordings\match.mkv" --hwaccel cuda
+   ```
+
+   The page opens in the browser: the score graph of the whole match with the candidates
+   on it, and the video of the current candidate. Keys: **Y** correct, **N** wrong,
+   **S** spectating a teammate while dead, **0–9** the real number of kills, **M** a kill
+   the tool missed at the current moment, **←/→** previous/next, **Backspace** clear.
+
+   Answers are saved to `match.review/review.json` next to the video as you go. Running the
+   command again resumes; `--rescan` scans again and backs up the old answers.
+
+## Development
 
 ```powershell
 uv sync                  # create .venv and install dependencies
-uv run pytest            # tests
+uv run pytest            # tests (the end-to-end test needs ffmpeg)
 uv run ruff check        # lint
 uv run ruff format       # format
 uv run mypy              # type check (strict)
-uv run finals-clipper --check   # validate config.toml and print a summary
+uv run finals-clipper check   # validate config.toml and print a summary
 ```
 
 ## Status
@@ -25,7 +51,8 @@ uv run finals-clipper --check   # validate config.toml and print a summary
 - [x] Project skeleton, config (`config.py`, `config.toml`)
 - [x] Event engine: debounce, rising edge, cooldown (`engine.py`)
 - [x] Live-mode clip scheduling, multikill merge, naming and filing (`clips.py`)
-- [ ] Phase 1: check that the elimination popup can be detected at all
-- [ ] Phase 2: calibration, player-state detector, offline evaluation
+- [x] Phase 1 tools: `calibrate` and `review` (checked on synthetic video)
+- [ ] Phase 1: run `review` on a real recording and decide whether templates are enough
+- [ ] Phase 2: player-state detector, evaluation from `review.json`, working threshold
 - [ ] Phase 3: session mode (record the session, cut and score clips after the game)
 - [ ] Phase 5: live mode (replay buffer)

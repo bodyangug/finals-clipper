@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Finals Clipper — проверка</title>
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
+    --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --spec: #4c8bf5; --todo: #6b7280;
+    --missed: #ff8a3d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .muted { color: var(--muted); }
+  #progress { margin-left: auto; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 180px;
+         display: inline-block; vertical-align: middle; margin-left: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--ok); width: 0; }
+  #timeline-wrap { padding: 12px 20px 4px; }
+  canvas { display: block; width: 100%; cursor: pointer; }
+  #timeline { height: 110px; background: var(--panel); border-radius: 6px; }
+  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; padding: 6px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                         border-radius: 2px; margin-right: 5px; vertical-align: -1px;
+                         background: var(--c); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px;
+         padding: 12px 20px 20px; }
+  video { width: 100%; background: #000; border-radius: 6px; max-height: 62vh; }
+  #mini { height: 56px; background: var(--panel); border-radius: 6px; margin-top: 8px; }
+  aside { background: var(--panel); border-radius: 6px; padding: 14px; display: flex;
+          flex-direction: column; gap: 12px; min-height: 0; }
+  .title { font-size: 18px; font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .chip { background: #262a32; border-radius: 12px; padding: 2px 10px; cursor: pointer;
+          font-variant-numeric: tabular-nums; }
+  .chip:hover { background: #333944; }
+  button { font: inherit; color: var(--text); background: #262a32; border: 1px solid var(--line);
+           border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+  button:hover { background: #2f3540; }
+  button kbd { color: var(--muted); margin-right: 6px; }
+  .verdicts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .verdicts button.active[data-v="confirmed"] { background: var(--ok); border-color: var(--ok); }
+  .verdicts button.active[data-v="rejected"] { background: var(--bad); border-color: var(--bad); }
+  .verdicts button.active[data-v="spectating"] { background: var(--spec); border-color: var(--spec); }
+  .verdicts button.active kbd { color: #fff; }
+  .kills { display: flex; align-items: center; gap: 8px; }
+  .kills b { font-size: 20px; min-width: 24px; text-align: center; }
+  .muted { color: var(--muted); }
+  .help { color: var(--muted); font-size: 12px; line-height: 1.7; }
+  kbd { font: 12px Consolas, monospace; background: #0d0f12; border: 1px solid var(--line);
+        border-radius: 3px; padding: 0 4px; }
+  #list { overflow: auto; max-height: 30vh; border-top: 1px solid var(--line); padding-top: 8px; }
+  #list div { display: flex; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer;
+              font-variant-numeric: tabular-nums; }
+  #list div:hover { background: #262a32; }
+  #list div.sel { background: #30363f; }
+  #list i { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: none; }
+  #missed .chip { background: #3a2a1f; }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+           background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
+  .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="video-name">…</h1>
+  <span class="muted" id="video-meta"></span>
+  <span id="progress"></span>
+</header>
+
+<div id="timeline-wrap">
+  <canvas id="timeline"></canvas>
+  <div class="legend">
+    <span style="--c: var(--todo)">не проверено</span>
+    <span style="--c: var(--ok)">верно</span>
+    <span style="--c: var(--bad)">неверно</span>
+    <span style="--c: var(--spec)">наблюдение</span>
+    <span style="--c: var(--missed)">пропущенный килл</span>
+    <span style="--c: var(--accent)">score</span>
+    <span class="muted" id="thresholds"></span>
+  </div>
+</div>
+
+<main id="main">
+  <section>
+    <video id="video" controls preload="auto"></video>
+    <canvas id="mini"></canvas>
+  </section>
+  <aside>
+    <div>
+      <div class="title" id="cand-title">—</div>
+      <div class="muted" id="cand-sub"></div>
+    </div>
+    <div>
+      <div class="muted">События во фрагменте (клик — перейти):</div>
+      <div class="row" id="events"></div>
+    </div>
+    <div class="verdicts">
+      <button data-v="confirmed"><kbd>Y</kbd>Верно</button>
+      <button data-v="rejected"><kbd>N</kbd>Неверно</button>
+      <button data-v="spectating"><kbd>S</kbd>Наблюдение</button>
+    </div>
+    <div class="kills">
+      <span>Киллов на самом деле:</span>
+      <button id="kills-minus">−</button><b id="kills">0</b><button id="kills-plus">+</button>
+      <span class="muted" id="kills-note"></span>
+    </div>
+    <div>
+      <button id="mark-missed"><kbd>M</kbd>Тут был килл, тула его пропустила</button>
+      <div class="row" id="missed" style="margin-top:6px"></div>
+    </div>
+    <div class="help">
+      <kbd>Y</kbd> <kbd>N</kbd> <kbd>S</kbd> вердикт и переход к следующему ·
+      <kbd>0</kbd>–<kbd>9</kbd> число киллов · <kbd>M</kbd> пропущенный килл в текущей точке ·
+      <kbd>Backspace</kbd> снять вердикт · <kbd>←</kbd> <kbd>→</kbd> фрагменты ·
+      <kbd>Пробел</kbd> пауза · <kbd>R</kbd> сначала
+    </div>
+    <div id="list"></div>
+  </aside>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const COLORS = { confirmed: "#3fb67a", rejected: "#e5534b", spectating: "#4c8bf5", null: "#6b7280" };
+let session = null, globalScores = null, segScores = null, current = 0;
+
+function fmt(t) {
+  t = Math.max(0, t);
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = Math.floor(t % 60);
+  const mm = String(m).padStart(h ? 2 : 1, "0"), ss = String(s).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+function toast(msg) {
+  const el = $("toast"); el.textContent = msg; el.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 4000);
+}
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+const cand = () => session.candidates[current];
+const detected = (c) => c.events.filter((e) => e.kind === "elimination").length;
+const kills = (c) => (c.kills ?? detected(c));
+
+// ---- drawing ------------------------------------------------------------------------
+function fitCanvas(canvas) {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+  const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, r.width, r.height];
+}
+function drawScores(ctx, w, h, data, t0, t1) {
+  const y = (v) => h - 6 - v * (h - 12);
+  for (const [v, dash] of [[data.candidate_threshold, [4, 4]], [data.working_threshold, []]]) {
+    ctx.strokeStyle = "#8b93a1"; ctx.setLineDash(dash); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, y(v)); ctx.lineTo(w, y(v)); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  if (!data.bins.length) return;
+  ctx.strokeStyle = "#f5c542"; ctx.lineWidth = 1.2; ctx.beginPath();
+  data.bins.forEach((v, i) => {
+    const t = data.start_s + (i + 0.5) * data.bin_s;
+    const x = ((t - t0) / (t1 - t0)) * w;
+    i ? ctx.lineTo(x, y(v)) : ctx.moveTo(x, y(v));
+  });
+  ctx.stroke();
+}
+function drawTimeline() {
+  const [ctx, w, h] = fitCanvas($("timeline"));
+  const dur = session.video.duration_s;
+  const x = (t) => (t / dur) * w;
+  session.candidates.forEach((c, i) => {
+    ctx.fillStyle = COLORS[c.verdict] + (i === current ? "88" : "44");
+    ctx.fillRect(x(c.start_s), 0, Math.max(2, x(c.end_s) - x(c.start_s)), h);
+    if (i === current) {
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
+      ctx.strokeRect(x(c.start_s), 1, Math.max(2, x(c.end_s) - x(c.start_s)), h - 2);
+    }
+  });
+  if (globalScores) drawScores(ctx, w, h, globalScores, 0, dur);
+  ctx.fillStyle = "#ff8a3d";
+  for (const m of session.missed) {
+    ctx.beginPath(); ctx.moveTo(x(m.t) - 5, 0); ctx.lineTo(x(m.t) + 5, 0); ctx.lineTo(x(m.t), 9);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#8b93a1"; ctx.font = "11px Segoe UI";
+  const step = dur > 1800 ? 300 : dur > 600 ? 120 : 60;
+  for (let t = step; t < dur; t += step) ctx.fillText(fmt(t), x(t) + 3, h - 4);
+}
+function drawMini() {
+  const c = cand(); if (!c) return;
+  const [ctx, w, h] = fitCanvas($("mini"));
+  if (segScores) drawScores(ctx, w, h, segScores, c.start_s, c.end_s);
+  const x = (t) => ((t - c.start_s) / (c.end_s - c.start_s)) * w;
+  for (const e of c.events) {
+    ctx.fillStyle = COLORS[c.verdict]; ctx.fillRect(x(e.t) - 1, 0, 3, h);
+  }
+  ctx.fillStyle = "#ff8a3d";
+  for (const m of session.missed) if (m.t >= c.start_s && m.t <= c.end_s) ctx.fillRect(x(m.t) - 1, 0, 3, h);
+  const t = c.start_s + $("video").currentTime;
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h);
+}
+
+// ---- state ------------------------------------------------------------------------
+function renderPanel() {
+  const c = cand();
+  const done = session.candidates.filter((x) => x.verdict).length, total = session.candidates.length;
+  $("progress").innerHTML = `Проверено ${done} из ${total}<span class="bar"><i style="width:${total ? (100 * done) / total : 0}%"></i></span>`;
+  $("cand-title").textContent = `#${c.id} · ${fmt(c.start_s)} – ${fmt(c.end_s)}`;
+  $("cand-sub").textContent = `найдено киллов: ${detected(c)} · пик score ${c.peak_score.toFixed(2)}`;
+  $("events").innerHTML = "";
+  for (const e of c.events) {
+    const chip = document.createElement("span");
+    chip.className = "chip"; chip.textContent = `${fmt(e.t)} · ${e.confidence.toFixed(2)}`;
+    chip.onclick = () => seek(e.t - 2);
+    $("events").append(chip);
+  }
+  document.querySelectorAll(".verdicts button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.v === c.verdict));
+  $("kills").textContent = kills(c);
+  $("kills-note").textContent = c.kills !== null && c.kills !== detected(c) ? "исправлено" : "";
+  $("missed").innerHTML = "";
+  session.missed.forEach((m, i) => {
+    if (m.t < c.start_s || m.t > c.end_s) return;
+    const chip = document.createElement("span");
+    chip.className = "chip"; chip.title = "клик — удалить";
+    chip.textContent = `пропущен ${fmt(m.t)} ✕`;
+    chip.onclick = () => deleteMissed(i);
+    $("missed").append(chip);
+  });
+  $("list").innerHTML = "";
+  session.candidates.forEach((x, i) => {
+    const row = document.createElement("div");
+    if (i === current) row.className = "sel";
+    row.innerHTML = `<i style="background:${COLORS[x.verdict]}"></i><span>#${x.id}</span>` +
+      `<span>${fmt(x.start_s)}–${fmt(x.end_s)}</span><span class="muted">${kills(x)} килл.</span>`;
+    row.onclick = () => select(i);
+    $("list").append(row);
+  });
+  drawTimeline(); drawMini();
+}
+async function select(i, autoplay = true) {
+  if (!session.candidates.length) return;
+  current = Math.max(0, Math.min(i, session.candidates.length - 1));
+  const c = cand();
+  $("video").src = `/segments/${encodeURIComponent(c.segment)}`;
+  if (autoplay) $("video").play().catch(() => {});
+  segScores = null; renderPanel();
+  try {
+    segScores = await api("GET", `/api/scores?start=${c.start_s}&end=${c.end_s}&bins=400`);
+    drawMini();
+  } catch (e) { toast(e.message); }
+  $("list").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+}
+function seek(t) {
+  const c = cand(); $("video").currentTime = Math.max(0, Math.min(t - c.start_s, c.end_s - c.start_s));
+  $("video").play().catch(() => {});
+}
+async function update(body) {
+  const c = cand();
+  try {
+    const saved = await api("POST", `/api/candidates/${c.id}`, body);
+    Object.assign(c, saved); renderPanel(); return true;
+  } catch (e) { toast(e.message); return false; }
+}
+async function setVerdict(v) {
+  if (!(await update({ verdict: v }))) return;
+  const next = session.candidates.findIndex((x, i) => i > current && !x.verdict);
+  const first = session.candidates.findIndex((x) => !x.verdict);
+  const target = next >= 0 ? next : first;
+  if (target >= 0) setTimeout(() => select(target), 250);
+  else toast("Все фрагменты проверены");
+}
+async function markMissed() {
+  const t = cand().start_s + $("video").currentTime;
+  try { session.missed = await api("POST", "/api/missed", { t }); renderPanel(); }
+  catch (e) { toast(e.message); }
+}
+async function deleteMissed(i) {
+  try { session.missed = await api("DELETE", `/api/missed/${i}`); renderPanel(); }
+  catch (e) { toast(e.message); }
+}
+
+// ---- input ------------------------------------------------------------------------
+document.querySelectorAll(".verdicts button").forEach((b) => (b.onclick = () => setVerdict(b.dataset.v)));
+$("kills-minus").onclick = () => update({ kills: Math.max(0, kills(cand()) - 1) });
+$("kills-plus").onclick = () => update({ kills: kills(cand()) + 1 });
+$("mark-missed").onclick = markMissed;
+$("video").addEventListener("timeupdate", drawMini);
+$("mini").addEventListener("click", (ev) => {
+  const c = cand(), r = $("mini").getBoundingClientRect();
+  seek(c.start_s + ((ev.clientX - r.left) / r.width) * (c.end_s - c.start_s));
+});
+$("timeline").addEventListener("click", (ev) => {
+  const r = $("timeline").getBoundingClientRect();
+  const t = ((ev.clientX - r.left) / r.width) * session.video.duration_s;
+  let best = -1, bestDist = Infinity;
+  session.candidates.forEach((c, i) => {
+    const d = t < c.start_s ? c.start_s - t : t > c.end_s ? t - c.end_s : 0;
+    if (d < bestDist) { best = i; bestDist = d; }
+  });
+  if (best >= 0) select(best);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey || !session?.candidates.length) return;
+  const v = $("video");
+  const map = { KeyY: "confirmed", KeyN: "rejected", KeyS: "spectating" };
+  if (map[ev.code]) setVerdict(map[ev.code]);
+  else if (/^(Digit|Numpad)\d$/.test(ev.code)) update({ kills: Number(ev.code.slice(-1)) });
+  else if (ev.code === "KeyM") markMissed();
+  else if (ev.code === "Backspace") update({ verdict: null, kills: null });
+  else if (ev.code === "ArrowRight") select(current + 1);
+  else if (ev.code === "ArrowLeft") select(current - 1);
+  else if (ev.code === "Space") v.paused ? v.play() : v.pause();
+  else if (ev.code === "KeyR") { v.currentTime = 0; v.play().catch(() => {}); }
+  else return;
+  ev.preventDefault();
+});
+window.addEventListener("resize", () => { if (session) { drawTimeline(); drawMini(); } });
+
+// ---- start ------------------------------------------------------------------------
+(async () => {
+  try {
+    session = await api("GET", "/api/session");
+    document.title = `Проверка — ${session.video.name}`;
+    $("video-name").textContent = session.video.name;
+    $("video-meta").textContent = `${session.video.width}×${session.video.height} · ${fmt(session.video.duration_s)}`;
+    globalScores = await api("GET", "/api/scores?bins=1600");
+    $("thresholds").textContent = `пунктир — порог кандидатов ${globalScores.candidate_threshold}, ` +
+      `линия — рабочий порог ${globalScores.working_threshold}`;
+    if (!session.candidates.length) {
+      $("main").innerHTML = '<div class="empty">Кандидатов не найдено. Посмотрите на график score: ' +
+        "если пиков нет, шаблон или ROI не совпадают с видео.</div>";
+      $("progress").textContent = "";
+      drawTimeline(); return;
+    }
+    const firstOpen = session.candidates.findIndex((c) => !c.verdict);
+    select(firstOpen >= 0 ? firstOpen : 0, false);
+  } catch (e) { toast(e.message); }
+})();
+</script>
+</body>
+</html>

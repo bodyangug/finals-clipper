@@ -1,0 +1,216 @@
+"""Scan a recording: score every frame, find candidate events, cut review segments."""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from finals_clipper.detectors.template import TemplateDetector
+from finals_clipper.engine import EventEngine, EventRule
+from finals_clipper.events import EventType, GameEvent, Timestamp
+from finals_clipper.media import PixelRegion, probe, read_roi_frames, render_preview
+from finals_clipper.planner import PlannedClip, Window, plan_clips
+from finals_clipper.review.store import (
+    SCORES_FILE,
+    SEGMENTS_DIR,
+    SESSION_FILE,
+    Candidate,
+    CandidateEvent,
+    ReviewSession,
+    ScanSettings,
+    VideoMeta,
+    save_scores,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
+    from finals_clipper.config import AppConfig, Roi
+    from finals_clipper.detectors.base import FrameScorer
+    from finals_clipper.media import GrayFrame
+
+
+@dataclass(frozen=True, slots=True)
+class ScanOptions:
+    event: EventType
+    roi: Roi
+    templates: tuple[Path, ...]
+    candidate_threshold: float
+    working_threshold: float
+    consecutive_frames: int
+    cooldown_s: float
+    max_extension_s: float
+    fps: float = 30.0
+    pre_roll_s: float = 8.0
+    post_roll_s: float = 4.0
+    hwaccel: str | None = None
+
+    @classmethod
+    def from_config(
+        cls,
+        config: AppConfig,
+        event: EventType = EventType.ELIMINATION,
+        *,
+        roi: Roi | None = None,
+        templates: Iterable[Path] | None = None,
+        candidate_threshold: float | None = None,
+        fps: float = 30.0,
+        pre_roll_s: float = 8.0,
+        post_roll_s: float = 4.0,
+        hwaccel: str | None = None,
+    ) -> ScanOptions:
+        """Settings from config.toml, with command-line overrides.
+
+        Candidates use the *lower* edge of the uncertainty zone (`uncertain_low`), not the
+        working threshold: it is cheap to reject a false candidate and impossible to review
+        one that was never shown.
+        """
+        rule = config.detection.get(event)
+        chosen_roi = roi or config.capture.roi.get(event)
+        chosen_templates = tuple(templates) if templates else tuple(rule.templates if rule else ())
+        if chosen_roi is None:
+            raise ValueError(f"no ROI for {event.value}: pass --roi or calibrate first")
+        if not chosen_templates:
+            raise ValueError(f"no templates for {event.value}: pass --template or calibrate first")
+        return cls(
+            event=event,
+            roi=chosen_roi,
+            templates=chosen_templates,
+            candidate_threshold=(
+                candidate_threshold
+                if candidate_threshold is not None
+                else (rule.uncertain_low if rule else 0.65)
+            ),
+            working_threshold=rule.threshold if rule else 0.8,
+            consecutive_frames=rule.consecutive_frames if rule else 2,
+            cooldown_s=rule.cooldown_s if rule else 1.2,
+            max_extension_s=config.clip.max_extension_s,
+            fps=fps,
+            pre_roll_s=pre_roll_s,
+            post_roll_s=post_roll_s,
+            hwaccel=hwaccel,
+        )
+
+
+def score_frames(
+    frames: Iterable[tuple[float, GrayFrame]],
+    scorer: FrameScorer,
+    on_frame: Callable[[float], None] | None = None,
+) -> NDArray[np.float32]:
+    scores: list[float] = []
+    for t, frame in frames:
+        scores.append(scorer.score(frame))
+        if on_frame is not None:
+            on_frame(t)
+    return np.asarray(scores, dtype=np.float32)
+
+
+def find_events(
+    scores: NDArray[np.float32],
+    fps: float,
+    rule: EventRule,
+    kind: EventType,
+    wall_start: datetime,
+) -> list[GameEvent]:
+    """Run the event engine over a precomputed score track (cheap: no video decoding)."""
+    engine = EventEngine({kind: rule}, max_frame_gap_s=max(0.5, 3.0 / fps))
+    events: list[GameEvent] = []
+    for i, score in enumerate(scores.tolist()):
+        t = i / fps
+        at = Timestamp(mono=t, wall=wall_start + timedelta(seconds=t))
+        events += engine.feed(at, {kind: score})
+    return events
+
+
+def to_candidates(clips: Iterable[PlannedClip]) -> list[Candidate]:
+    candidates: list[Candidate] = []
+    for i, clip in enumerate(clips, start=1):
+        candidates.append(
+            Candidate(
+                id=i,
+                start_s=round(clip.start_s, 3),
+                end_s=round(clip.end_s, 3),
+                events=[
+                    CandidateEvent(kind=e.kind, t=round(e.at.mono, 3), confidence=e.confidence)
+                    for e in clip.events
+                ],
+                peak_score=max(e.confidence for e in clip.events),
+                segment=f"{i:03d}.mp4",
+            )
+        )
+    return candidates
+
+
+def scan_video(
+    video: Path,
+    out_dir: Path,
+    options: ScanOptions,
+    progress: Callable[[str, float, float], None] | None = None,
+) -> ReviewSession:
+    """Full pipeline. Writes `scores.npy`, `segments/*.mp4` and `review.json` into `out_dir`."""
+    report = progress or (lambda stage, done, total: None)
+    info = probe(video)
+    left, top, right, bottom = options.roi.to_pixels(info.width, info.height)
+    region = PixelRegion(left, top, right, bottom)
+    detector = TemplateDetector.from_files(list(options.templates))
+    detector.check_fits(region.width, region.height)
+
+    frames = read_roi_frames(video, region, fps=options.fps, hwaccel=options.hwaccel)
+    scores = score_frames(frames, detector, lambda t: report("scan", t, info.duration_s))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_scores(out_dir / SCORES_FILE, scores)
+
+    wall_start = datetime.fromtimestamp(video.stat().st_mtime) - timedelta(seconds=info.duration_s)
+    rule = EventRule(options.candidate_threshold, options.consecutive_frames, options.cooldown_s)
+    events = find_events(scores, options.fps, rule, options.event, wall_start)
+    clips = plan_clips(
+        events,
+        max_extension_s=options.max_extension_s,
+        default_window=Window(options.pre_roll_s, options.post_roll_s),
+        bounds=(0.0, info.duration_s),
+    )
+    candidates = to_candidates(clips)
+
+    segments = out_dir / SEGMENTS_DIR
+    if segments.exists():
+        shutil.rmtree(segments)
+    for n, (candidate, clip) in enumerate(zip(candidates, clips, strict=True), start=1):
+        render_preview(video, segments / candidate.segment, clip.start_s, clip.end_s)
+        report("cut", n, len(candidates))
+
+    session = ReviewSession(
+        created_at=datetime.now(),
+        video=VideoMeta(
+            path=str(video.resolve()),
+            width=info.width,
+            height=info.height,
+            duration_s=info.duration_s,
+            fps=info.fps,
+            codec=info.codec,
+        ),
+        settings=ScanSettings(
+            event=options.event,
+            roi=options.roi,
+            region_px=(left, top, right, bottom),
+            templates=[str(p) for p in options.templates],
+            candidate_threshold=options.candidate_threshold,
+            working_threshold=options.working_threshold,
+            consecutive_frames=options.consecutive_frames,
+            cooldown_s=options.cooldown_s,
+            fps=options.fps,
+            pre_roll_s=options.pre_roll_s,
+            post_roll_s=options.post_roll_s,
+            max_extension_s=options.max_extension_s,
+        ),
+        candidates=candidates,
+    )
+    session.save(out_dir / SESSION_FILE)
+    return session

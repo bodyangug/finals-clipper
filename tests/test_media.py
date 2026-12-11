@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from finals_clipper.media import (
+    MediaError,
+    PixelRegion,
+    Runner,
+    copy_cut_args,
+    preview_args,
+    probe,
+    render_preview,
+)
+
+
+def fake_runner(
+    stdout: bytes = b"", returncode: int = 0, stderr: bytes = b""
+) -> tuple[list[list[str]], Runner]:
+    calls: list[list[str]] = []
+
+    def run(
+        args: Sequence[str], *, capture_output: bool, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(list(args), returncode, stdout, stderr)
+
+    return calls, run
+
+
+def test_probe_parses_ffprobe_json() -> None:
+    payload = {
+        "streams": [
+            {"width": 2560, "height": 1440, "avg_frame_rate": "60000/1001", "codec_name": "h264"}
+        ],
+        "format": {"duration": "1234.5"},
+    }
+    calls, run = fake_runner(json.dumps(payload).encode())
+    info = probe(Path("match.mkv"), ffprobe="ffprobe", run=run)
+    assert (info.width, info.height, info.codec) == (2560, 1440, "h264")
+    assert info.fps == pytest.approx(59.94, abs=0.01)
+    assert info.duration_s == 1234.5
+    assert calls[0][-1] == "match.mkv"
+
+
+def test_probe_errors() -> None:
+    _, failing = fake_runner(returncode=1, stderr=b"line1\nNo such file")
+    with pytest.raises(MediaError, match="No such file"):
+        probe(Path("x.mkv"), ffprobe="ffprobe", run=failing)
+    _, no_video = fake_runner(json.dumps({"streams": [], "format": {}}).encode())
+    with pytest.raises(MediaError, match="no readable video"):
+        probe(Path("x.mkv"), ffprobe="ffprobe", run=no_video)
+
+
+def test_pixel_region_validation() -> None:
+    region = PixelRegion(10, 20, 110, 70)
+    assert (region.width, region.height) == (100, 50)
+    with pytest.raises(ValueError):
+        PixelRegion(10, 10, 10, 20)
+
+
+def test_copy_cut_is_lossless_and_never_overwrites() -> None:
+    args = copy_cut_args("ffmpeg", Path("in.mkv"), Path("out.mp4"), 10.0, 25.5)
+    assert args[args.index("-ss") + 1] == "10.000"
+    assert args[args.index("-t") + 1] == "15.500"
+    assert args[args.index("-c") + 1] == "copy"
+    assert "-n" in args and "-y" not in args
+    assert args.index("-ss") < args.index("-i")  # fast input seeking
+    with pytest.raises(ValueError):
+        copy_cut_args("ffmpeg", Path("a"), Path("b"), 5, 5)
+
+
+def test_preview_is_frame_accurate_h264() -> None:
+    args = preview_args("ffmpeg", Path("in.mkv"), Path("out.mp4"), 3.0, 9.0, "libx264")
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert "-crf" in args
+    nvenc = preview_args("ffmpeg", Path("in.mkv"), Path("out.mp4"), 3.0, 9.0, "h264_nvenc")
+    assert "-cq" in nvenc
+
+
+def test_render_preview_falls_back_to_next_encoder(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def run(
+        args: Sequence[str], *, capture_output: bool, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        encoder = args[list(args).index("-c:v") + 1]
+        calls.append(encoder)
+        code = 1 if encoder == "h264_nvenc" else 0
+        return subprocess.CompletedProcess(list(args), code, b"", b"No NVENC capable devices")
+
+    used = render_preview(
+        Path("in.mkv"), tmp_path / "seg" / "001.mp4", 0, 5, ffmpeg="ffmpeg", run=run
+    )
+    assert used == "libx264"
+    assert calls == ["h264_nvenc", "libx264"]
+    assert (tmp_path / "seg").is_dir()
+
+
+def test_render_preview_reports_all_failures(tmp_path: Path) -> None:
+    _, failing = fake_runner(returncode=1, stderr=b"boom")
+    with pytest.raises(MediaError, match="h264_nvenc: boom; libx264: boom"):
+        render_preview(Path("in.mkv"), tmp_path / "x.mp4", 0, 5, ffmpeg="ffmpeg", run=failing)

@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import http.client
+import json
+import shutil
+import subprocess
+import threading
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from finals_clipper.config import Roi
+from finals_clipper.events import EventType
+from finals_clipper.review.scan import ScanOptions, find_events, scan_video
+from finals_clipper.review.server import ReviewApp, parse_range, start_server
+from finals_clipper.review.store import (
+    SCORES_FILE,
+    SEGMENTS_DIR,
+    SESSION_FILE,
+    Candidate,
+    CandidateEvent,
+    ReviewSession,
+    ScanSettings,
+    Verdict,
+    VideoMeta,
+    bin_scores,
+    load_scores,
+    review_dir_for,
+    save_scores,
+)
+
+ELIM = EventType.ELIMINATION
+SEGMENT_BYTES = bytes(range(256)) * 40  # 10 KiB of predictable data
+
+
+# --- store --------------------------------------------------------------------------------
+
+
+def make_session(video: Path, candidates: int = 2) -> ReviewSession:
+    roi = Roi(x=0.4, y=0.5, w=0.2, h=0.1)
+    return ReviewSession(
+        created_at=datetime(2026, 12, 11, 18, 0),
+        video=VideoMeta(
+            path=str(video), width=1280, height=720, duration_s=60, fps=30, codec="h264"
+        ),
+        settings=ScanSettings(
+            event=ELIM,
+            roi=roi,
+            region_px=(512, 360, 768, 432),
+            templates=["templates/elimination.png"],
+            candidate_threshold=0.6,
+            working_threshold=0.8,
+            consecutive_frames=2,
+            cooldown_s=1.2,
+            fps=30,
+            pre_roll_s=8,
+            post_roll_s=4,
+            max_extension_s=10,
+        ),
+        candidates=[
+            Candidate(
+                id=i,
+                start_s=10.0 * i,
+                end_s=10.0 * i + 8,
+                events=[CandidateEvent(kind=ELIM, t=10.0 * i + 4, confidence=0.9)],
+                peak_score=0.9,
+                segment=f"{i:03d}.mp4",
+            )
+            for i in range(1, candidates + 1)
+        ],
+    )
+
+
+def test_session_roundtrip_and_counts(tmp_path: Path) -> None:
+    session = make_session(tmp_path / "match.mkv")
+    session.candidates[0].verdict = Verdict.CONFIRMED
+    session.candidates[0].kills = 2
+    path = tmp_path / SESSION_FILE
+    session.save(path)
+    loaded = ReviewSession.load(path)
+    assert loaded == session
+    assert loaded.reviewed_count == 1
+    assert loaded.candidate(1).detected_count == 1
+    with pytest.raises(KeyError):
+        loaded.candidate(99)
+    assert not path.with_name(SESSION_FILE + ".tmp").exists()
+
+
+def test_review_dir_and_scores(tmp_path: Path) -> None:
+    assert review_dir_for(Path("D:/rec/match 1.mkv")) == Path("D:/rec/match 1.review")
+    scores = np.array([0.1, 0.9, 0.2, 0.3, 0.8, 0.1], dtype=np.float32)
+    save_scores(tmp_path / SCORES_FILE, scores)
+    assert np.array_equal(load_scores(tmp_path / SCORES_FILE), scores)
+    assert bin_scores(scores, 3) == pytest.approx([0.9, 0.3, 0.8])
+    assert len(bin_scores(scores, 100)) == 6
+    assert bin_scores(np.array([], dtype=np.float32), 5) == []
+
+
+def test_find_events_on_a_score_track() -> None:
+    from finals_clipper.engine import EventRule
+
+    track = np.zeros(300, dtype=np.float32)
+    track[90:120] = 0.9  # 3.0 s .. 4.0 s
+    track[150] = 0.95  # one-frame spike: ignored
+    events = find_events(track, 30.0, EventRule(0.6, 2, 1.2), ELIM, datetime(2026, 1, 1))
+    assert len(events) == 1
+    assert events[0].at.mono == pytest.approx(3.0)
+
+
+# --- server -------------------------------------------------------------------------------
+
+
+def test_parse_range() -> None:
+    assert parse_range(None, 100) is None
+    assert parse_range("bytes=0-", 100) == (0, 99)
+    assert parse_range("bytes=10-19", 100) == (10, 19)
+    assert parse_range("bytes=90-500", 100) == (90, 99)
+    assert parse_range("bytes=-10", 100) == (90, 99)
+    for bad in ("bytes=100-", "bytes=20-10", "bytes=-0", "bytes=-", "items=0-1"):
+        with pytest.raises(ValueError):
+            parse_range(bad, 100)
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[tuple[int, Path]]:
+    review_dir = tmp_path / "match.review"
+    (review_dir / SEGMENTS_DIR).mkdir(parents=True)
+    make_session(tmp_path / "match.mkv").save(review_dir / SESSION_FILE)
+    save_scores(review_dir / SCORES_FILE, np.linspace(0, 1, 1800, dtype=np.float32))
+    (review_dir / SEGMENTS_DIR / "001.mp4").write_bytes(SEGMENT_BYTES)
+    (review_dir / "secret.txt").write_text("not for the browser")
+
+    srv = start_server(ReviewApp(review_dir))
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    yield srv.server_address[1], review_dir
+    srv.shutdown()
+    srv.server_close()
+
+
+def call(
+    port: int,
+    method: str,
+    path: str,
+    body: object | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    data = json.dumps(body).encode() if body is not None else None
+    conn.request(method, path, body=data, headers=headers or {})
+    resp = conn.getresponse()
+    result = resp.status, dict(resp.getheaders()), resp.read()
+    conn.close()
+    return result
+
+
+def call_json(port: int, method: str, path: str, body: object | None = None) -> Any:
+    status, _, payload = call(port, method, path, body)
+    assert status == 200, payload
+    return json.loads(payload)
+
+
+def test_page_and_session(server: tuple[int, Path]) -> None:
+    port, _ = server
+    status, headers, page = call(port, "GET", "/")
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert b"Finals Clipper" in page
+    session = call_json(port, "GET", "/api/session")
+    assert session["video"]["name"] == "match.mkv"
+    assert len(session["candidates"]) == 2
+
+
+def test_scores_whole_video_and_range(server: tuple[int, Path]) -> None:
+    port, _ = server
+    whole = call_json(port, "GET", "/api/scores?bins=100")
+    assert len(whole["bins"]) == 100
+    assert whole["bin_s"] == pytest.approx(0.6)
+    assert whole["candidate_threshold"] == 0.6
+    part = call_json(port, "GET", "/api/scores?start=10&end=20&bins=10")
+    assert part["start_s"] == pytest.approx(10.0)
+    assert len(part["bins"]) == 10
+    status, _, _ = call(port, "GET", "/api/scores?start=abc")
+    assert status == 400
+
+
+def test_verdicts_are_saved_to_disk(server: tuple[int, Path]) -> None:
+    port, review_dir = server
+    saved = call_json(port, "POST", "/api/candidates/1", {"verdict": "spectating"})
+    assert saved["verdict"] == "spectating"
+    call_json(port, "POST", "/api/candidates/1", {"kills": 3})
+    on_disk = ReviewSession.load(review_dir / SESSION_FILE).candidate(1)
+    assert (on_disk.verdict, on_disk.kills) == (Verdict.SPECTATING, 3)
+
+    call_json(port, "POST", "/api/candidates/1", {"verdict": None, "kills": None})
+    assert ReviewSession.load(review_dir / SESSION_FILE).candidate(1).verdict is None
+
+    assert call(port, "POST", "/api/candidates/1", {"verdict": "maybe"})[0] == 400
+    assert call(port, "POST", "/api/candidates/1", {"kills": -1})[0] == 400
+    assert call(port, "POST", "/api/candidates/42", {"verdict": "confirmed"})[0] == 404
+
+
+def test_missed_marks(server: tuple[int, Path]) -> None:
+    port, review_dir = server
+    call_json(port, "POST", "/api/missed", {"t": 30.5})
+    marks = call_json(port, "POST", "/api/missed", {"t": 12.0})
+    assert [m["t"] for m in marks] == [12.0, 30.5]
+    assert call(port, "POST", "/api/missed", {"t": 999})[0] == 400  # past the end
+    assert call(port, "POST", "/api/missed", {})[0] == 400
+    marks = call_json(port, "DELETE", "/api/missed/0")
+    assert [m["t"] for m in marks] == [30.5]
+    assert call(port, "DELETE", "/api/missed/5")[0] == 404
+    assert len(ReviewSession.load(review_dir / SESSION_FILE).missed) == 1
+
+
+def test_segments_support_ranges(server: tuple[int, Path]) -> None:
+    port, _ = server
+    status, headers, body = call(port, "GET", "/segments/001.mp4")
+    assert status == 200 and body == SEGMENT_BYTES
+    assert headers["Accept-Ranges"] == "bytes"
+    status, headers, body = call(
+        port, "GET", "/segments/001.mp4", headers={"Range": "bytes=100-199"}
+    )
+    assert status == 206 and body == SEGMENT_BYTES[100:200]
+    assert headers["Content-Range"] == f"bytes 100-199/{len(SEGMENT_BYTES)}"
+    status, headers, _ = call(port, "GET", "/segments/001.mp4", headers={"Range": "bytes=99999-"})
+    assert status == 416
+
+
+def test_only_known_segments_are_served(server: tuple[int, Path]) -> None:
+    port, _ = server
+    assert call(port, "GET", "/segments/002.mp4")[0] == 404  # listed, but file missing
+    for path in ("/segments/../secret.txt", "/segments/..%2Fsecret.txt", "/segments/review.json"):
+        assert call(port, "GET", path)[0] == 404
+    assert call(port, "GET", "/nope")[0] == 404
+
+
+def test_foreign_host_header_is_rejected(server: tuple[int, Path]) -> None:
+    port, _ = server
+    status, _, _ = call(port, "GET", "/api/session", headers={"Host": "evil.example:80"})
+    assert status == 403
+
+
+def test_bad_json_body(server: tuple[int, Path]) -> None:
+    port, _ = server
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request(
+        "POST", "/api/missed", body=b"{not json", headers={"Content-Type": "application/json"}
+    )
+    assert conn.getresponse().status == 400
+    conn.close()
+
+
+# --- end to end on a synthetic recording -------------------------------------------------
+
+needs_ffmpeg = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not on PATH"
+)
+
+POPUP_AT = (520, 380)  # where the popup is drawn in the 1280x720 test video
+POPUP_TIMES = [(3.0, 4.5), (20.0, 21.5), (24.0, 25.0)]  # the last two merge into one clip
+
+
+def make_popup() -> np.ndarray:
+    img = np.full((70, 240, 3), 20, dtype=np.uint8)
+    cv2.rectangle(img, (3, 3), (236, 66), (0, 200, 255), 3)
+    cv2.putText(img, "ELIMINATED", (14, 47), cv2.FONT_HERSHEY_DUPLEX, 1.0, (255, 255, 255), 2)
+    return img
+
+
+@pytest.fixture(scope="module")
+def synthetic_video(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    root = tmp_path_factory.mktemp("synthetic")
+    popup_png = root / "popup.png"
+    cv2.imencode(".png", make_popup())[1].tofile(popup_png)
+    template = root / "template.png"
+    cv2.imencode(".png", make_popup()[10:60, 10:230])[1].tofile(template)
+
+    enable = "+".join(f"between(t,{a},{b})" for a, b in POPUP_TIMES)
+    video = root / "match.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30:duration=32",
+            "-i",
+            str(popup_png),
+            "-filter_complex",
+            f"[0][1]overlay={POPUP_AT[0]}:{POPUP_AT[1]}:enable='{enable}'",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        check=True,
+    )
+    return video, template
+
+
+@needs_ffmpeg
+def test_scan_finds_popups_and_cuts_segments(synthetic_video: tuple[Path, Path]) -> None:
+    video, template = synthetic_video
+    review_dir = review_dir_for(video)
+    options = ScanOptions(
+        event=ELIM,
+        roi=Roi(x=0.35, y=0.45, w=0.3, h=0.2),  # 448..832 x 324..468 px, popup inside
+        templates=(template,),
+        candidate_threshold=0.6,
+        working_threshold=0.8,
+        consecutive_frames=2,
+        cooldown_s=1.2,
+        max_extension_s=10,
+        pre_roll_s=2,
+        post_roll_s=2,
+    )
+    stages: list[str] = []
+    session = scan_video(video, review_dir, options, progress=lambda s, d, t: stages.append(s))
+
+    assert [len(c.events) for c in session.candidates] == [1, 2]
+    times = [e.t for c in session.candidates for e in c.events]
+    assert times == pytest.approx([a for a, _ in POPUP_TIMES], abs=0.1)
+    first = session.candidates[0]
+    assert (first.start_s, first.end_s) == pytest.approx((1.0, 5.0), abs=0.1)
+    assert first.peak_score > 0.9
+    assert {"scan", "cut"} <= set(stages)
+
+    for c in session.candidates:
+        segment = review_dir / SEGMENTS_DIR / c.segment
+        assert segment.stat().st_size > 1000
+    scores = load_scores(review_dir / SCORES_FILE)
+    assert scores.size == pytest.approx(32 * 30, abs=2)
+    assert float(scores[:60].max()) < 0.5  # before the first popup: background only
+    assert ReviewSession.load(review_dir / SESSION_FILE) == session

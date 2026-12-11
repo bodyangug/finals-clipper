@@ -1,0 +1,247 @@
+"""Thin wrappers around ffmpeg / ffprobe: probing, reading ROI frames, cutting segments.
+
+ffmpeg does the heavy lifting (decoding, cropping, colour conversion, cutting), so Python
+only ever sees the small ROI in grayscale. All commands are built as argument lists
+(never through a shell), so paths with spaces or quotes are safe.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import TYPE_CHECKING, Protocol
+
+import numpy as np
+from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+    from pathlib import Path
+
+GrayFrame = NDArray[np.uint8]
+BgrImage = NDArray[np.uint8]
+
+
+class MediaError(Exception):
+    """ffmpeg/ffprobe is missing, failed, or the file is not a usable video."""
+
+
+class Runner(Protocol):
+    def __call__(
+        self, args: Sequence[str], *, capture_output: bool, check: bool
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+
+def _run(
+    args: Sequence[str], *, capture_output: bool, check: bool
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(args, capture_output=capture_output, check=check)
+
+
+def find_tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise MediaError(f"{name} not found on PATH")
+    return path
+
+
+@dataclass(frozen=True, slots=True)
+class VideoInfo:
+    width: int
+    height: int
+    duration_s: float
+    fps: float
+    codec: str
+
+
+@dataclass(frozen=True, slots=True)
+class PixelRegion:
+    """`(left, top, right, bottom)` in pixels, right/bottom exclusive."""
+
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def width(self) -> int:
+        return self.right - self.left
+
+    @property
+    def height(self) -> int:
+        return self.bottom - self.top
+
+    def __post_init__(self) -> None:
+        if self.left < 0 or self.top < 0 or self.width <= 0 or self.height <= 0:
+            raise ValueError(f"invalid pixel region {self}")
+
+
+def probe(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> VideoInfo:
+    exe = ffprobe or find_tool("ffprobe")
+    args = [
+        exe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,avg_frame_rate,codec_name:format=duration",
+        "-of", "json", str(path),
+    ]  # fmt: skip
+    result = run(args, capture_output=True, check=False)
+    if result.returncode != 0:
+        raise MediaError(f"ffprobe failed for {path}: {_stderr(result)}")
+    try:
+        data = json.loads(result.stdout)
+        stream = data["streams"][0]
+        rate = Fraction(stream["avg_frame_rate"])
+        return VideoInfo(
+            width=int(stream["width"]),
+            height=int(stream["height"]),
+            duration_s=float(data["format"]["duration"]),
+            fps=float(rate) if rate > 0 else 0.0,
+            codec=str(stream["codec_name"]),
+        )
+    except (KeyError, IndexError, ValueError, ZeroDivisionError) as exc:
+        raise MediaError(f"{path} has no readable video stream") from exc
+
+
+def read_roi_frames(
+    path: Path,
+    region: PixelRegion,
+    *,
+    fps: float = 30.0,
+    hwaccel: str | None = None,
+    ffmpeg: str | None = None,
+) -> Iterator[tuple[float, GrayFrame]]:
+    """Yield `(seconds, gray ROI frame)` at a constant `fps`.
+
+    ffmpeg decodes (optionally on the GPU with `hwaccel="cuda"`), crops to the region,
+    resamples to `fps` and converts to 8-bit gray, so only `width * height` bytes per frame
+    cross the pipe. Closing the generator early stops ffmpeg.
+    """
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    exe = ffmpeg or find_tool("ffmpeg")
+    crop = f"crop={region.width}:{region.height}:{region.left}:{region.top}"
+    args = [exe, "-v", "error", "-nostdin"]
+    if hwaccel:
+        args += ["-hwaccel", hwaccel]
+    args += [
+        "-i", str(path), "-an", "-sn", "-dn",
+        "-vf", f"{crop},fps={fps},format=gray",
+        "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+    ]  # fmt: skip
+
+    frame_bytes = region.width * region.height
+    # stderr goes to a temp file, not a pipe: a damaged recording can make ffmpeg print an
+    # error per frame, and a full stderr pipe would block it while we wait on stdout.
+    with tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err_file)
+        assert proc.stdout is not None
+        finished = False
+        try:
+            index = 0
+            while True:
+                chunk = proc.stdout.read(frame_bytes)
+                if len(chunk) < frame_bytes:
+                    break
+                frame = np.frombuffer(chunk, dtype=np.uint8).reshape(region.height, region.width)
+                yield index / fps, frame
+                index += 1
+            finished = True
+        finally:
+            if not finished:
+                proc.kill()
+            proc.stdout.close()
+            code = proc.wait()
+        if code != 0:
+            err_file.seek(0)
+            lines = err_file.read().decode("utf-8", "replace").strip().splitlines()
+            detail = lines[-1] if lines else f"exit code {code}"
+            raise MediaError(f"ffmpeg failed reading {path}: {detail}")
+
+
+def extract_frame(
+    path: Path, at_s: float, *, ffmpeg: str | None = None, run: Runner = _run
+) -> BgrImage:
+    """Decode one full-resolution frame at `at_s` seconds as a BGR image."""
+    import cv2  # local import: only calibration needs it here
+
+    exe = ffmpeg or find_tool("ffmpeg")
+    args = [
+        exe, "-v", "error", "-nostdin", "-ss", f"{at_s:.3f}", "-i", str(path),
+        "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+    ]  # fmt: skip
+    result = run(args, capture_output=True, check=False)
+    if result.returncode != 0 or not result.stdout:
+        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
+    image = cv2.imdecode(np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise MediaError(f"ffmpeg returned an unreadable frame from {path}")
+    return np.asarray(image, dtype=np.uint8)
+
+
+def copy_cut_args(ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float) -> list[str]:
+    """Lossless cut (stream copy). Starts at the keyframe at or before `start_s`."""
+    _check_span(start_s, end_s)
+    return [
+        ffmpeg, "-v", "error", "-nostdin", "-n",
+        "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{end_s - start_s:.3f}",
+        "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+        "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(dest),
+    ]  # fmt: skip
+
+
+def preview_args(
+    ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float, encoder: str
+) -> list[str]:
+    """Frame-accurate, browser-friendly re-encode (H.264 + AAC, at most 720p).
+
+    Used for review segments: time 0 of the segment is exactly `start_s`, which the review
+    page relies on to turn a playback position back into a time in the source video.
+    """
+    _check_span(start_s, end_s)
+    quality = ["-cq", "28", "-preset", "p4"] if encoder == "h264_nvenc" else ["-crf", "26"]
+    return [
+        ffmpeg, "-v", "error", "-nostdin", "-y",
+        "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{end_s - start_s:.3f}",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", "scale=-2:'min(720,ih)',format=yuv420p",
+        "-c:v", encoder, *quality, "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart", str(dest),
+    ]  # fmt: skip
+
+
+def render_preview(
+    src: Path,
+    dest: Path,
+    start_s: float,
+    end_s: float,
+    *,
+    ffmpeg: str | None = None,
+    encoders: Sequence[str] = ("h264_nvenc", "libx264"),
+    run: Runner = _run,
+) -> str:
+    """Render a review segment, trying GPU encoding first. Returns the encoder used."""
+    exe = ffmpeg or find_tool("ffmpeg")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    for encoder in encoders:
+        result = run(
+            preview_args(exe, src, dest, start_s, end_s, encoder), capture_output=True, check=False
+        )
+        if result.returncode == 0:
+            return encoder
+        errors.append(f"{encoder}: {_stderr(result)}")
+        dest.unlink(missing_ok=True)
+    raise MediaError(f"could not render {dest.name}: " + "; ".join(errors))
+
+
+def _check_span(start_s: float, end_s: float) -> None:
+    if start_s < 0 or end_s <= start_s:
+        raise ValueError(f"bad time span {start_s:.3f}..{end_s:.3f}")
+
+
+def _stderr(result: subprocess.CompletedProcess[bytes]) -> str:
+    text = (result.stderr or b"").decode("utf-8", "replace").strip()
+    return text.splitlines()[-1] if text else f"exit code {result.returncode}"

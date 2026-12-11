@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pytest
-from conftest import ts
 
+from conftest import ts
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, GameEvent
 

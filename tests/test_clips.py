@@ -5,8 +5,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from conftest import MakeEvent, ts
 
+from conftest import MakeEvent, ts
 from finals_clipper.clips import (
     ClipManager,
     ClipPolicy,
