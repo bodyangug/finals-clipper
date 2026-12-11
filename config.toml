@@ -6,20 +6,37 @@ require_foreground = true
 fps = 30
 
 # ROI in fractions of the screen size, so it does not depend on resolution.
-# Placeholder values: the real ones come from tools/calibrate.py (phase 1).
+# The popup line "ELIMINATED <name>" / "ASSIST <name>" sits under the crosshair and is
+# centred as a whole, so the word moves left as the name gets longer: the ROI is wide.
+# Templates are the bare words cut from a 2560x1440 recording; another resolution or HUD
+# scale needs new ones (finals-clipper calibrate).
 [capture.roi.elimination]
-x = 0.40
-y = 0.55
-w = 0.20
+x = 0.30
+y = 0.62
+w = 0.26
+h = 0.12
+
+[capture.roi.assist]
+x = 0.30
+y = 0.62
+w = 0.26
 h = 0.12
 
 [detection.elimination]
-templates = ["templates/elim_icon.png", "templates/elim_text.png"]
+templates = ["templates/elimination_light.png", "templates/elimination_dark.png"]
 threshold = 0.82
 uncertain_low = 0.70        # 0.70..0.82 -> confirm with OCR
 consecutive_frames = 2
-cooldown_s = 1.2
+cooldown_s = 4.0            # the popup stays ~3.5 s and its score dips while it animates
 ocr_keywords = ["ELIMINATED"]
+
+[detection.assist]
+templates = ["templates/assist_light.png", "templates/assist_dark.png"]
+threshold = 0.82
+uncertain_low = 0.70
+consecutive_frames = 2
+cooldown_s = 4.0
+ocr_keywords = ["ASSIST"]
 
 [clip]
 post_roll_s = 4

@@ -89,7 +89,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     video: Path = args.video.resolve()
     if not video.is_file():
         raise ValueError(f"video not found: {video}")
-    review_dir = review_dir_for(video)
+    review_dir = review_dir_for(video, args.event)
     session_file = review_dir / SESSION_FILE
 
     if session_file.exists() and not args.rescan:

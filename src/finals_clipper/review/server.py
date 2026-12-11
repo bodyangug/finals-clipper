@@ -108,7 +108,8 @@ class ReviewApp:
     def add_missed(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         with self._lock:
             try:
-                mark = MissedMark(t=body["t"], kind=EventType(body.get("kind", "elimination")))
+                kind = body.get("kind") or self.session.settings.event
+                mark = MissedMark(t=body["t"], kind=EventType(kind))
             except (KeyError, ValueError, ValidationError) as exc:
                 raise ApiError(HTTPStatus.BAD_REQUEST, f"bad missed mark: {exc}") from None
             if mark.t > self.session.video.duration_s:

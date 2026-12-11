@@ -12,28 +12,34 @@ on PATH.
 
 ## Reviewing a recording
 
-1. Cut a template from the recording itself, at a moment the elimination popup is visible:
+Two events are detected so far: **elimination** (the `ELIMINATED <name>` popup) and
+**assist** (`ASSIST <name>`). `templates/` holds the bare words cut from a 2560x1440
+recording; for another resolution or HUD scale cut new ones:
+
+1. Cut a template from the recording itself, at a moment the popup is visible:
 
    ```powershell
-   uv run finals-clipper calibrate "D:\Recordings\match.mkv" --at 10:21
+   uv run finals-clipper calibrate "D:\Recordings\match.mkv" --at 10:21 --event assist
    ```
 
-   Drag the search region first (with a margin), then the popup itself. The template goes
-   to `templates/elimination.png`; paste the printed ROI into `config.toml`.
+   Drag the search region first (with a margin: the popup line is centred, so the word
+   moves with the length of the name), then the word itself. Paste the printed ROI and
+   template path into `config.toml`.
 
-2. Scan the recording and review what was found:
+2. Scan the recording for one event kind and review what was found:
 
    ```powershell
-   uv run finals-clipper review "D:\Recordings\match.mkv" --hwaccel cuda
+   uv run finals-clipper review "D:\Recordings\match.mkv" --event assist --hwaccel cuda
    ```
 
    The page opens in the browser: the score graph of the whole match with the candidates
-   on it, and the video of the current candidate. Keys: **Y** correct, **N** wrong,
-   **S** spectating a teammate while dead, **0–9** the real number of kills, **M** a kill
-   the tool missed at the current moment, **←/→** previous/next, **Backspace** clear.
+   on it, and the video of the current candidate. Keys: **Y** the count is right,
+   **N** it is wrong (set the real count with **0–9**; 0 = nothing there), **S** spectating
+   a teammate while dead, **M** an event the tool missed at the current moment,
+   **←/→** previous/next, **Backspace** clear.
 
-   Answers are saved to `match.review/review.json` next to the video as you go. Running the
-   command again resumes; `--rescan` scans again and backs up the old answers.
+   Answers are saved to `match.<event>.review/review.json` next to the video as you go.
+   Running the command again resumes; `--rescan` scans again and backs up the old answers.
 
 ## Development
 

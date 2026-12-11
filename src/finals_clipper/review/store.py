@@ -56,7 +56,8 @@ class Candidate(_Model):
 
     @property
     def detected_count(self) -> int:
-        return sum(1 for e in self.events if e.kind is EventType.ELIMINATION)
+        """Events the tool found; a review session holds one event kind."""
+        return len(self.events)
 
 
 class MissedMark(_Model):
@@ -122,9 +123,9 @@ class ReviewSession(_Model):
         return session
 
 
-def review_dir_for(video: Path) -> Path:
-    """`D:/rec/match.mkv` -> `D:/rec/match.review/`."""
-    return video.with_name(video.stem + ".review")
+def review_dir_for(video: Path, event: EventType = EventType.ELIMINATION) -> Path:
+    """`D:/rec/match.mkv` -> `D:/rec/match.elimination.review/`: one review per event kind."""
+    return video.with_name(f"{video.stem}.{event.value}.review")
 
 
 def save_scores(path: Path, scores: NDArray[np.float32]) -> None:

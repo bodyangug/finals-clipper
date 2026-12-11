@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -119,14 +119,27 @@ def find_events(
     kind: EventType,
     wall_start: datetime,
 ) -> list[GameEvent]:
-    """Run the event engine over a precomputed score track (cheap: no video decoding)."""
+    """Run the event engine over a precomputed score track (cheap: no video decoding).
+
+    The engine confirms an event a few frames after the popup starts to fade in, so its
+    confidence is an early, low score. Here the whole track is known, so each event gets
+    the peak score over the cooldown that follows it (up to the next event) instead.
+    """
     engine = EventEngine({kind: rule}, max_frame_gap_s=max(0.5, 3.0 / fps))
     events: list[GameEvent] = []
     for i, score in enumerate(scores.tolist()):
         t = i / fps
         at = Timestamp(mono=t, wall=wall_start + timedelta(seconds=t))
         events += engine.feed(at, {kind: score})
-    return events
+
+    span = max(1, round(rule.cooldown_s * fps))
+    starts = [round(e.at.mono * fps) for e in events]
+    peaked: list[GameEvent] = []
+    for n, (event, first) in enumerate(zip(events, starts, strict=True)):
+        last = min(first + span, starts[n + 1] if n + 1 < len(starts) else scores.size)
+        peak = float(scores[first:last].max()) if last > first else event.confidence
+        peaked.append(replace(event, confidence=max(event.confidence, min(1.0, peak))))
+    return peaked
 
 
 def to_candidates(clips: Iterable[PlannedClip]) -> list[Candidate]:

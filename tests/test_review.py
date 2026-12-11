@@ -93,7 +93,9 @@ def test_session_roundtrip_and_counts(tmp_path: Path) -> None:
 
 
 def test_review_dir_and_scores(tmp_path: Path) -> None:
-    assert review_dir_for(Path("D:/rec/match 1.mkv")) == Path("D:/rec/match 1.review")
+    video = Path("D:/rec/match 1.mkv")
+    assert review_dir_for(video) == Path("D:/rec/match 1.elimination.review")
+    assert review_dir_for(video, EventType.ASSIST) == Path("D:/rec/match 1.assist.review")
     scores = np.array([0.1, 0.9, 0.2, 0.3, 0.8, 0.1], dtype=np.float32)
     save_scores(tmp_path / SCORES_FILE, scores)
     assert np.array_equal(load_scores(tmp_path / SCORES_FILE), scores)
@@ -111,6 +113,18 @@ def test_find_events_on_a_score_track() -> None:
     events = find_events(track, 30.0, EventRule(0.6, 2, 1.2), ELIM, datetime(2026, 1, 1))
     assert len(events) == 1
     assert events[0].at.mono == pytest.approx(3.0)
+    assert events[0].confidence == pytest.approx(0.9)
+
+
+def test_find_events_reports_the_popup_peak_not_its_fade_in() -> None:
+    from finals_clipper.engine import EventRule
+
+    track = np.zeros(600, dtype=np.float32)
+    track[90:96] = 0.65  # fade-in: the engine confirms here
+    track[96:180] = 0.98
+    track[300:400] = 0.7  # a second, weak popup: its peak must not borrow the first one's
+    events = find_events(track, 30.0, EventRule(0.6, 2, 4.0), ELIM, datetime(2026, 1, 1))
+    assert [round(e.confidence, 2) for e in events] == [0.98, 0.7]
 
 
 # --- server -------------------------------------------------------------------------------
@@ -203,6 +217,18 @@ def test_verdicts_are_saved_to_disk(server: tuple[int, Path]) -> None:
     assert call(port, "POST", "/api/candidates/1", {"verdict": "maybe"})[0] == 400
     assert call(port, "POST", "/api/candidates/1", {"kills": -1})[0] == 400
     assert call(port, "POST", "/api/candidates/42", {"verdict": "confirmed"})[0] == 404
+
+
+def test_missed_mark_takes_the_session_event_kind(tmp_path: Path) -> None:
+    session = make_session(tmp_path / "match.mkv")
+    session.settings.event = EventType.ASSIST
+    session.save(tmp_path / SESSION_FILE)
+    app = ReviewApp(tmp_path)
+    assert app.add_missed({"t": 5.0})[0]["kind"] == "assist"
+    assert [m["kind"] for m in app.add_missed({"t": 6.0, "kind": "elimination"})] == [
+        "assist",
+        "elimination",
+    ]
 
 
 def test_missed_marks(server: tuple[int, Path]) -> None:
