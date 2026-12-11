@@ -127,10 +127,17 @@ def find_events(
     """
     engine = EventEngine({kind: rule}, max_frame_gap_s=max(0.5, 3.0 / fps))
     events: list[GameEvent] = []
-    for i, score in enumerate(scores.tolist()):
+    # Below-threshold frames only break the streak and re-arm, and doing that twice changes
+    # nothing. So the engine gets the frames at or above the threshold plus the one frame
+    # after each such run: the same events, a small fraction of the frames. Evaluation
+    # replays a long recording under many settings, so this matters there.
+    above = scores.astype(np.float64) >= rule.threshold  # compare as the engine does
+    keep = above.copy()
+    keep[1:] |= above[:-1]
+    for i in np.flatnonzero(keep).tolist():
         t = i / fps
         at = Timestamp(mono=t, wall=wall_start + timedelta(seconds=t))
-        events += engine.feed(at, {kind: score})
+        events += engine.feed(at, {kind: float(scores[i])})
 
     span = max(1, round(rule.cooldown_s * fps))
     starts = [round(e.at.mono * fps) for e in events]

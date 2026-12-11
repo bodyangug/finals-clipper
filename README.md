@@ -41,6 +41,17 @@ recording; for another resolution or HUD scale cut new ones:
    Answers are saved to `match.<event>.review/review.json` next to the video as you go.
    Running the command again resumes; `--rescan` scans again and backs up the old answers.
 
+3. Check the detector settings against the answers:
+
+   ```powershell
+   uv run finals-clipper eval "D:\Recordings\match.mkv" "D:\Recordings\other.mkv"
+   ```
+
+   It replays the saved scores of every reviewed recording under ~200 combinations of
+   threshold, streak length and cooldown, and prints how the config does, the best
+   settings, and the recommended one with its safe threshold range. It cannot judge the
+   ROI or the templates: those need a rescan.
+
 ## Development
 
 ```powershell

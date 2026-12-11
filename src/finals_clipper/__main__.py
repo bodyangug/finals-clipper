@@ -4,6 +4,7 @@ Commands:
   check       validate config.toml and print a summary
   calibrate   cut a template and its search region from a recording or a screenshot
   review      find candidate events in a recording and confirm them in the browser
+  eval        replay reviewed recordings under many detector settings and compare
 """
 
 from __future__ import annotations
@@ -47,6 +48,15 @@ def main(argv: list[str] | None = None) -> int:
     rev.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
     rev.add_argument("--no-browser", action="store_true", help="do not open the browser")
 
+    ev = sub.add_parser(
+        "eval", help="compare detector settings with reviewed recordings (threshold, cooldown)"
+    )
+    ev.add_argument(
+        "paths", nargs="+", type=Path, help="review folders, or recordings (all their reviews)"
+    )
+    ev.add_argument("--event", type=EventType, help="only this event kind")
+    ev.add_argument("--show", type=int, default=8, help="how many of the best settings to list")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -55,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "calibrate":
             return cmd_calibrate(args)
+        if args.command == "eval":
+            return cmd_eval(args)
         return cmd_review(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -122,6 +134,19 @@ def cmd_review(args: argparse.Namespace) -> int:
         print(f"\n{len(session.candidates)} candidates; review files in {review_dir}", flush=True)
 
     serve(review_dir, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from finals_clipper.evaluate import find_reviews, report
+
+    try:
+        config: AppConfig | None = load_config(args.config)
+    except ConfigError as exc:
+        print(f"warning: config not used ({exc})", file=sys.stderr)
+        config = None
+    grouped = find_reviews(args.paths, args.event)
+    print("\n\n".join(report(reviews, config, show=args.show) for reviews in grouped.values()))
     return 0
 
 
