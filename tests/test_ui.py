@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import http.client
+import json
+import shutil
+import subprocess
+import threading
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from test_process import make_popup, write_clip
+
+from finals_clipper.config import load_config
+from finals_clipper.game import GameState
+from finals_clipper.ui.live import LiveDetector, VideoFileSource
+from finals_clipper.ui.server import StatusApp, start_server
+from finals_clipper.ui.status import Level, check_clips, check_config, check_obs, recent_clips
+
+POPUP_AT = (520, 300)  # top-left of the popup in a 1280x720 frame
+
+
+def no_game(name: str) -> GameState:
+    return GameState(name, (), None, foreground=False, foreground_process=None)
+
+
+def write_config(root: Path, *, template: bool = True, resolution: str = "[2560, 1440]") -> Path:
+    (root / "templates").mkdir(exist_ok=True)
+    if template:
+        popup = make_popup("ELIMINATED")[10:60, 10:230]
+        cv2.imencode(".png", popup)[1].tofile(root / "templates" / "elim.png")
+    path = root / "config.toml"
+    path.write_text(
+        f"""
+[capture]
+template_resolution = {resolution}
+
+[capture.roi.elimination]
+x = 0.38
+y = 0.38
+w = 0.24
+h = 0.16
+
+[detection.elimination]
+templates = ["templates/elim.png"]
+threshold = 0.8
+uncertain_low = 0.6
+cooldown_s = 1.0
+
+[clip]
+output_dir = "clips"
+
+[obs.process]
+exe = "{(root / "obs64.exe").as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def frame(popup: bool) -> np.ndarray:
+    img = np.full((720, 1280, 3), 60, dtype=np.uint8)
+    cv2.circle(img, (200, 200), 80, (40, 120, 200), -1)  # some texture
+    if popup:
+        x, y = POPUP_AT
+        img[y : y + 70, x : x + 240] = make_popup("ELIMINATED")
+    return img
+
+
+# --- checks --------------------------------------------------------------------------------
+
+
+def test_check_config(tmp_path: Path) -> None:
+    config, check = check_config(write_config(tmp_path))
+    assert config is not None
+    assert check.level is Level.OK
+    assert ("шаблоны сняты под", "2560×1440") in check.details
+
+    (tmp_path / "templates" / "elim.png").unlink()
+    _, check = check_config(tmp_path / "config.toml")
+    assert check.level is Level.ERROR
+
+    (tmp_path / "config.toml").write_text("not toml [")
+    config, check = check_config(tmp_path / "config.toml")
+    assert config is None and check.level is Level.ERROR
+
+
+def test_check_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = load_config(write_config(tmp_path))
+    monkeypatch.delenv("OBS_WS_PASSWORD", raising=False)
+    assert check_obs(config.obs, probe_port=lambda h, p: True).level is Level.ERROR  # no exe
+
+    (tmp_path / "obs64.exe").write_bytes(b"")
+    assert check_obs(config.obs, probe_port=lambda h, p: False).level is Level.OFF
+    assert check_obs(config.obs, probe_port=lambda h, p: True).level is Level.WARN
+    monkeypatch.setenv("OBS_WS_PASSWORD", "Zq7-secret")
+    ok = check_obs(config.obs, probe_port=lambda h, p: True)
+    assert ok.level is Level.OK
+    assert "Zq7-secret" not in json.dumps(ok.payload())  # the password itself is never shown
+
+
+def test_check_clips_lists_newest_first(tmp_path: Path) -> None:
+    out = tmp_path / "clips"
+    check, clips = check_clips(out)
+    assert check.level is Level.OK and clips == []
+    write_clip(out / "2026-12-11", "a", 30, datetime(2026, 12, 11, 16, 0))
+    write_clip(out / "2026-12-12", "b", 4, datetime(2026, 12, 12, 16, 0))
+    assert [c.path for c in recent_clips(out)] == ["2026-12-12/b.mp4", "2026-12-11/a.mp4"]
+    check, _ = check_clips(out)
+    assert "2 клипов" in check.summary
+
+
+# --- live detector -------------------------------------------------------------------------
+
+
+class ListSource:
+    description = "тестовые кадры"
+
+    def __init__(self, frames: list[tuple[float, np.ndarray]]) -> None:
+        self._frames = frames
+
+    def frames(self):  # type: ignore[no-untyped-def]
+        yield from self._frames
+
+
+def popup_frames() -> list[tuple[float, np.ndarray]]:
+    # 10 fps for 4 s, popup visible from 1.0 to 2.5 s.
+    return [(i / 10, frame(1.0 <= i / 10 <= 2.5)) for i in range(40)]
+
+
+def test_live_detector_finds_the_popup_and_renders_previews(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
+    events = [e for t, f in popup_frames() for e in live.process(t, f)]
+    assert [(e.kind.value, round(e.t_s, 1)) for e in events] == [("elimination", 1.0)]
+
+    snap = live.snapshot()
+    assert snap["frame_size"] == [1280, 720]
+    [track] = snap["tracks"]
+    assert track["error"] is None
+    assert max(s for _, s in track["history"]) > 0.95
+    assert snap["events"][0]["kind"] == "elimination"
+    assert (live.preview_jpeg() or b"")[:2] == b"\xff\xd8"  # a JPEG
+    assert (live.crop_jpeg(next(iter(config.detection))) or b"")[:2] == b"\xff\xd8"
+
+
+def test_live_detector_thread_runs_to_the_end(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    live = LiveDetector(config, ListSource(popup_frames()))
+    live.start()
+    live.join(10)
+    snap = live.snapshot()
+    assert snap["frames"] == 40 and snap["finished"] and not snap["running"]
+    assert len(snap["events"]) == 1
+
+
+def test_status_flags_a_resolution_mismatch(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
+    live.process(0.0, frame(False))
+    checks = {
+        c["key"]: c
+        for c in StatusApp(tmp_path / "config.toml", live, locate=no_game).status_payload()[
+            "checks"
+        ]
+    }
+    assert checks["detector"]["level"] == "warn"  # frame 1280x720, templates for 2560x1440
+    assert list(checks) == ["game", "source", "detector", "obs", "clips", "config"]
+    assert (checks["game"]["level"], checks["game"]["summary"]) == ("off", "игра не запущена")
+
+    write_config(tmp_path, resolution="[1280, 720]")
+    checks = {
+        c["key"]: c
+        for c in StatusApp(tmp_path / "config.toml", live, locate=no_game).status_payload()[
+            "checks"
+        ]
+    }
+    assert checks["detector"]["level"] == "ok"
+
+
+# --- server --------------------------------------------------------------------------------
+
+
+def get(port: int, path: str, host: str | None = None, headers: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", path, headers={"Host": host or f"127.0.0.1:{port}", **(headers or {})})
+    res = conn.getresponse()
+    return res.status, res.getheader("Content-Type"), res.read()
+
+
+def test_server_serves_status_previews_and_only_real_clips(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
+    for t, f in popup_frames()[:15]:
+        live.process(t, f)
+    clip = write_clip(tmp_path / "clips" / "2026-12-11", "16-20-10_elim-x1_s10", 10, datetime.now())
+    (tmp_path / "clips" / "secret.mp4").write_bytes(b"no sidecar")
+    app = StatusApp(tmp_path / "config.toml", live, locate=no_game)
+    server = start_server(app)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, ctype, body = get(port, "/")
+        assert status == 200 and b"Finals Clipper" in body
+        status, _, body = get(port, "/api/status")
+        data = json.loads(body)
+        assert status == 200 and len(data["checks"]) == 6
+        assert data["clips"][0]["path"] == "2026-12-11/16-20-10_elim-x1_s10.mp4"
+        assert get(port, "/api/preview.jpg")[1] == "image/jpeg"
+        assert get(port, "/api/roi/elimination.jpg")[0] == 200
+        assert get(port, "/api/roi/nope.jpg")[0] == 404
+
+        status, ctype, body = get(port, "/clips/2026-12-11/16-20-10_elim-x1_s10.mp4")
+        assert (status, ctype, body) == (200, "video/mp4", clip.read_bytes())
+        status, _, body = get(
+            port, "/clips/2026-12-11/16-20-10_elim-x1_s10.mp4", headers={"Range": "bytes=1-2"}
+        )
+        assert (status, body) == (206, b"li")
+        assert get(port, "/clips/secret.mp4")[0] == 404  # no sidecar
+        assert get(port, "/clips/../config.toml")[0] == 404
+        assert get(port, "/clips/%2E%2E/config.toml")[0] == 404
+        assert get(port, "/api/status", host="evil.example")[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# --- recording source ----------------------------------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_video_file_source(tmp_path: Path) -> None:
+    video = tmp_path / "v.mp4"
+    lavfi = "testsrc2=size=320x180:rate=30:duration=3"
+    args = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", lavfi, "-pix_fmt", "yuv420p", str(video)]
+    subprocess.run(args, check=True)
+    source = VideoFileSource(video, fps=5, start_s=1.0, realtime=False)
+    frames = list(source.frames())
+    assert len(frames) == pytest.approx(10, abs=1)
+    assert frames[0][0] == 1.0 and frames[1][0] == pytest.approx(1.2)
+    assert frames[0][1].shape == (180, 320, 3)
+
+    early = VideoFileSource(video, fps=5, realtime=False).frames()
+    next(early)
+    early.close()  # stops ffmpeg without raising

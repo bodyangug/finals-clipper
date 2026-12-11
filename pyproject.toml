@@ -8,8 +8,10 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "dxcam>=0.3.0",
     "numpy>=2.5.5",
     "opencv-python>=5.1.0.95",
+    "psutil>=7.2.2",
     "pydantic>=2.14.4",
 ]
 
@@ -52,7 +54,10 @@ known-first-party = ["finals_clipper", "conftest"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests favour plain imports over TYPE_CHECKING blocks.
-"tests/**" = ["TC"]
+"tests/**" = ["TC", "RUF001"]
+# The status page speaks Russian: Cyrillic letters are not confusables there.
+"src/finals_clipper/ui/**" = ["RUF001"]
+"src/finals_clipper/capture.py" = ["RUF001"]
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic reads annotations at runtime, so their imports must stay real imports.
@@ -68,6 +73,11 @@ python_version = "3.12"
 files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
+
+[[tool.mypy.overrides]]
+# No type information shipped; their few calls are wrapped in game.py and capture.py.
+module = ["dxcam", "dxcam.*", "psutil"]
+ignore_missing_imports = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

@@ -7,6 +7,7 @@ Commands:
   eval        replay reviewed recordings under many detector settings and compare
   process     cut scored clips (with a JSON sidecar each) out of a recording
   prune       delete old low-scoring clips
+  ui          status page: game, capture, live detector, OBS, clips
 """
 
 from __future__ import annotations
@@ -69,6 +70,17 @@ def main(argv: list[str] | None = None) -> int:
     proc.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
     proc.add_argument("--dry-run", action="store_true", help="list the clips, cut nothing")
 
+    ui = sub.add_parser("ui", help="status page: game, capture, detector, OBS, clips")
+    ui.add_argument(
+        "--video", type=Path, help="feed the live detector from a recording instead of the screen"
+    )
+    ui.add_argument("--start", help="where to start the recording, e.g. 6:20")
+    ui.add_argument("--fps", type=float, default=10.0, help="frames analysed per second")
+    ui.add_argument("--hwaccel", help="ffmpeg hardware decoding for --video, e.g. cuda")
+    ui.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
+    ui.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
+    ui.add_argument("--no-browser", action="store_true", help="do not open the browser")
+
     pr = sub.add_parser("prune", help="delete old low-scoring clips (scoring.keep_*)")
     pr.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
     pr.add_argument("--dry-run", action="store_true", help="list what would be deleted")
@@ -87,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_process(args)
         if args.command == "prune":
             return cmd_prune(args)
+        if args.command == "ui":
+            return cmd_ui(args)
         return cmd_review(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -228,6 +242,39 @@ def cmd_process(args: argparse.Namespace) -> int:
             f"  {_clock(c.planned.start_s)}-{_clock(c.planned.end_s)}  score {c.score:>3}  "
             f"{events:<40} {name}{where}"
         )
+    return 0
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    from finals_clipper.calibrate import parse_time
+    from finals_clipper.capture import ScreenSource
+    from finals_clipper.ui.live import FrameSource, LiveDetector, VideoFileSource
+    from finals_clipper.ui.server import StatusApp, serve
+
+    config_path: Path = args.config.resolve()
+    live = None
+    try:
+        config: AppConfig | None = load_config(config_path)
+    except ConfigError as exc:
+        print(f"warning: no live detector until the config is fixed ({exc})", file=sys.stderr)
+        config = None
+    if config is not None:
+        source: FrameSource
+        if args.video:
+            video: Path = args.video.resolve()
+            if not video.is_file():
+                raise ValueError(f"video not found: {video}")
+            source = VideoFileSource(
+                video,
+                fps=args.fps,
+                start_s=parse_time(args.start) if args.start else 0.0,
+                hwaccel=args.hwaccel,
+            )
+        else:
+            source = ScreenSource(config.game.process_name, fps=args.fps)
+        live = LiveDetector(config, source)
+    app = StatusApp(config_path, live, output_dir=args.out.resolve() if args.out else None)
+    serve(app, port=args.port, open_browser=not args.no_browser)
     return 0
 
 

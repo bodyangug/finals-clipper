@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finals Clipper — состояние</title>
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --line: #2a2e37; --text: #e6e8ec; --dim: #8b93a1;
+    --ok: #3ecf6e; --warn: #f0b429; --error: #ef4e4e; --off: #5c6370; --accent: #4ea1ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px 8px; }
+  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--dim); }
+  header .stamp { margin-left: auto; color: var(--dim); font-size: 12px; }
+  main { padding: 8px 24px 32px; display: grid; gap: 20px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; color: var(--dim);
+       text-transform: uppercase; letter-spacing: .04em; }
+
+  .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 12px 14px; border-left-width: 4px; }
+  .card.ok { border-left-color: var(--ok); } .card.warn { border-left-color: var(--warn); }
+  .card.error { border-left-color: var(--error); } .card.off { border-left-color: var(--off); }
+  .card .head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--off); flex: none; }
+  .ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); }
+  .error .dot { background: var(--error); }
+  .card .summary { margin: 4px 0 8px; }
+  .card dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px;
+             font-size: 12px; color: var(--dim); }
+  .card dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+
+  .live { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); }
+  @media (max-width: 1000px) { .live { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .screen { position: relative; background: #000; border-radius: 6px; overflow: hidden;
+            aspect-ratio: 16 / 9; display: grid; place-items: center; color: var(--dim); }
+  .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .screen .note { position: absolute; padding: 16px; text-align: center; }
+  .track { border-top: 1px solid var(--line); padding: 10px 0; }
+  .track:first-child { border-top: 0; padding-top: 0; }
+  .track .row { display: flex; align-items: baseline; gap: 10px; }
+  .track .name { font-weight: 600; }
+  .track .score { margin-left: auto; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .track .score.hit { color: var(--ok); }
+  .bar { position: relative; height: 8px; background: #262a32; border-radius: 4px; margin: 6px 0; }
+  .bar .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 4px; }
+  .bar .fill.hit { background: var(--ok); }
+  .bar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--warn); }
+  canvas.spark { width: 100%; height: 56px; display: block; }
+  .crop { margin-top: 6px; max-width: 100%; border-radius: 4px; display: block; background: #000; }
+  .track .err { color: var(--error); font-size: 12px; }
+  .events { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
+  .events li { display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--line);
+               font-variant-numeric: tabular-nums; }
+  .events .k { font-weight: 600; } .events .c { margin-left: auto; color: var(--dim); }
+  .empty { color: var(--dim); }
+
+  .clips { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); }
+  @media (max-width: 1000px) { .clips { grid-template-columns: 1fr; } }
+  video { width: 100%; border-radius: 6px; background: #000; aspect-ratio: 16 / 9; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  tr.clip { cursor: pointer; } tr.clip:hover, tr.clip.active { background: #22262e; }
+  .badge { display: inline-block; min-width: 34px; text-align: center; padding: 1px 6px;
+           border-radius: 10px; background: #2b3a52; font-variant-numeric: tabular-nums; }
+  .badge.hi { background: #1f5131; }
+  .dim { color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Finals Clipper</h1>
+  <span class="sub" id="source">—</span>
+  <span class="stamp" id="stamp">подключение…</span>
+</header>
+<main>
+  <section>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section>
+    <h2>Что видит детектор</h2>
+    <div class="live">
+      <div class="panel">
+        <div class="screen" id="screen">
+          <img id="preview" alt="" hidden>
+          <div class="note" id="screen-note">Нет источника кадров</div>
+        </div>
+      </div>
+      <div class="panel">
+        <div id="tracks"></div>
+        <h2 style="margin-top:14px">События</h2>
+        <ul class="events" id="events"><li class="empty">пока ничего</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Последние клипы</h2>
+    <div class="clips">
+      <div class="panel"><video id="player" controls preload="none"></video></div>
+      <div class="panel"><table id="clips"><tr><td class="empty">клипов пока нет</td></tr></table></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const NAMES = { elimination: "килл", assist: "ассист", death: "смерть",
+                round_win: "победа в раунде", cashout: "кэшаут" };
+const name = k => NAMES[k] || k;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clock = t => { const m = Math.floor(t / 60), s = (t % 60).toFixed(1).padStart(4, "0"); return `${m}:${s}`; };
+
+function renderCards(checks) {
+  $("cards").innerHTML = checks.map(c => `
+    <div class="card ${c.level}">
+      <div class="head"><span class="dot"></span>${esc(c.title)}</div>
+      <div class="summary">${esc(c.summary)}</div>
+      ${c.details.length ? `<dl>${c.details.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+    </div>`).join("");
+}
+
+const trackEls = {};
+function trackEl(t) {
+  if (trackEls[t.kind]) return trackEls[t.kind];
+  const el = document.createElement("div");
+  el.className = "track";
+  el.innerHTML = `
+    <div class="row"><span class="name">${esc(name(t.kind))}</span>
+      <span class="dim">порог ${t.threshold}</span><span class="score">—</span></div>
+    <div class="bar"><div class="fill"></div><div class="mark"></div></div>
+    <canvas class="spark" width="600" height="112"></canvas>
+    <img class="crop" alt="" hidden>
+    <div class="err"></div>`;
+  $("tracks").appendChild(el);
+  return (trackEls[t.kind] = el);
+}
+
+function spark(canvas, history, threshold, now) {
+  const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height, span = 60;
+  ctx.clearRect(0, 0, w, h);
+  const y = v => h - 4 - v * (h - 8), x = t => w - (now - t) / span * w;
+  ctx.strokeStyle = "#f0b429"; ctx.setLineDash([6, 6]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(0, y(threshold)); ctx.lineTo(w, y(threshold)); ctx.stroke();
+  ctx.setLineDash([]); ctx.strokeStyle = "#4ea1ff"; ctx.lineWidth = 2; ctx.beginPath();
+  history.forEach(([t, v], i) => i ? ctx.lineTo(x(t), y(v)) : ctx.moveTo(x(t), y(v)));
+  ctx.stroke();
+}
+
+let previewBusy = false, liveRunning = false;
+function refreshImages(live) {
+  if (!live || previewBusy) return;
+  previewBusy = true;
+  const stamp = Date.now(), img = new Image();
+  img.onload = () => { const p = $("preview"); p.src = img.src; p.hidden = false;
+                       $("screen-note").hidden = true; previewBusy = false; };
+  img.onerror = () => { previewBusy = false; };
+  img.src = `/api/preview.jpg?${stamp}`;
+  for (const t of live.tracks) {
+    const crop = trackEl(t).querySelector(".crop"), next = new Image();
+    next.onload = () => { crop.src = next.src; crop.hidden = false; };
+    next.src = `/api/roi/${t.kind}.jpg?${stamp}`;
+  }
+}
+
+function renderLive(live) {
+  if (!live) {
+    $("source").textContent = "источник кадров не подключён";
+    $("screen-note").textContent = "Источник кадров не запущен: сначала исправьте конфиг";
+    return;
+  }
+  $("source").textContent = live.source + (live.frame_size ? ` · ${live.frame_size[0]}×${live.frame_size[1]}` : "");
+  if (live.error) { $("screen-note").hidden = false; $("screen-note").textContent = live.error; }
+  else if (!live.frames) { $("screen-note").textContent = "ждём первый кадр…"; }
+  for (const t of live.tracks) {
+    const el = trackEl(t), hit = t.score >= t.threshold;
+    const score = el.querySelector(".score");
+    score.textContent = t.score.toFixed(2); score.classList.toggle("hit", hit);
+    const fill = el.querySelector(".fill");
+    fill.style.width = `${Math.min(100, t.score * 100)}%`; fill.classList.toggle("hit", hit);
+    el.querySelector(".mark").style.left = `${t.threshold * 100}%`;
+    el.querySelector(".err").textContent = t.error || "";
+    spark(el.querySelector(".spark"), t.history, t.threshold, live.t);
+  }
+  $("events").innerHTML = live.events.length
+    ? live.events.map(e => `<li><span class="dim">${clock(e.t)}</span><span class="k">${esc(name(e.kind))}</span>
+        <span class="dim">${esc(e.wall.slice(11))}</span><span class="c">${e.confidence.toFixed(2)}</span></li>`).join("")
+    : `<li class="empty">пока ничего</li>`;
+  refreshImages(live);
+}
+
+let clipKey = "";
+function renderClips(clips) {
+  const key = clips.map(c => c.path).join("|");
+  if (key === clipKey) return;
+  clipKey = key;
+  if (!clips.length) { $("clips").innerHTML = `<tr><td class="empty">клипов пока нет</td></tr>`; return; }
+  $("clips").innerHTML = clips.map(c => {
+    const what = Object.entries(c.counts).map(([k, n]) => `${name(k)} ×${n}`).join(", ");
+    return `<tr class="clip" data-path="${esc(c.path)}">
+      <td><span class="badge ${c.score >= 20 ? "hi" : ""}">${c.score}</span></td>
+      <td>${esc(what)}<div class="dim">${esc(c.recorded_at.replace("T", " "))} · ${c.size_mb} МБ</div></td></tr>`;
+  }).join("");
+  for (const row of $("clips").querySelectorAll("tr.clip")) {
+    row.onclick = () => {
+      for (const r of $("clips").querySelectorAll("tr.active")) r.classList.remove("active");
+      row.classList.add("active");
+      $("player").src = "/clips/" + row.dataset.path.split("/").map(encodeURIComponent).join("/");
+      $("player").play();
+    };
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    const data = await res.json();
+    renderCards(data.checks);
+    renderLive(data.live);
+    renderClips(data.clips);
+    $("stamp").textContent = "обновлено " + new Date().toLocaleTimeString("ru-RU");
+  } catch (err) {
+    $("stamp").textContent = "нет связи с клиппером";
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

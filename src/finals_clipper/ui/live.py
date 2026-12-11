@@ -1,0 +1,339 @@
+"""The live detector behind the status page: frames in, scores, events and previews out.
+
+A `FrameSource` yields full BGR frames with their time. For now that is a recording played
+at real speed (`VideoFileSource`), which shows the whole live pipeline working without
+the game; the screen capture source plugs into the same protocol.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Protocol
+
+import cv2
+import numpy as np
+
+from finals_clipper.detectors.template import TemplateDetector, TemplateError
+from finals_clipper.engine import EventEngine, EventRule
+from finals_clipper.events import EventType, Timestamp
+from finals_clipper.media import MediaError, PixelRegion, find_tool, probe
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterator
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
+    from finals_clipper.config import AppConfig
+
+    BgrFrame = NDArray[np.uint8]
+
+PREVIEW_WIDTH = 960
+
+
+class FrameSource(Protocol):
+    @property
+    def description(self) -> str: ...
+
+    def frames(self) -> Iterator[tuple[float, BgrFrame]]:
+        """Yield `(seconds, BGR frame)`; closing the iterator releases the source."""
+        ...
+
+
+class VideoFileSource:
+    """A recording decoded by ffmpeg at real speed (or as fast as possible)."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        fps: float = 10.0,
+        start_s: float = 0.0,
+        realtime: bool = True,
+        hwaccel: str | None = None,
+    ) -> None:
+        if fps <= 0:
+            raise ValueError("fps must be positive")
+        self.path, self.fps, self.start_s = path, fps, max(0.0, start_s)
+        self.realtime, self.hwaccel = realtime, hwaccel
+
+    @property
+    def description(self) -> str:
+        return f"запись {self.path.name}" + (f" с {_clock(self.start_s)}" if self.start_s else "")
+
+    def frames(self) -> Generator[tuple[float, BgrFrame]]:
+        info = probe(self.path)
+        args = [find_tool("ffmpeg"), "-v", "error", "-nostdin"]
+        if self.hwaccel:
+            args += ["-hwaccel", self.hwaccel]
+        if self.start_s:
+            args += ["-ss", f"{self.start_s:.3f}"]
+        if self.realtime:
+            args += ["-readrate", "1"]
+        args += [
+            "-i", str(self.path), "-an", "-sn", "-dn",
+            "-vf", f"fps={self.fps}", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+        ]  # fmt: skip
+        size = info.width * info.height * 3
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err)
+            assert proc.stdout is not None
+            finished = False
+            try:
+                index = 0
+                while len(chunk := proc.stdout.read(size)) == size:
+                    frame = np.frombuffer(chunk, dtype=np.uint8).reshape(info.height, info.width, 3)
+                    yield self.start_s + index / self.fps, frame
+                    index += 1
+                finished = True
+            finally:
+                if not finished:  # closed early: stop ffmpeg, its exit code means nothing
+                    proc.kill()
+                proc.stdout.close()
+                code = proc.wait()
+            if code != 0:
+                err.seek(0)
+                lines = err.read().decode("utf-8", "replace").strip().splitlines()
+                raise MediaError(lines[-1] if lines else f"ffmpeg exit code {code}")
+
+
+@dataclass(slots=True)
+class _Track:
+    kind: EventType
+    threshold: float
+    detector: TemplateDetector | None
+    error: str | None = None
+    region: PixelRegion | None = None
+    score: float = 0.0
+    history: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=900))
+    crop_jpeg: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveEvent:
+    kind: EventType
+    t_s: float
+    wall: datetime
+    confidence: float
+
+
+class LiveDetector:
+    """Runs the detector over a frame source on a background thread; the page polls it."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        source: FrameSource,
+        *,
+        history_s: float = 60.0,
+        preview_every_s: float = 0.4,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._config = config
+        self._source = source
+        self._history_s = history_s
+        self._preview_every = preview_every_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._engine = EventEngine(
+            {k: EventRule.from_config(r) for k, r in config.detection.items()},
+            max_frame_gap_s=1.0,
+        )
+        self._tracks: dict[EventType, _Track] = {}
+        for kind, rule in config.detection.items():
+            try:
+                detector: TemplateDetector | None = TemplateDetector.from_files(rule.templates)
+                error = None
+            except (TemplateError, OSError) as exc:
+                detector, error = None, str(exc)
+            self._tracks[kind] = _Track(kind, rule.threshold, detector, error)
+        self._events: deque[LiveEvent] = deque(maxlen=50)
+        self._frame_size: tuple[int, int] | None = None
+        self._frames = 0
+        self._times: deque[float] = deque(maxlen=30)
+        self._last_t = 0.0
+        self._last_preview = -1e9
+        self._preview: bytes | None = None
+        self._running = False
+        self._finished = False
+        self._error: str | None = None
+
+    # --- thread ----------------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="live-detector", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout_s: float = 5.0) -> None:
+        self._stop.set()
+        self.join(timeout_s)
+
+    def join(self, timeout_s: float | None = None) -> None:
+        """Wait for the source to run out (or for `stop`)."""
+        if self._thread is not None:
+            self._thread.join(timeout_s)
+
+    def _run(self) -> None:
+        frames = self._source.frames()
+        try:
+            for t, frame in frames:
+                if self._stop.is_set():
+                    break
+                self.process(t, frame)
+            else:
+                with self._lock:
+                    self._finished = True
+        except Exception as exc:  # capture APIs raise many kinds; the page shows any of them
+            with self._lock:
+                self._error = f"{type(exc).__name__}: {exc}"
+        finally:
+            close = getattr(frames, "close", None)
+            if close is not None:
+                close()
+            with self._lock:
+                self._running = False
+
+    # --- per frame -------------------------------------------------------------------------
+
+    def process(self, t: float, frame: BgrFrame) -> list[LiveEvent]:
+        height, width = frame.shape[:2]
+        if self._frame_size != (width, height):
+            self._layout(width, height)
+        gray = np.asarray(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), dtype=np.uint8)
+        scores: dict[EventType, float | None] = {}
+        for kind, track in self._tracks.items():
+            r = track.region
+            if track.detector is None or r is None or track.error:
+                scores[kind] = None
+                continue
+            scores[kind] = track.detector.score(gray[r.top : r.bottom, r.left : r.right])
+        fired = self._engine.feed(Timestamp(mono=t, wall=datetime.now()), scores)
+        events = [LiveEvent(e.kind, e.at.mono, e.at.wall, e.confidence) for e in fired]
+
+        now = self._clock()
+        with self._lock:
+            self._frames += 1
+            self._times.append(now)
+            self._last_t = t
+            for kind, track in self._tracks.items():
+                value = scores.get(kind)
+                track.score = value if value is not None else 0.0
+                track.history.append((t, track.score))
+                while track.history and track.history[0][0] < t - self._history_s:
+                    track.history.popleft()
+            self._events.extend(events)
+        if now - self._last_preview >= self._preview_every:
+            self._last_preview = now
+            self._render(frame)
+        return events
+
+    def _layout(self, width: int, height: int) -> None:
+        self._frame_size = (width, height)
+        for kind, track in self._tracks.items():
+            roi = self._config.capture.roi.get(kind)
+            if roi is None:
+                track.error = "в конфиге нет ROI"
+                continue
+            track.region = PixelRegion(*roi.to_pixels(width, height))
+            if track.detector is not None:
+                try:
+                    track.detector.check_fits(track.region.width, track.region.height)
+                    track.error = None
+                except TemplateError as exc:
+                    track.error = str(exc)
+
+    def _render(self, frame: BgrFrame) -> None:
+        height, width = frame.shape[:2]
+        scale = min(1.0, PREVIEW_WIDTH / width)
+        size = (round(width * scale), round(height * scale))
+        small = np.asarray(cv2.resize(frame, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
+        crops: dict[EventType, bytes] = {}
+        for kind, track in self._tracks.items():
+            r = track.region
+            if r is None:
+                continue
+            hit = track.score >= track.threshold
+            color = (80, 220, 80) if hit else (200, 200, 200)
+            p1 = (round(r.left * scale), round(r.top * scale))
+            p2 = (round(r.right * scale) - 1, round(r.bottom * scale) - 1)
+            cv2.rectangle(small, p1, p2, color, 2 if hit else 1)
+            label = f"{kind.value} {track.score:.2f}"
+            cv2.putText(small, label, (p1[0] + 3, p1[1] - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        color, 1, cv2.LINE_AA)  # fmt: skip
+            crop = frame[r.top : r.bottom, r.left : r.right]
+            crops[kind] = _jpeg(crop, 85)
+        preview = _jpeg(small, 75)
+        with self._lock:
+            self._preview = preview
+            for kind, data in crops.items():
+                self._tracks[kind].crop_jpeg = data
+
+    # --- what the page reads ---------------------------------------------------------------
+
+    def preview_jpeg(self) -> bytes | None:
+        with self._lock:
+            return self._preview
+
+    def crop_jpeg(self, kind: EventType) -> bytes | None:
+        with self._lock:
+            track = self._tracks.get(kind)
+            return track.crop_jpeg if track else None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            times = list(self._times)
+            fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 else 0.0
+            if times and self._clock() - times[-1] > 3.0:
+                fps = 0.0
+            return {
+                "source": self._source.description,
+                "running": self._running,
+                "finished": self._finished,
+                "error": self._error,
+                "frame_size": list(self._frame_size) if self._frame_size else None,
+                "frames": self._frames,
+                "fps": round(fps, 1),
+                "t": round(self._last_t, 2),
+                "tracks": [
+                    {
+                        "kind": kind.value,
+                        "threshold": track.threshold,
+                        "score": round(track.score, 3),
+                        "error": track.error,
+                        "history": [[round(t, 2), round(s, 3)] for t, s in track.history],
+                    }
+                    for kind, track in self._tracks.items()
+                ],
+                "events": [
+                    {
+                        "kind": e.kind.value,
+                        "t": round(e.t_s, 2),
+                        "wall": e.wall.isoformat(timespec="seconds"),
+                        "confidence": round(e.confidence, 3),
+                    }
+                    for e in reversed(self._events)
+                ],
+            }
+
+
+def _jpeg(image: NDArray[np.uint8], quality: int) -> bytes:
+    ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise ValueError("could not encode a preview image")
+    return bytes(data.tobytes())
+
+
+def _clock(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m}:{s:02d}"

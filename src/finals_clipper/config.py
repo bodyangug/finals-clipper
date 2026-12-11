@@ -68,6 +68,11 @@ class Roi(_Model):
 class CaptureConfig(_Model):
     fps: Annotated[int, Field(ge=1, le=240)] = 30
     roi: dict[EventType, Roi] = Field(default_factory=dict)
+    # Screen size the templates were cut at. Templates are in pixels, so another
+    # resolution (or HUD scale) needs new ones; the status page warns about a mismatch.
+    template_resolution: tuple[Annotated[int, Field(gt=0)], Annotated[int, Field(gt=0)]] | None = (
+        None
+    )
 
 
 class DetectionConfig(_Model):

@@ -74,6 +74,28 @@ The score is `scoring.points` per event plus `scoring.multikill_bonus` for the n
 eliminations. `uv run finals-clipper prune` deletes clips scoring below `keep_min_score`
 once they are `keep_low_days` old (`--dry-run` lists them first).
 
+## Status page
+
+```powershell
+uv run finals-clipper ui
+uv run finals-clipper ui --video "D:\Recordings\match.mkv" --start 6:20   # rehearse on a recording
+```
+
+A local page (127.0.0.1 only, read-only) with a traffic light per part:
+
+- **Game**: is `Discovery.exe` running, its window, image size, fullscreen or windowed,
+  which monitor, whether it has focus; warns when the size differs from
+  `capture.template_resolution` (the templates need recalibrating then).
+- **Capture**: the screen as the player sees it (DXGI Desktop Duplication, like OBS's
+  display capture). It follows the game: its monitor, cut to the window's drawing area, so
+  the search regions fit even in windowed mode; without the game, the primary monitor.
+- **Detector**: the frame with the search regions, each event's score against its
+  threshold over the last minute, the crop it looks at, and the events it fires.
+- **OBS**, **clips** (with a player), **config**.
+
+The preview of your screen stays on this machine: the page only listens on 127.0.0.1 and
+nothing is saved. `--video` feeds the detector from a recording at real speed instead.
+
 ## Development
 
 ```powershell

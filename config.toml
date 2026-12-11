@@ -4,6 +4,7 @@ require_foreground = true
 
 [capture]
 fps = 30
+template_resolution = [2560, 1440]   # the templates below were cut at this screen size
 
 # ROI in fractions of the screen size, so it does not depend on resolution.
 # The popup line "ELIMINATED <name>" / "ASSIST <name>" sits under the crosshair and is
