@@ -109,8 +109,17 @@ def test_mixed_clip_is_named_after_most_frequent_type(make_event: MakeEvent) -> 
 
 
 def test_ties_go_to_the_higher_priority_type(make_event: MakeEvent) -> None:
-    clip = ClipRequest((make_event(0, DEATH), make_event(1, ELIM)))
+    clip = ClipRequest((make_event(0, DEATH), make_event(1, EventType.ASSIST)))
+    assert clip.primary is EventType.ASSIST
+
+
+def test_any_kill_names_the_clip(make_event: MakeEvent) -> None:
+    assist = EventType.ASSIST
+    clip = ClipRequest((make_event(0, assist), make_event(1, ELIM), make_event(2, assist)))
     assert clip.primary is ELIM
+    path = clip_relative_path(clip, "{event}-x{count}_{events}_s{score}", ".mp4", score=18)
+    assert path.name == "elim-x1_elim-x1+assist-x2_s18.mp4"
+    assert ClipRequest((make_event(0, assist), make_event(1, DEATH))).primary is assist
 
 
 def test_empty_clip_is_rejected() -> None:

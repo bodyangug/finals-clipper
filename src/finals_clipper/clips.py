@@ -72,8 +72,14 @@ class ClipRequest:
 
     @property
     def primary(self) -> EventType:
-        """The type the clip is named after: the most frequent, ties broken by priority."""
+        """The type the clip is named after.
+
+        Eliminations whenever there are any (a kill is the point of the clip, even among
+        more assists); otherwise the most frequent type, ties broken by priority.
+        """
         counts = self.counts
+        if EventType.ELIMINATION in counts:
+            return EventType.ELIMINATION
         return max(counts, key=lambda kind: (counts[kind], -list(EventType).index(kind)))
 
 
