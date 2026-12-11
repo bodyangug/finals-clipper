@@ -28,6 +28,7 @@ from finals_clipper.review.store import (
     Candidate,
     ReviewSession,
     Verdict,
+    answer_count,
     load_scores,
 )
 
@@ -78,13 +79,10 @@ class Reviewed:
 
 
 def truth_of(candidate: Candidate) -> int | None:
-    if candidate.verdict is None and candidate.kills is None:
-        return None
+    """The reviewer's count, or None when it is not scored (no answer, or spectating)."""
     if candidate.verdict is Verdict.SPECTATING:
         return None
-    if candidate.kills is not None:
-        return candidate.kills
-    return candidate.detected_count if candidate.verdict is Verdict.CONFIRMED else 0
+    return answer_count(candidate)
 
 
 def load_reviewed(review_dir: Path) -> Reviewed:

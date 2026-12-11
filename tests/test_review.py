@@ -25,11 +25,13 @@ from finals_clipper.review.store import (
     SESSION_FILE,
     Candidate,
     CandidateEvent,
+    MissedMark,
     ReviewSession,
     ScanSettings,
     Verdict,
     VideoMeta,
     bin_scores,
+    carry_over,
     load_scores,
     review_dir_for,
     save_scores,
@@ -90,6 +92,71 @@ def test_session_roundtrip_and_counts(tmp_path: Path) -> None:
     with pytest.raises(KeyError):
         loaded.candidate(99)
     assert not path.with_name(SESSION_FILE + ".tmp").exists()
+
+
+def cand(
+    cid: int, times: list[float], verdict: Verdict | None = None, kills: int | None = None
+) -> Candidate:
+    return Candidate(
+        id=cid,
+        start_s=max(0.0, times[0] - 8),
+        end_s=times[-1] + 4,
+        events=[CandidateEvent(kind=ELIM, t=t, confidence=0.9) for t in times],
+        peak_score=0.9,
+        segment=f"{cid:03d}.mp4",
+        verdict=verdict,
+        kills=kills,
+    )
+
+
+def sessions(old: list[Candidate], new: list[Candidate]) -> tuple[ReviewSession, ReviewSession]:
+    before = make_session(Path("match.mkv"), candidates=0)
+    before.candidates = old
+    before.missed = [MissedMark(t=100.0)]
+    after = make_session(Path("match.mkv"), candidates=0)
+    after.settings.cooldown_s = 4.0
+    after.candidates = new
+    return before, after
+
+
+def test_carry_over_answers_to_a_rescan() -> None:
+    old, new = sessions(
+        [
+            cand(1, [10.0, 11.3, 12.6], Verdict.REJECTED, kills=1),  # one popup counted 3 times
+            cand(2, [30.0], Verdict.REJECTED),
+            cand(3, [50.0], Verdict.SPECTATING),
+            cand(4, [70.0], Verdict.CONFIRMED),  # the rescan no longer finds it
+            cand(5, [90.0]),  # never answered
+        ],
+        [cand(1, [10.0]), cand(2, [30.0]), cand(3, [50.0]), cand(4, [90.0]), cand(5, [110.0])],
+    )
+    result = carry_over(old, new)
+    assert (result.carried, result.fresh, result.lost) == ([1, 2, 3], [4, 5], [4])
+    answers = [(c.verdict, c.kills) for c in new.candidates]
+    assert answers == [
+        (Verdict.CONFIRMED, None),  # 1 real == 1 found
+        (Verdict.REJECTED, 0),
+        (Verdict.SPECTATING, None),
+        (None, None),
+        (None, None),
+    ]
+    assert [m.t for m in new.missed] == [100.0]
+
+
+def test_carry_over_merges_but_never_splits() -> None:
+    old, new = sessions(
+        [cand(1, [10.0], Verdict.CONFIRMED), cand(2, [13.0], Verdict.REJECTED, kills=1)],
+        [cand(1, [10.0, 13.0])],
+    )
+    assert carry_over(old, new).carried == [1]
+    assert (new.candidates[0].verdict, new.candidates[0].kills) == (Verdict.CONFIRMED, None)
+
+    old, new = sessions(
+        [cand(1, [10.0, 16.0], Verdict.REJECTED, kills=2)],
+        [cand(1, [10.0]), cand(2, [16.0])],  # each half alone: the count can't be split
+    )
+    result = carry_over(old, new)
+    assert (result.carried, result.fresh, result.lost) == ([], [1, 2], [1])
 
 
 def test_review_dir_and_scores(tmp_path: Path) -> None:

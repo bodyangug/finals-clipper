@@ -39,7 +39,9 @@ recording; for another resolution or HUD scale cut new ones:
    **←/→** previous/next, **Backspace** clear.
 
    Answers are saved to `match.<event>.review/review.json` next to the video as you go.
-   Running the command again resumes; `--rescan` scans again and backs up the old answers.
+   Running the command again resumes. `--rescan` scans again (after a config change),
+   backs up the old answers and carries them over to every new fragment that holds the
+   same events; only the rest is left to review.
 
 3. Check the detector settings against the answers:
 

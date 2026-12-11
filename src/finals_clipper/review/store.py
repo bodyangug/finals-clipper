@@ -7,6 +7,7 @@ detector are all built from it, so its format is versioned and validated.
 from __future__ import annotations
 
 import itertools
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Self
@@ -121,6 +122,73 @@ class ReviewSession(_Model):
         if session.version != FORMAT_VERSION:
             raise ValueError(f"{path}: unsupported review format version {session.version}")
         return session
+
+
+def answer_count(candidate: Candidate) -> int | None:
+    """How many events really happened in the fragment, per the reviewer (None: no answer)."""
+    if candidate.kills is not None:
+        return candidate.kills
+    if candidate.verdict is Verdict.CONFIRMED:
+        return candidate.detected_count
+    if candidate.verdict is Verdict.REJECTED:
+        return 0
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CarryOver:
+    carried: list[int]  # new candidate ids that got answers
+    fresh: list[int]  # new candidate ids left for review
+    lost: list[int]  # old answered candidate ids whose answer went nowhere
+
+
+def carry_over(old: ReviewSession, new: ReviewSession, slack_s: float = 0.5) -> CarryOver:
+    """Copy answers from an earlier scan of the same video onto a rescan.
+
+    A rescan may group events differently (another cooldown splits or merges popups), so
+    fragments are not matched one to one. A new fragment takes answers when the old
+    fragments its events fall in were all answered and all their events lie within the
+    stretch the new fragment's events cover (first event .. last event + cooldown): then
+    it holds exactly those events, and its real count is the sum of their answers.
+    Missed marks are absolute times and are copied as they are.
+    """
+    answered = [c for c in old.candidates if c.verdict is not None or c.kills is not None]
+    reach = new.settings.cooldown_s
+    used: set[int] = set()
+    carried: list[int] = []
+    fresh: list[int] = []
+    for c in new.candidates:
+        times = [e.t for e in c.events]
+        touched = [
+            o
+            for o in old.candidates
+            if o.events
+            and any(o.events[0].t - slack_s <= t <= o.events[-1].t + slack_s for t in times)
+        ]
+        lo, hi = min(times) - slack_s, max(times) + reach + slack_s
+        ok = (
+            bool(touched)
+            and all(o in answered for o in touched)
+            and all(lo <= e.t <= hi for o in touched for e in o.events)
+        )
+        verdicts = {o.verdict for o in touched}
+        if ok and verdicts == {Verdict.SPECTATING}:
+            c.verdict, c.kills = Verdict.SPECTATING, None
+        elif ok and Verdict.SPECTATING not in verdicts:
+            counts = [answer_count(o) for o in touched]
+            assert all(n is not None for n in counts)
+            real = sum(n for n in counts if n is not None)
+            right = real == c.detected_count
+            c.verdict = Verdict.CONFIRMED if right else Verdict.REJECTED
+            c.kills = None if right else real
+        else:
+            fresh.append(c.id)
+            continue
+        carried.append(c.id)
+        used.update(o.id for o in touched)
+    new.missed = [m.model_copy() for m in old.missed]
+    lost = [o.id for o in answered if o.id not in used and (answer_count(o) or 0) > 0]
+    return CarryOver(carried, fresh, lost)
 
 
 def review_dir_for(video: Path, event: EventType = EventType.ELIMINATION) -> Path:

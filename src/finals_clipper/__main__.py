@@ -96,7 +96,12 @@ def cmd_review(args: argparse.Namespace) -> int:
     from finals_clipper.media import MediaError
     from finals_clipper.review.scan import ScanOptions, scan_video
     from finals_clipper.review.server import serve
-    from finals_clipper.review.store import SESSION_FILE, ReviewSession, review_dir_for
+    from finals_clipper.review.store import (
+        SESSION_FILE,
+        ReviewSession,
+        carry_over,
+        review_dir_for,
+    )
 
     video: Path = args.video.resolve()
     if not video.is_file():
@@ -110,7 +115,9 @@ def cmd_review(args: argparse.Namespace) -> int:
             raise ValueError(f"{session_file} belongs to {existing.video.path}; use --rescan")
         print(f"resuming review in {review_dir}", flush=True)
     else:
+        previous: ReviewSession | None = None
         if session_file.exists():
+            previous = ReviewSession.load(session_file)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             backup = session_file.with_name(f"review.{stamp}.json")
             session_file.replace(backup)
@@ -132,6 +139,21 @@ def cmd_review(args: argparse.Namespace) -> int:
         except MediaError as exc:
             raise ValueError(str(exc)) from exc
         print(f"\n{len(session.candidates)} candidates; review files in {review_dir}", flush=True)
+        if previous is not None and Path(previous.video.path) == video:
+            result = carry_over(previous, session)
+            session.save(session_file)
+            print(
+                f"answers carried over to {len(result.carried)} fragments; "
+                f"{len(result.fresh)} to review"
+                + (f": {', '.join(f'#{i}' for i in result.fresh)}" if result.fresh else ""),
+                flush=True,
+            )
+            if result.lost:
+                print(
+                    "answered fragments with real events that no new fragment covers "
+                    f"(old ids): {', '.join(f'#{i}' for i in result.lost)}",
+                    flush=True,
+                )
 
     serve(review_dir, port=args.port, open_browser=not args.no_browser)
     return 0
