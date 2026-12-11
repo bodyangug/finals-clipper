@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING
 from finals_clipper.events import EventType, GameEvent
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from finals_clipper.config import ScoringConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,17 @@ class PlannedClip:
         return {kind: counter[kind] for kind in EventType if counter[kind]}
 
 
+def score_events(events: Iterable[GameEvent], scoring: ScoringConfig) -> int:
+    """Points for every event, plus a bonus that grows with the eliminations in the clip."""
+    counts = Counter(e.kind for e in events)
+    total = sum(scoring.points.get(kind, 0.0) * n for kind, n in counts.items())
+    kills = counts[EventType.ELIMINATION]
+    if kills:
+        bonus = scoring.multikill_bonus
+        total += bonus[min(kills, len(bonus)) - 1]
+    return round(total)
+
+
 def plan_clips(
     events: Sequence[GameEvent],
     *,
@@ -51,6 +64,7 @@ def plan_clips(
     default_window: Window,
     windows: Mapping[EventType, Window] | None = None,
     bounds: tuple[float, float] | None = None,
+    merge_overlaps: bool = False,
 ) -> list[PlannedClip]:
     """Merge events into clips and compute each clip's `[start, end]`.
 
@@ -58,6 +72,9 @@ def plan_clips(
       clip's first event (a multikill becomes one clip); otherwise it starts a new clip.
     * A clip spans from the earliest `event - pre_roll` to the latest `event + post_roll`,
       using each event type's window, clamped to `bounds` (usually `(0, video duration)`).
+    * With `merge_overlaps`, clips that overlap or touch become one, however long: cutting
+      a finished recording has no buffer to fit, and two clips would repeat the same video.
+      The live mode keeps the `max_extension_s` limit, which its replay buffer needs.
     """
     if max_extension_s < 0:
         raise ValueError("max_extension_s must not be negative")
@@ -79,6 +96,13 @@ def plan_clips(
         if bounds is not None:
             start = max(start, bounds[0])
             end = min(end, bounds[1])
-        if end > start:
+        if end <= start:
+            continue
+        if merge_overlaps and clips and start <= clips[-1].end_s:
+            last = clips[-1]
+            clips[-1] = PlannedClip(
+                last.events + tuple(group), min(last.start_s, start), max(last.end_s, end)
+            )
+        else:
             clips.append(PlannedClip(tuple(group), start, end))
     return clips

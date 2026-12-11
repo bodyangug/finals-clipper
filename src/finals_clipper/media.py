@@ -214,6 +214,73 @@ def copy_cut_args(ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: flo
     ]  # fmt: skip
 
 
+def cut_copy(
+    src: Path,
+    dest: Path,
+    start_s: float,
+    end_s: float,
+    *,
+    ffmpeg: str | None = None,
+    ffprobe: str | None = None,
+    run: Runner = _run,
+) -> float:
+    """Cut `[start_s, end_s]` without re-encoding. Returns where the clip really starts.
+
+    A stream copy can only start on a keyframe, so the clip begins at the last keyframe at
+    or before `start_s` (and still ends at `end_s`). Event times inside the clip are
+    counted from there.
+    """
+    exe = ffmpeg or find_tool("ffmpeg")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    result = run(copy_cut_args(exe, src, dest, start_s, end_s), capture_output=True, check=False)
+    if result.returncode != 0:
+        dest.unlink(missing_ok=True)
+        raise MediaError(f"could not cut {dest.name}: {_stderr(result)}")
+    key = keyframe_before(src, start_s, ffprobe=ffprobe, run=run)
+    if key is None:  # no index to read: the clip's length gives it to within a frame or two
+        key = end_s - probe(dest, ffprobe=ffprobe, run=run).duration_s
+    return min(start_s, max(0.0, key))
+
+
+def keyframe_before(
+    path: Path,
+    t: float,
+    *,
+    ffprobe: str | None = None,
+    run: Runner = _run,
+    lookback_s: Sequence[float] = (10.0, 60.0),
+) -> float | None:
+    """Time of the last video keyframe at or before `t` (from the start of the file)."""
+    exe = ffprobe or find_tool("ffprobe")
+    for back in lookback_s:
+        lo = max(0.0, t - back)
+        args = [
+            exe, "-v", "error", "-select_streams", "v:0",
+            "-read_intervals", f"{lo:.3f}%{t + 0.001:.3f}",
+            "-show_entries", "packet=pts_time,flags:format=start_time",
+            "-of", "json", str(path),
+        ]  # fmt: skip
+        result = run(args, capture_output=True, check=False)
+        if result.returncode != 0:
+            return None
+        try:
+            data = json.loads(result.stdout)
+            base = float(data.get("format", {}).get("start_time") or 0.0)
+            keys = [
+                float(p["pts_time"]) - base
+                for p in data.get("packets", [])
+                if "K" in p.get("flags", "") and p.get("pts_time") not in (None, "N/A")
+            ]
+        except (ValueError, TypeError):
+            return None
+        before = [k for k in keys if k <= t + 1e-3]
+        if before:
+            return max(before)
+        if lo == 0.0:
+            break
+    return None
+
+
 def preview_args(
     ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float, encoder: str
 ) -> list[str]:

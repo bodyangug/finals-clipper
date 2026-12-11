@@ -23,12 +23,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+from finals_clipper.config import ScoringConfig
 from finals_clipper.events import EventType, GameEvent, Timestamp
+from finals_clipper.planner import score_events
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from finals_clipper.config import ClipConfig
+    from finals_clipper.config import AppConfig, ClipConfig
     from finals_clipper.recorder import Recorder
 
 log = logging.getLogger(__name__)
@@ -124,7 +126,7 @@ class ClipScheduler:
         return due
 
 
-def clip_relative_path(request: ClipRequest, template: str, suffix: str) -> Path:
+def clip_relative_path(request: ClipRequest, template: str, suffix: str, score: int = 0) -> Path:
     """`<date>/<rendered template><suffix>`, e.g. `2026-12-11/16-20-05_elim-x3.mp4`."""
     wall = request.started_at.wall
     counts = request.counts
@@ -135,6 +137,7 @@ def clip_relative_path(request: ClipRequest, template: str, suffix: str) -> Path
         event=primary.label,
         count=counts[primary],
         events="+".join(f"{kind.label}-x{n}" for kind, n in counts.items()),
+        score=score,
     )
     return Path(wall.strftime("%Y-%m-%d")) / f"{name}{suffix}"
 
@@ -155,7 +158,7 @@ def move_clip(
     if attempts < 1:
         raise ValueError("attempts must be at least 1")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    target = _free_name(dest)
+    target = free_name(dest)
     for attempt in range(1, attempts + 1):
         try:
             return Path(shutil.move(src, target))
@@ -167,7 +170,8 @@ def move_clip(
     raise AssertionError("unreachable")
 
 
-def _free_name(dest: Path) -> Path:
+def free_name(dest: Path) -> Path:
+    """`dest`, or `dest` with `-2`, `-3`, ... added to the name if that file exists."""
     if not dest.exists():
         return dest
     n = 2
@@ -186,17 +190,26 @@ class ClipManager:
         output_dir: Path,
         filename_template: str,
         mover: Callable[[Path, Path], Path] = move_clip,
+        scoring: ScoringConfig | None = None,
     ) -> None:
         self._recorder = recorder
         self._scheduler = ClipScheduler(policy)
         self._output_dir = output_dir
         self._template = filename_template
         self._mover = mover
+        self._scoring = scoring or ScoringConfig()
         self._awaiting_file: deque[ClipRequest] = deque()
 
     @classmethod
-    def from_config(cls, recorder: Recorder, cfg: ClipConfig) -> Self:
-        return cls(recorder, ClipPolicy.from_config(cfg), cfg.output_dir, cfg.filename)
+    def from_config(cls, recorder: Recorder, cfg: AppConfig) -> Self:
+        clip = cfg.clip
+        return cls(
+            recorder,
+            ClipPolicy.from_config(clip),
+            clip.output_dir,
+            clip.filename,
+            scoring=cfg.scoring,
+        )
 
     @property
     def pending_count(self) -> int:
@@ -232,7 +245,8 @@ class ClipManager:
             log.info("replay %s was not requested by the clipper; leaving it in place", path)
             return None
         request = self._awaiting_file.popleft()
-        dest = self._output_dir / clip_relative_path(request, self._template, path.suffix)
+        score = score_events(request.events, self._scoring)
+        dest = self._output_dir / clip_relative_path(request, self._template, path.suffix, score)
         final = self._mover(path, dest)
         log.info("saved clip %s", final)
         return final

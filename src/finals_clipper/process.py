@@ -1,0 +1,323 @@
+"""Session mode, offline: a recording in, scored clips out.
+
+`process_recording` decodes the recording once, scores every event type on its own part of
+the frame, turns the score tracks into events, groups them into clips, cuts each clip
+without re-encoding and writes a sidecar JSON next to it. `prune` applies the retention
+rule (low-scoring clips are deleted after a few days).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from finals_clipper.clips import ClipRequest, clip_relative_path, free_name
+from finals_clipper.detectors.template import TemplateDetector
+from finals_clipper.engine import EventRule
+from finals_clipper.events import EventType, GameEvent
+from finals_clipper.media import MediaError, PixelRegion, cut_copy, probe, read_roi_frames
+from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
+from finals_clipper.review.scan import find_events
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
+    from finals_clipper.config import AppConfig
+    from finals_clipper.media import VideoInfo
+
+SIDECAR_VERSION = 1
+CLIP_SUFFIXES = (".mp4", ".mkv")  # mp4 first; mkv takes any codec if mp4 refuses one
+
+# OBS names recordings after the moment they start: "2026-12-11 16-20-05.mkv".
+_OBS_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})[ _](\d{2}-\d{2}-\d{2})")
+
+
+class SidecarEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: EventType
+    t_s: float  # seconds into the clip
+    source_t_s: float  # seconds into the recording
+    confidence: float
+
+
+class ClipSidecar(BaseModel):
+    """`<clip>.json`: what is in a clip, for search, compilations and retention."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app: Literal["finals-clipper"] = "finals-clipper"
+    version: int = SIDECAR_VERSION
+    clip: str  # file name of the clip, in the same folder
+    created_at: datetime
+    recorded_at: datetime  # wall time of the clip's first frame
+    score: int
+    counts: dict[EventType, int]
+    source: str
+    source_start_s: float  # where the clip really starts: a keyframe at or before the plan
+    source_end_s: float
+    planned_start_s: float  # recognises the clip when the recording is processed again
+    events: list[SidecarEvent]
+
+    def save(self, path: Path) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class ClipResult:
+    planned: PlannedClip
+    score: int
+    path: Path | None  # None: not cut (dry run) or already there
+    sidecar: ClipSidecar | None
+    skipped: bool = False  # an earlier run already cut it
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessResult:
+    video: VideoInfo
+    recorded_at: datetime
+    events: list[GameEvent]
+    clips: list[ClipResult]
+
+
+def recording_start(video: Path, duration_s: float) -> datetime:
+    """When the recording started: from an OBS file name, else its mtime minus its length."""
+    if match := _OBS_NAME.search(video.stem):
+        try:
+            return datetime.strptime(f"{match[1]} {match[2]}", "%Y-%m-%d %H-%M-%S")
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(video.stat().st_mtime) - timedelta(seconds=duration_s)
+
+
+def score_tracks(
+    video: Path,
+    info: VideoInfo,
+    config: AppConfig,
+    kinds: Sequence[EventType],
+    *,
+    fps: float,
+    hwaccel: str | None = None,
+    on_frame: Callable[[float], None] | None = None,
+) -> dict[EventType, NDArray[np.float32]]:
+    """One decode of the recording; each event type is scored on its own ROI.
+
+    ffmpeg crops the smallest region holding every ROI, and each detector looks at its
+    own part of it, so adding an event type does not add a pass over the video.
+    """
+    if not kinds:
+        raise ValueError("no event types to detect")
+    regions: dict[EventType, PixelRegion] = {}
+    detectors: dict[EventType, TemplateDetector] = {}
+    for kind in kinds:
+        rule, roi = config.detection.get(kind), config.capture.roi.get(kind)
+        if rule is None or roi is None:
+            raise ValueError(f"{kind.value}: no detection rule or ROI in the config")
+        region = PixelRegion(*roi.to_pixels(info.width, info.height))
+        detectors[kind] = TemplateDetector.from_files(rule.templates)
+        detectors[kind].check_fits(region.width, region.height)
+        regions[kind] = region
+    union = PixelRegion(
+        min(r.left for r in regions.values()),
+        min(r.top for r in regions.values()),
+        max(r.right for r in regions.values()),
+        max(r.bottom for r in regions.values()),
+    )
+    views = {
+        kind: (
+            slice(r.top - union.top, r.bottom - union.top),
+            slice(r.left - union.left, r.right - union.left),
+        )
+        for kind, r in regions.items()
+    }
+    scores: dict[EventType, list[float]] = {kind: [] for kind in kinds}
+    for t, frame in read_roi_frames(video, union, fps=fps, hwaccel=hwaccel):
+        for kind, (rows, cols) in views.items():
+            scores[kind].append(detectors[kind].score(frame[rows, cols]))
+        if on_frame is not None:
+            on_frame(t)
+    return {kind: np.asarray(track, dtype=np.float32) for kind, track in scores.items()}
+
+
+def detect_events(
+    tracks: dict[EventType, NDArray[np.float32]],
+    config: AppConfig,
+    fps: float,
+    recorded_at: datetime,
+) -> list[GameEvent]:
+    events: list[GameEvent] = []
+    for kind, track in tracks.items():
+        rule = EventRule.from_config(config.detection[kind])
+        events += find_events(track, fps, rule, kind, recorded_at)
+    return sorted(events, key=lambda e: (e.at.mono, list(EventType).index(e.kind)))
+
+
+def plan(events: Sequence[GameEvent], config: AppConfig, duration_s: float) -> list[PlannedClip]:
+    clip = config.clip
+    windows = {kind: Window(w.pre_roll_s, w.post_roll_s) for kind, w in clip.window.items()}
+    return plan_clips(
+        events,
+        max_extension_s=clip.max_extension_s,
+        default_window=Window(clip.pre_roll_s, clip.post_roll_s),
+        windows=windows,
+        bounds=(0.0, duration_s),
+        merge_overlaps=True,
+    )
+
+
+def process_recording(
+    video: Path,
+    config: AppConfig,
+    *,
+    output_dir: Path | None = None,
+    kinds: Sequence[EventType] | None = None,
+    fps: float | None = None,
+    hwaccel: str | None = None,
+    dry_run: bool = False,
+    progress: Callable[[str, float, float], None] | None = None,
+    now: Callable[[], datetime] = datetime.now,
+) -> ProcessResult:
+    report = progress or (lambda stage, done, total: None)
+    video = video.resolve()
+    info = probe(video)
+    rate = fps or float(config.capture.fps)
+    recorded_at = recording_start(video, info.duration_s)
+    chosen = list(kinds) if kinds else list(config.detection)
+
+    tracks = score_tracks(
+        video,
+        info,
+        config,
+        chosen,
+        fps=rate,
+        hwaccel=hwaccel,
+        on_frame=lambda t: report("scan", t, info.duration_s),
+    )
+    events = detect_events(tracks, config, rate, recorded_at)
+    planned = plan(events, config, info.duration_s)
+
+    out = output_dir or config.clip.output_dir
+    done = {} if dry_run else existing_clips(out, video)
+    results: list[ClipResult] = []
+    for n, clip in enumerate(planned, start=1):
+        score = score_events(clip.events, config.scoring)
+        key = round(clip.start_s, 1)
+        if dry_run:
+            results.append(ClipResult(clip, score, None, None))
+        elif key in done:
+            results.append(ClipResult(clip, score, done[key], None, skipped=True))
+        else:
+            path, sidecar = cut_clip(video, clip, score, config, out, recorded_at, now())
+            results.append(ClipResult(clip, score, path, sidecar))
+        report("cut", n, len(planned))
+    return ProcessResult(info, recorded_at, events, results)
+
+
+def cut_clip(
+    video: Path,
+    clip: PlannedClip,
+    score: int,
+    config: AppConfig,
+    output_dir: Path,
+    recorded_at: datetime,
+    created_at: datetime,
+    *,
+    cutter: Callable[[Path, Path, float, float], float] = cut_copy,
+) -> tuple[Path, ClipSidecar]:
+    """Cut one clip into the output folder and write its sidecar; never overwrites."""
+    request = ClipRequest(clip.events)
+    errors: list[str] = []
+    for suffix in CLIP_SUFFIXES:
+        relative = clip_relative_path(request, config.clip.filename, suffix, score)
+        final = free_name(output_dir / relative)
+        part = final.with_name(f"{final.stem}.part{suffix}")
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.unlink(missing_ok=True)
+        try:
+            start = cutter(video, part, clip.start_s, clip.end_s)
+        except MediaError as exc:
+            errors.append(str(exc))
+            continue
+        part.replace(final)
+        sidecar = ClipSidecar(
+            clip=final.name,
+            created_at=created_at,
+            recorded_at=recorded_at + timedelta(seconds=start),
+            score=score,
+            counts=clip.counts,
+            source=str(video),
+            source_start_s=round(start, 3),
+            source_end_s=round(clip.end_s, 3),
+            planned_start_s=round(clip.start_s, 3),
+            events=[
+                SidecarEvent(
+                    kind=e.kind,
+                    t_s=round(e.at.mono - start, 3),
+                    source_t_s=round(e.at.mono, 3),
+                    confidence=round(e.confidence, 4),
+                )
+                for e in clip.events
+            ],
+        )
+        sidecar.save(final.with_suffix(".json"))
+        return final, sidecar
+    raise MediaError("; ".join(errors))
+
+
+def read_sidecars(output_dir: Path) -> Iterable[tuple[Path, ClipSidecar]]:
+    """Every clipper sidecar under the folder; other JSON files are ignored."""
+    if not output_dir.is_dir():
+        return
+    for path in sorted(output_dir.rglob("*.json")):
+        try:
+            yield path, ClipSidecar.model_validate_json(path.read_bytes())
+        except (ValidationError, OSError):
+            continue
+
+
+def existing_clips(output_dir: Path, video: Path) -> dict[float, Path]:
+    """Clips an earlier run cut from this recording, by planned start (0.1 s)."""
+    found: dict[float, Path] = {}
+    for path, sidecar in read_sidecars(output_dir):
+        clip = path.with_name(sidecar.clip)
+        if sidecar.source == str(video) and clip.exists():
+            found[round(sidecar.planned_start_s, 1)] = clip
+    return found
+
+
+def prune(
+    output_dir: Path,
+    *,
+    keep_min_score: float,
+    keep_low_days: float,
+    now: datetime,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Delete clips scoring below `keep_min_score` that are older than `keep_low_days`.
+
+    Only clips this tool cut are touched: a clip is deleted together with its sidecar,
+    and only when the sidecar names it.
+    """
+    removed: list[Path] = []
+    if keep_min_score <= 0:
+        return removed
+    cutoff = now - timedelta(days=keep_low_days)
+    for path, sidecar in read_sidecars(output_dir):
+        if sidecar.score >= keep_min_score or sidecar.created_at > cutoff:
+            continue
+        clip = path.with_name(sidecar.clip)
+        if not dry_run:
+            clip.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+        removed.append(clip)
+    return removed

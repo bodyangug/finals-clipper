@@ -54,6 +54,26 @@ recording; for another resolution or HUD scale cut new ones:
    settings, and the recommended one with its safe threshold range. It cannot judge the
    ROI or the templates: those need a rescan.
 
+## Cutting clips from a recording
+
+```powershell
+uv run finals-clipper process "D:\Recordings\2026-12-11 16-20-05.mkv"
+uv run finals-clipper process "D:\Recordings\match.mkv" --dry-run   # list, cut nothing
+```
+
+One pass over the video finds every configured event type; events within
+`max_extension_s` of each other become one clip (a multikill is one clip), and clips whose
+windows overlap are merged too, so no video ends up in two files. Each clip is
+cut without re-encoding into `clip.output_dir/<date>/`, named by `clip.filename`
+(`16-20-10_elim-x2_s30.mp4`), with a `.json` next to it: score, events and their times in
+the clip and in the recording. A stream copy starts on a keyframe, so a clip may begin a
+little before its planned start (at most the OBS keyframe interval, 1 s). Running the
+command again skips the clips already cut.
+
+The score is `scoring.points` per event plus `scoring.multikill_bonus` for the number of
+eliminations. `uv run finals-clipper prune` deletes clips scoring below `keep_min_score`
+once they are `keep_low_days` old (`--dry-run` lists them first).
+
 ## Development
 
 ```powershell
@@ -70,8 +90,10 @@ uv run finals-clipper check   # validate config.toml and print a summary
 - [x] Project skeleton, config (`config.py`, `config.toml`)
 - [x] Event engine: debounce, rising edge, cooldown (`engine.py`)
 - [x] Live-mode clip scheduling, multikill merge, naming and filing (`clips.py`)
-- [x] Phase 1 tools: `calibrate` and `review` (checked on synthetic video)
-- [ ] Phase 1: run `review` on a real recording and decide whether templates are enough
-- [ ] Phase 2: player-state detector, evaluation from `review.json`, working threshold
-- [ ] Phase 3: session mode (record the session, cut and score clips after the game)
+- [x] Phase 1 tools: `calibrate` and `review`
+- [x] Phase 1: templates are enough on a real match (kills and assists, no OCR needed)
+- [x] Phase 2: `eval` against reviewed recordings
+- [ ] Phase 2: player-state detector (spectating), recordings of your own
+- [x] Phase 3: `process` (cut, score, sidecar JSON) and `prune`
+- [ ] Phase 3: OBS control and game watcher: record the session, process it after the game
 - [ ] Phase 5: live mode (replay buffer)

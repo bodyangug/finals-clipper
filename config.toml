@@ -39,12 +39,23 @@ cooldown_s = 4.0
 ocr_keywords = ["ASSIST"]
 
 [clip]
-post_roll_s = 4
-max_extension_s = 10
+pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])
+post_roll_s = 4             # and after it
+max_extension_s = 10        # events within 10 s of a clip's first event join that clip
 output_dir = "D:/Clips/TheFinals"
-# Placeholders: {date} {time} {event} {count} {events}. No extension: the clip keeps
-# the extension of the file OBS wrote.
-filename = "{time}_{event}-x{count}"
+# Placeholders: {date} {time} {event} {count} {events} {score}. No extension: cut clips
+# are .mp4 (.mkv if the codec does not fit mp4), replays keep the extension OBS wrote.
+filename = "{time}_{event}-x{count}_s{score}"
+
+[clip.window.assist]
+pre_roll_s = 10
+post_roll_s = 3
+
+[scoring]
+points = { elimination = 10, assist = 4 }
+multikill_bonus = [0, 10, 25, 50]   # extra for 1, 2, 3, 4+ eliminations in one clip
+keep_min_score = 20         # clips below this are deleted keep_low_days after cutting
+keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps everything
 
 [obs]
 host = "localhost"

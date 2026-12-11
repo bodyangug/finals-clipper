@@ -21,6 +21,7 @@ FILENAME_FIELDS: dict[str, str] = {
     "event": "elim",
     "count": "3",
     "events": "elim-x3+death-x1",
+    "score": "45",
 }
 
 _EPS = 1e-9
@@ -86,9 +87,22 @@ class DetectionConfig(_Model):
         return self
 
 
+Seconds = Annotated[float, Field(ge=0.0)]
+
+
+class ClipWindow(_Model):
+    """How much video a clip keeps before and after an event."""
+
+    pre_roll_s: Seconds = 12.0
+    post_roll_s: Seconds = 4.0
+
+
 class ClipConfig(_Model):
-    post_roll_s: Annotated[float, Field(ge=0.0)] = 4.0
-    max_extension_s: Annotated[float, Field(ge=0.0)] = 10.0
+    pre_roll_s: Seconds = 12.0
+    post_roll_s: Seconds = 4.0
+    # Per event type, overriding pre_roll_s / post_roll_s above.
+    window: dict[EventType, ClipWindow] = Field(default_factory=dict)
+    max_extension_s: Seconds = 10.0
     output_dir: Path
     # Without extension: the clip keeps the extension of the file OBS wrote (.mp4, .mkv, ...).
     filename: str = "{time}_{event}-x{count}"
@@ -107,6 +121,26 @@ class ClipConfig(_Model):
         if not rendered.strip():
             raise ValueError("filename template renders to an empty name")
         return self
+
+
+def _default_points() -> dict[EventType, float]:
+    return {EventType.ELIMINATION: 10.0, EventType.ASSIST: 4.0}
+
+
+class ScoringConfig(_Model):
+    """How interesting a clip is: points per event plus a bonus for a multikill."""
+
+    points: dict[EventType, Annotated[float, Field(ge=0.0)]] = Field(
+        default_factory=_default_points
+    )
+    # Extra points for 1, 2, 3, ... eliminations in one clip; the last value covers more.
+    multikill_bonus: list[Annotated[float, Field(ge=0.0)]] = Field(
+        default_factory=lambda: [0.0, 10.0, 25.0, 50.0], min_length=1
+    )
+    # Clips scoring below keep_min_score are deleted keep_low_days after they were cut.
+    # keep_min_score = 0 keeps everything.
+    keep_min_score: Annotated[float, Field(ge=0.0)] = 20.0
+    keep_low_days: Annotated[float, Field(gt=0.0)] = 7.0
 
 
 class ObsProcessConfig(_Model):
@@ -134,6 +168,7 @@ class AppConfig(_Model):
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     detection: dict[EventType, DetectionConfig] = Field(default_factory=dict)
     clip: ClipConfig
+    scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     obs: ObsConfig = Field(default_factory=ObsConfig)
 
     @model_validator(mode="after")

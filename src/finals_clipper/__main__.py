@@ -5,6 +5,8 @@ Commands:
   calibrate   cut a template and its search region from a recording or a screenshot
   review      find candidate events in a recording and confirm them in the browser
   eval        replay reviewed recordings under many detector settings and compare
+  process     cut scored clips (with a JSON sidecar each) out of a recording
+  prune       delete old low-scoring clips
 """
 
 from __future__ import annotations
@@ -57,6 +59,20 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--event", type=EventType, help="only this event kind")
     ev.add_argument("--show", type=int, default=8, help="how many of the best settings to list")
 
+    proc = sub.add_parser("process", help="cut scored clips out of a recording")
+    proc.add_argument("video", type=Path)
+    proc.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
+    proc.add_argument(
+        "--event", type=EventType, action="append", help="only these event types (repeatable)"
+    )
+    proc.add_argument("--fps", type=float, help="frames analysed per second (default: capture.fps)")
+    proc.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
+    proc.add_argument("--dry-run", action="store_true", help="list the clips, cut nothing")
+
+    pr = sub.add_parser("prune", help="delete old low-scoring clips (scoring.keep_*)")
+    pr.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
+    pr.add_argument("--dry-run", action="store_true", help="list what would be deleted")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -67,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_calibrate(args)
         if args.command == "eval":
             return cmd_eval(args)
+        if args.command == "process":
+            return cmd_process(args)
+        if args.command == "prune":
+            return cmd_prune(args)
         return cmd_review(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -172,6 +192,68 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_process(args: argparse.Namespace) -> int:
+    from finals_clipper.media import MediaError
+    from finals_clipper.process import process_recording
+
+    video: Path = args.video.resolve()
+    if not video.is_file():
+        raise ValueError(f"video not found: {video}")
+    config = load_config(args.config)
+    out: Path = (args.out.resolve() if args.out else None) or config.clip.output_dir
+    try:
+        result = process_recording(
+            video,
+            config,
+            output_dir=out,
+            kinds=args.event,
+            fps=args.fps,
+            hwaccel=args.hwaccel,
+            dry_run=args.dry_run,
+            progress=ProgressPrinter(),
+        )
+    except MediaError as exc:
+        raise ValueError(str(exc)) from exc
+    print()
+    counts: dict[str, int] = {}
+    for e in result.events:
+        counts[e.kind.value] = counts.get(e.kind.value, 0) + 1
+    found = ", ".join(f"{n} {kind}" for kind, n in counts.items()) or "no events"
+    print(f"{found}; {len(result.clips)} clips -> {out}")
+    for c in result.clips:
+        events = " ".join(f"{e.kind.label}@{_clock(e.at.mono)}" for e in c.planned.events)
+        where = "dry run" if args.dry_run else ("already cut" if c.skipped else "")
+        name = c.path.name if c.path else ""
+        print(
+            f"  {_clock(c.planned.start_s)}-{_clock(c.planned.end_s)}  score {c.score:>3}  "
+            f"{events:<40} {name}{where}"
+        )
+    return 0
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    from finals_clipper.process import prune
+
+    config = load_config(args.config)
+    out: Path = (args.out.resolve() if args.out else None) or config.clip.output_dir
+    keep = config.scoring
+    removed = prune(
+        out,
+        keep_min_score=keep.keep_min_score,
+        keep_low_days=keep.keep_low_days,
+        now=datetime.now(),
+        dry_run=args.dry_run,
+    )
+    verb = "would delete" if args.dry_run else "deleted"
+    print(
+        f"{verb} {len(removed)} clips scoring below {keep.keep_min_score:g} "
+        f"older than {keep.keep_low_days:g} days"
+    )
+    for path in removed:
+        print(f"  {path}")
+    return 0
+
+
 def parse_roi(text: str) -> Roi:
     try:
         x, y, w, h = (float(v) for v in text.split(","))
@@ -202,7 +284,7 @@ class ProgressPrinter:
             pct = 100 * done / total if total else 0
             line = f"scanning {_clock(done)} / {_clock(total)} ({pct:3.0f}%), {speed:.0f}x realtime"
         else:
-            line = f"cutting segments {int(done)}/{int(total)}"
+            line = f"cutting {int(done)}/{int(total)}"
         print(f"\r{line:<70}", end="", flush=True)
 
 
@@ -226,9 +308,11 @@ def summary(config: AppConfig) -> str:
             f"{rule.consecutive_frames} frames, cooldown {rule.cooldown_s} s; {status}"
         )
     clip = config.clip
+    keep = config.scoring
     lines += [
-        f"clips:     {clip.output_dir} (post-roll {clip.post_roll_s} s, "
-        f"max extension {clip.max_extension_s} s)",
+        f"clips:     {clip.output_dir} (pre-roll {clip.pre_roll_s} s, post-roll "
+        f"{clip.post_roll_s} s, max extension {clip.max_extension_s} s)",
+        f"scoring:   keep clips below {keep.keep_min_score:g} for {keep.keep_low_days:g} days",
         f"obs:       ws://{config.obs.host}:{config.obs.port}, password "
         f"{'set' if config.obs.password() else 'NOT set'} (env {config.obs.password_env})",
     ]

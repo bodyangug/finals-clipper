@@ -30,6 +30,31 @@ def test_events_after_max_extension_start_a_new_clip(make_event: MakeEvent) -> N
     assert [len(c.events) for c in clips] == [2, 1]
 
 
+def test_merge_overlaps_chains_clips_that_share_video(make_event: MakeEvent) -> None:
+    # 111 is too late for the first clip (max extension 10 s), but its pre-roll starts at
+    # 103, inside the first clip (..104). 125 starts at 117, after 115: a gap, as is 140.
+    events = [make_event(t) for t in (100, 111, 125, 140)]
+    apart = plan_clips(events, max_extension_s=10, default_window=WIN)
+    assert [(c.start_s, c.end_s) for c in apart] == [
+        (1092.0, 1104.0),
+        (1103.0, 1115.0),  # overlaps the first
+        (1117.0, 1129.0),  # touches nothing: 1115 < 1117
+        (1132.0, 1144.0),
+    ]
+    merged = plan_clips(events, max_extension_s=10, default_window=WIN, merge_overlaps=True)
+    assert [(c.start_s, c.end_s, len(c.events)) for c in merged] == [
+        (1092.0, 1115.0, 2),
+        (1117.0, 1129.0, 1),
+        (1132.0, 1144.0, 1),
+    ]
+
+
+def test_merge_overlaps_joins_touching_clips_and_keeps_going(make_event: MakeEvent) -> None:
+    events = [make_event(t) for t in (100, 112, 124, 136)]  # each window touches the next
+    [clip] = plan_clips(events, max_extension_s=0, default_window=WIN, merge_overlaps=True)
+    assert (clip.start_s, clip.end_s, len(clip.events)) == (1092.0, 1140.0, 4)
+
+
 def test_unsorted_input_is_sorted(make_event: MakeEvent) -> None:
     clips = plan_clips([make_event(200), make_event(100)], max_extension_s=5, default_window=WIN)
     assert [c.events[0].at.mono for c in clips] == [1100.0, 1200.0]
