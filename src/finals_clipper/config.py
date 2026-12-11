@@ -1,0 +1,178 @@
+"""Typed application configuration loaded from `config.toml`."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from finals_clipper.events import EventType
+
+Fraction = Annotated[float, Field(ge=0.0, le=1.0)]
+Extent = Annotated[float, Field(gt=0.0, le=1.0)]
+
+# Placeholders a clip file name template may use. Keep in sync with `clips.clip_relative_path`.
+FILENAME_FIELDS: dict[str, str] = {
+    "date": "2026-12-11",
+    "time": "16-20-05",
+    "event": "elim",
+    "count": "3",
+    "events": "elim-x3+death-x1",
+}
+
+_EPS = 1e-9
+
+
+class ConfigError(Exception):
+    """The configuration file is missing, is not valid TOML, or fails validation."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class GameConfig(_Model):
+    process_name: str = "Discovery.exe"
+    require_foreground: bool = True
+
+
+class Roi(_Model):
+    """A screen region in fractions of the screen size, so it survives resolution changes."""
+
+    x: Fraction
+    y: Fraction
+    w: Extent
+    h: Extent
+
+    @model_validator(mode="after")
+    def _inside_screen(self) -> Self:
+        if self.x + self.w > 1.0 + _EPS or self.y + self.h > 1.0 + _EPS:
+            raise ValueError("ROI must lie inside the screen (x + w <= 1 and y + h <= 1)")
+        return self
+
+    def to_pixels(self, width: int, height: int) -> tuple[int, int, int, int]:
+        """Return `(left, top, right, bottom)` in pixels, the region format dxcam expects."""
+        if width <= 0 or height <= 0:
+            raise ValueError(f"screen size must be positive, got {width}x{height}")
+        left = round(self.x * width)
+        top = round(self.y * height)
+        right = min(width, max(left + 1, round((self.x + self.w) * width)))
+        bottom = min(height, max(top + 1, round((self.y + self.h) * height)))
+        return left, top, right, bottom
+
+
+class CaptureConfig(_Model):
+    fps: Annotated[int, Field(ge=1, le=240)] = 30
+    roi: dict[EventType, Roi] = Field(default_factory=dict)
+
+
+class DetectionConfig(_Model):
+    templates: list[Path] = Field(min_length=1)
+    threshold: Fraction = 0.82
+    uncertain_low: Fraction = 0.70
+    consecutive_frames: Annotated[int, Field(ge=1)] = 2
+    cooldown_s: Annotated[float, Field(ge=0.0)] = 1.2
+    ocr_keywords: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _uncertain_below_threshold(self) -> Self:
+        if self.uncertain_low > self.threshold:
+            raise ValueError(
+                f"uncertain_low ({self.uncertain_low}) must not exceed threshold ({self.threshold})"
+            )
+        return self
+
+
+class ClipConfig(_Model):
+    post_roll_s: Annotated[float, Field(ge=0.0)] = 4.0
+    max_extension_s: Annotated[float, Field(ge=0.0)] = 10.0
+    output_dir: Path
+    # Without extension: the clip keeps the extension of the file OBS wrote (.mp4, .mkv, ...).
+    filename: str = "{time}_{event}-x{count}"
+
+    @model_validator(mode="after")
+    def _valid_filename_template(self) -> Self:
+        if "/" in self.filename or "\\" in self.filename:
+            raise ValueError("filename must not contain path separators")
+        try:
+            rendered = self.filename.format(**FILENAME_FIELDS)
+        except (KeyError, IndexError, ValueError) as exc:
+            allowed = ", ".join("{" + name + "}" for name in FILENAME_FIELDS)
+            raise ValueError(
+                f"bad filename template {self.filename!r}; allowed: {allowed}"
+            ) from exc
+        if not rendered.strip():
+            raise ValueError("filename template renders to an empty name")
+        return self
+
+
+class ObsProcessConfig(_Model):
+    manage: bool = True
+    exe: Path = Path("C:/Program Files/obs-studio/bin/64bit/obs64.exe")
+    profile: str = "FinalsClipper"
+    collection: str = "FinalsClipper"
+    startup_timeout_s: Annotated[float, Field(gt=0.0)] = 30.0
+    close_delay_s: Annotated[float, Field(ge=0.0)] = 60.0
+
+
+class ObsConfig(_Model):
+    host: str = "localhost"
+    port: Annotated[int, Field(ge=1, le=65535)] = 4455
+    password_env: str = "OBS_WS_PASSWORD"
+    process: ObsProcessConfig = Field(default_factory=ObsProcessConfig)
+
+    def password(self) -> str | None:
+        """Read the WebSocket password from the environment; it is never stored in the file."""
+        return os.environ.get(self.password_env) or None
+
+
+class AppConfig(_Model):
+    game: GameConfig = Field(default_factory=GameConfig)
+    capture: CaptureConfig = Field(default_factory=CaptureConfig)
+    detection: dict[EventType, DetectionConfig] = Field(default_factory=dict)
+    clip: ClipConfig
+    obs: ObsConfig = Field(default_factory=ObsConfig)
+
+    @model_validator(mode="after")
+    def _every_detected_event_has_roi(self) -> Self:
+        missing = sorted(kind.value for kind in self.detection if kind not in self.capture.roi)
+        if missing:
+            raise ValueError(f"no capture.roi for detected event(s): {', '.join(missing)}")
+        return self
+
+
+def load_config(path: Path) -> AppConfig:
+    """Load and validate a config file.
+
+    Relative paths (templates, output_dir) are resolved against the config file's folder,
+    so the app behaves the same whatever the current directory is.
+    """
+    try:
+        with path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config file not found: {path}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: invalid TOML: {exc}") from exc
+
+    try:
+        config = AppConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+
+    return _resolve_paths(config, path.parent.resolve())
+
+
+def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
+    def resolve(p: Path) -> Path:
+        return p if p.is_absolute() else base / p
+
+    detection = {
+        kind: rule.model_copy(update={"templates": [resolve(t) for t in rule.templates]})
+        for kind, rule in config.detection.items()
+    }
+    clip = config.clip.model_copy(update={"output_dir": resolve(config.clip.output_dir)})
+    return config.model_copy(update={"detection": detection, "clip": clip})

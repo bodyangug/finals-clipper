@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Recordings, datasets and clips stay out of git (they are large and personal).
+# Keep them outside the repo, e.g. D:/Clips and D:/FinalsDataset.
+*.mp4
+*.mkv
+*.mov
+*.flv
+recordings/
+dataset/
+logs/
+*.log
+
+# Templates cut during calibration are small and versioned on purpose (templates/*.png).

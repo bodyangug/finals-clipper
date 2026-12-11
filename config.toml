@@ -1,0 +1,43 @@
+[game]
+process_name = "Discovery.exe"
+require_foreground = true
+
+[capture]
+fps = 30
+
+# ROI in fractions of the screen size, so it does not depend on resolution.
+# Placeholder values: the real ones come from tools/calibrate.py (phase 1).
+[capture.roi.elimination]
+x = 0.40
+y = 0.55
+w = 0.20
+h = 0.12
+
+[detection.elimination]
+templates = ["templates/elim_icon.png", "templates/elim_text.png"]
+threshold = 0.82
+uncertain_low = 0.70        # 0.70..0.82 -> confirm with OCR
+consecutive_frames = 2
+cooldown_s = 1.2
+ocr_keywords = ["ELIMINATED"]
+
+[clip]
+post_roll_s = 4
+max_extension_s = 10
+output_dir = "D:/Clips/TheFinals"
+# Placeholders: {date} {time} {event} {count} {events}. No extension: the clip keeps
+# the extension of the file OBS wrote.
+filename = "{time}_{event}-x{count}"
+
+[obs]
+host = "localhost"
+port = 4455
+password_env = "OBS_WS_PASSWORD"   # the password itself is never stored in this file
+
+[obs.process]
+manage = true                        # the clipper starts and closes OBS itself
+exe = "C:/Program Files/obs-studio/bin/64bit/obs64.exe"
+profile = "FinalsClipper"
+collection = "FinalsClipper"
+startup_timeout_s = 30
+close_delay_s = 60                   # close OBS this long after the game exits

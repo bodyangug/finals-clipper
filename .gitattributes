@@ -1,0 +1,3 @@
+# Keep LF everywhere (ruff writes LF), regardless of core.autocrlf on this machine.
+* text=auto eol=lf
+*.png binary
