@@ -94,3 +94,15 @@ close_delay_s = 60                   # close OBS this long after the game exits
 recordings_dirs = ["D:/video", "recordings"]
 fps = 30                    # = capture.fps: streak lengths in [detection] count these frames
 hwaccel = "cuda"            # decode on the GPU while scanning
+
+[session]
+# Session mode: while the app runs (finals-clipper ui, or finals-clipper session without the
+# page), OBS records every game: started hidden when the game starts, recording stopped when
+# it exits, clips cut from the recording right after, OBS closed close_delay_s later.
+enabled = false
+start_after_s = 3           # the game must run this long before recording starts
+stop_after_s = 15           # and be gone this long before it stops
+process = true              # cut clips from the recording after the game
+delete_source = false       # keep the recording: it can still be reviewed in the dashboard
+min_free_gb = 20            # warn when the recording drive has less free space
+log_file = "logs/session.log"

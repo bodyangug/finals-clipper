@@ -17,6 +17,7 @@ from finals_clipper.config import ConfigError, load_config
 from finals_clipper.detectors.template import TemplateDetector, TemplateError
 from finals_clipper.game import find_processes
 from finals_clipper.obs import CAPTURE_MODES, ObsError
+from finals_clipper.obs_launcher import crashed_last_time, sentinel_dir
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
@@ -149,6 +150,7 @@ def check_obs(
     query: Callable[[], ObsState] | None = None,
     game_running: bool = False,
     game_fullscreen: bool = False,
+    crashed: Callable[[], bool] = lambda: crashed_last_time(sentinel_dir()),
 ) -> Check:
     """OBS: installed, running, WebSocket reachable and, through it, whether it sees the game.
 
@@ -179,7 +181,17 @@ def check_obs(
                 "управлять OBS клиппер не сможет (Инструменты → Настройки сервера WebSocket)"
             )
             return Check("obs", "OBS", Level.WARN, summary, details)
-        summary = "не запущен (клиппер будет запускать его сам)"
+        if crashed():
+            summary = (
+                "в прошлый раз закрылся аварийно: при запуске спросит про безопасный режим, "
+                "скрытым его не запустить. Откройте OBS сами, ответьте «Нет» и закройте"
+            )
+            return Check("obs", "OBS", Level.WARN, summary, details)
+        summary = (
+            "не запущен (клиппер будет запускать его сам)"
+            if obs.process.manage
+            else "не запущен ([obs.process] manage = false: запускайте OBS сами)"
+        )
         return Check("obs", "OBS", Level.OFF, summary, details)
     if not password:
         return Check("obs", "OBS", Level.WARN, "WebSocket отвечает, но пароль не задан", details)
@@ -248,6 +260,68 @@ def recent_clips(output_dir: Path, limit: int = 12) -> list[ClipInfo]:
         found.append((sidecar.recorded_at, info))
     found.sort(key=lambda item: item[0], reverse=True)
     return [info for _, info in found[:limit]]
+
+
+PHASES = {"idle": "ждёт игру", "starting": "запускаю OBS и запись…", "recording": "пишет сессию"}
+
+
+def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> Check:
+    """Session mode: recording the game with OBS and cutting clips after it (`session.py`)."""
+    title = "Сессия"
+    if config is None:
+        return Check("session", title, Level.OFF, "нет конфига")
+    if not config.session.enabled or snapshot is None:
+        return Check(
+            "session",
+            title,
+            Level.OFF,
+            "выключена: [session] enabled = true в config.toml включит запись игр",
+            [("что делает", "пишет игру в OBS, после выхода режет из записи клипы")],
+        )
+    s = config.session
+    after = "режет клипы" if s.process else "ничего не режет"
+    after += ", запись удаляет" if s.delete_source else ", запись оставляет"
+    details: list[tuple[str, str]] = [
+        ("запись", f"через {s.start_after_s:g} с после запуска игры, до её выхода"),
+        ("после игры", after),
+    ]
+    proc = snapshot["processing"]
+    busy = proc["busy"]
+    if busy:
+        details.append(
+            ("нарезка", f"{busy['recording']}: {busy['stage']} {round(100 * busy['share'])}%")
+        )
+    if proc["queued"]:
+        details.append(("в очереди", ", ".join(proc["queued"])))
+    for done in reversed(proc["history"]):
+        when = done["finished_at"][11:16]
+        if done["error"]:
+            text = f"ошибка: {done['error']}"
+        else:
+            text = f"клипов {done['clips']}"
+            if done["kept"]:
+                text += f", уже были {done['kept']}"
+            if done["deleted"]:
+                text += ", запись удалена"
+        details.append((f"{when} {done['recording']}", text))
+    if snapshot["closing_in_s"] is not None:
+        details.append(("OBS", f"закроется через {_clock(snapshot['closing_in_s'])}"))
+    elif snapshot["obs_ours"]:
+        details.append(("OBS", "запущен клиппером, закроется после игры"))
+    details += [("журнал", line) for line in snapshot["log"][-5:]]
+
+    phase = snapshot["phase"]
+    if phase == "error":
+        return Check("session", title, Level.WARN, snapshot["error"] or "ошибка", details)
+    if phase == "recording" and snapshot["foreign"]:
+        summary = "OBS уже писал до игры: эту запись клиппер не трогает"
+    elif phase == "recording" and snapshot["recording_s"] is not None:
+        summary = f"пишет сессию {_clock(snapshot['recording_s'])}"
+    elif busy:
+        summary = f"режет клипы из {busy['recording']}"
+    else:
+        summary = PHASES.get(phase, phase)
+    return Check("session", title, Level.OK, summary, details)
 
 
 def check_clips(output_dir: Path, *, min_free_gb: float = 20.0) -> tuple[Check, list[ClipInfo]]:

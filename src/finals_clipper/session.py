@@ -1,0 +1,580 @@
+"""Session mode: record the game session with OBS, cut its clips once the game has exited.
+
+    GameWatcher ── started ──► ObsLauncher (hidden OBS) ──► StartRecord
+    GameWatcher ── exited ───► StopRecord ──► SessionProcessor: process_recording, prune,
+                                              (delete the recording) ──► OBS closed later
+
+* `GameWatcher` debounces the game process: the launcher hands over to the game, and the
+  game must stay gone a while before the session ends.
+* `SessionRecorder` only stops a recording it started: if OBS was already recording (the user
+  pressed the button), that recording is theirs.
+* OBS is closed `obs.process.close_delay_s` after the game exits, and only if the clipper
+  started it; a game started again meanwhile keeps it.
+* If OBS dies mid-session, the newest file in its record folder that grew during the session
+  is taken as the recording (cut-off files are processed too), and while the game still runs,
+  recording is started again.
+* Processing runs on its own thread, one recording at a time, so a new game can be recorded
+  while the last one is being cut.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import shutil
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from finals_clipper.game import find_processes
+from finals_clipper.obs import ObsAuthError, ObsClient, ObsError
+from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
+from finals_clipper.process import process_recording, prune
+from finals_clipper.review.library import VIDEO_SUFFIXES
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from finals_clipper.config import AppConfig, ObsConfig
+    from finals_clipper.process import ProcessResult
+
+log = logging.getLogger(__name__)
+
+RETRY_S = 30.0  # retry a failed start of recording this often while the game runs
+HEALTH_S = 10.0  # check that OBS is still recording this often
+
+
+# --- the game ------------------------------------------------------------------------------
+
+
+class GameWatcher:
+    """Turns "is a game process there" polls into debounced `started` / `exited` changes."""
+
+    def __init__(
+        self,
+        is_running: Callable[[], bool],
+        *,
+        start_after_s: float,
+        stop_after_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._is_running = is_running
+        self.start_after_s = start_after_s
+        self.stop_after_s = stop_after_s
+        self._clock = clock
+        self.running = False
+        self._since: float | None = None  # when the raw state began to differ
+
+    def poll(self) -> str | None:
+        seen, now = self._is_running(), self._clock()
+        if seen == self.running:
+            self._since = None
+            return None
+        if self._since is None:
+            self._since = now
+        wait = self.start_after_s if seen else self.stop_after_s
+        if now - self._since < wait:
+            return None
+        self.running, self._since = seen, None
+        return "started" if seen else "exited"
+
+
+def game_probe(names: tuple[str, ...]) -> Callable[[], bool]:
+    return lambda: bool(find_processes(names))
+
+
+# --- OBS -----------------------------------------------------------------------------------
+
+
+def newest_recording(folder: Path, since: float) -> Path | None:
+    """The video in `folder` last written at or after `since` (epoch seconds)."""
+    best: tuple[float, Path] | None = None
+    if not folder.is_dir():
+        return None
+    for p in folder.iterdir():
+        if p.suffix.lower() not in VIDEO_SUFFIXES or not p.is_file():
+            continue
+        mtime = p.stat().st_mtime
+        if mtime >= since and (best is None or mtime > best[0]):
+            best = (mtime, p)
+    return best[1] if best else None
+
+
+class SessionRecorder:
+    """Starts and stops the session recording in OBS, launching OBS first if needed."""
+
+    def __init__(
+        self,
+        config: ObsConfig,
+        launcher: ObsLauncher,
+        *,
+        client: Callable[[ObsConfig], ObsClient] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.config = config
+        self.launcher = launcher
+        self._make_client = client or (
+            lambda c: ObsClient(c.host, c.port, c.password(), timeout_s=3.0)
+        )
+        self._clock, self._wall, self._sleep = clock, wall, sleep
+        self._client: ObsClient | None = None
+        self.recording = False  # a recording this recorder started is running
+        self.started_at: float | None = None  # wall time it started
+        self.record_dir: Path | None = None
+        self.foreign = False  # OBS was already recording when the session began
+
+    def _connect(self, wait_s: float) -> ObsClient:
+        """A client with a working connection, retrying while OBS starts up."""
+        if self._client is None:
+            self._client = self._make_client(self.config)
+        deadline = self._clock() + wait_s
+        while True:
+            try:
+                self._client.request("GetVersion")
+                return self._client
+            except ObsError as exc:
+                if self._clock() >= deadline or isinstance(exc, ObsAuthError):
+                    raise
+                self._sleep(1.0)
+
+    def start(self) -> None:
+        """Make sure OBS runs and records; ObsError / ObsLaunchError if it cannot."""
+        launched = self.launcher.ensure_running() if self.config.process.manage else False
+        client = self._connect(self.config.process.startup_timeout_s if launched else 5.0)
+        try:
+            folder = client.request("GetRecordDirectory").get("recordDirectory")
+            self.record_dir = Path(folder) if folder else None
+        except ObsError:
+            self.record_dir = None
+        if client.request("GetRecordStatus").get("outputActive"):
+            self.foreign = not self.recording
+            if self.foreign:
+                log.info("OBS is already recording: that recording is left to the user")
+            return
+        started = self._wall()  # before the request: OBS creates the file while answering
+        client.request("StartRecord")
+        self.recording, self.foreign = True, False
+        self.started_at = started
+        log.info("recording started")
+
+    def is_recording(self) -> bool:
+        client = self._connect(0.0)
+        return bool(client.request("GetRecordStatus").get("outputActive"))
+
+    def stop(self) -> Path | None:
+        """Stop the recording this recorder started; returns the file (None: nothing of ours)."""
+        if not self.recording:
+            self.foreign = False
+            return None
+        self.recording = False
+        try:
+            path = self._connect(5.0).request("StopRecord").get("outputPath")
+        except ObsError as exc:
+            log.warning("could not stop the recording (%s); looking for its file", exc)
+            path = None
+        found = Path(path) if path else self.lost_recording()
+        log.info("recording stopped: %s", found)
+        return found
+
+    def lost_recording(self) -> Path | None:
+        """The file of a recording OBS stopped writing on its own (e.g. it crashed)."""
+        if self.record_dir is None or self.started_at is None:
+            return None
+        return newest_recording(self.record_dir, self.started_at - 2.0)
+
+    def drop(self) -> None:
+        """Forget the connection (OBS went away)."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+
+# --- processing ----------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ProcessedSession:
+    recording: str
+    finished_at: str
+    clips: int = 0
+    kept: int = 0  # already cut by an earlier run
+    events: int = 0
+    pruned: int = 0
+    deleted: bool = False
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class _Progress:
+    recording: str = ""
+    stage: str = ""
+    share: float = 0.0
+
+
+def wait_until_written(
+    path: Path,
+    *,
+    settle_s: float = 2.0,
+    timeout_s: float = 60.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Return once the file has stopped growing (OBS may still be finishing it)."""
+    deadline = clock() + timeout_s
+    last = -1
+    while clock() < deadline:
+        size = path.stat().st_size if path.exists() else -1
+        if size == last and size > 0:
+            return
+        last = size
+        sleep(settle_s)
+
+
+class SessionProcessor:
+    """Cuts clips from finished session recordings on a background thread, one at a time."""
+
+    def __init__(
+        self,
+        config: Callable[[], AppConfig],
+        *,
+        output_dir: Path | None = None,
+        process: Callable[..., ProcessResult] = process_recording,
+        settle: Callable[[Path], None] = wait_until_written,
+        now: Callable[[], datetime] = datetime.now,
+    ) -> None:
+        self._config = config
+        self._output_dir = output_dir
+        self._process = process
+        self._settle = settle
+        self._now = now
+        self._queue: queue.Queue[Path] = queue.Queue()
+        self._lock = threading.Lock()
+        self._busy = _Progress()
+        self._pending: list[str] = []
+        self.history: list[ProcessedSession] = []  # newest last
+        self._thread: threading.Thread | None = None
+
+    def submit(self, path: Path) -> None:
+        with self._lock:
+            self._pending.append(path.name)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._work, name="session-processor", daemon=True
+                )
+                self._thread.start()
+        self._queue.put(path)
+
+    def wait(self, timeout: float = 60.0) -> None:
+        """Block until every submitted recording is done (tests, the CLI on exit)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if not self._pending and not self._busy.recording:
+                    return
+            time.sleep(0.05)
+        raise TimeoutError("session processing did not finish")
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "busy": {
+                    "recording": self._busy.recording,
+                    "stage": self._busy.stage,
+                    "share": round(self._busy.share, 3),
+                }
+                if self._busy.recording
+                else None,
+                "queued": list(self._pending),
+                "history": [_session_payload(s) for s in self.history[-5:]],
+            }
+
+    def _work(self) -> None:
+        while True:
+            path = self._queue.get()
+            with self._lock:
+                if path.name in self._pending:
+                    self._pending.remove(path.name)
+                self._busy = _Progress(path.name, "wait")
+            try:
+                result = self.run(path)
+            except Exception as exc:  # reported on the page; the worker must survive
+                log.exception("processing %s failed", path)
+                result = ProcessedSession(
+                    path.name, self._now().isoformat(timespec="seconds"), error=str(exc)
+                )
+            with self._lock:
+                self.history.append(result)
+                self._busy = _Progress()
+
+    def _report(self, stage: str, done: float, total: float) -> None:
+        with self._lock:
+            self._busy.stage = stage
+            self._busy.share = done / total if total > 0 else 0.0
+
+    def run(self, path: Path) -> ProcessedSession:
+        config = self._config()
+        self._settle(path)
+        out = self._output_dir or config.clip.output_dir
+        result = self._process(
+            path, config, output_dir=out, hwaccel=config.review.hwaccel, progress=self._report
+        )
+        done = ProcessedSession(path.name, self._now().isoformat(timespec="seconds"))
+        done.events = len(result.events)
+        done.clips = sum(1 for c in result.clips if c.path is not None and not c.skipped)
+        done.kept = sum(1 for c in result.clips if c.skipped)
+        done.pruned = len(
+            prune(
+                out,
+                keep_min_score=config.scoring.keep_min_score,
+                keep_low_days=config.scoring.keep_low_days,
+                now=self._now(),
+            )
+        )
+        if config.session.delete_source:
+            path.unlink(missing_ok=True)
+            done.deleted = True
+        log.info(
+            "%s: %d events, %d clips cut, %d already there, %d old clips pruned%s",
+            path.name,
+            done.events,
+            done.clips,
+            done.kept,
+            done.pruned,
+            ", recording deleted" if done.deleted else "",
+        )
+        return done
+
+
+def _session_payload(s: ProcessedSession) -> dict[str, Any]:
+    return {
+        "recording": s.recording,
+        "finished_at": s.finished_at,
+        "clips": s.clips,
+        "kept": s.kept,
+        "events": s.events,
+        "pruned": s.pruned,
+        "deleted": s.deleted,
+        "error": s.error,
+    }
+
+
+# --- the loop ------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _State:
+    phase: str = "idle"  # idle | starting | recording | error
+    error: str | None = None
+    retry_at: float | None = None
+    close_at: float | None = None
+    checked_at: float = 0.0
+    log: list[str] = field(default_factory=list)
+
+
+class SessionRunner:
+    """The session loop: call `step` every couple of seconds, or `run` it on a thread."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        watcher: GameWatcher,
+        recorder: SessionRecorder,
+        processor: SessionProcessor,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
+    ) -> None:
+        self.config = config
+        self.watcher = watcher
+        self.recorder = recorder
+        self.processor = processor
+        self._clock, self._wall = clock, wall
+        self._free = free_bytes
+        # Called before OBS is closed: other connections to OBS must let go first (an open
+        # idle one keeps OBS from finishing its shutdown).
+        self.before_obs_close: Callable[[], None] | None = None
+        self._state = _State()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @classmethod
+    def from_config(cls, config: AppConfig, *, output_dir: Path | None = None) -> SessionRunner:
+        s = config.session
+        return cls(
+            config,
+            watcher=GameWatcher(
+                game_probe(config.game.process_names),
+                start_after_s=s.start_after_s,
+                stop_after_s=s.stop_after_s,
+            ),
+            recorder=SessionRecorder(config.obs, ObsLauncher(config.obs.process)),
+            processor=SessionProcessor(lambda: config, output_dir=output_dir),
+        )
+
+    # --- thread -------------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self.run, name="session", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the loop and a recording in progress; OBS is left as it is.
+
+        The recording is not processed: the app is closing. Its clips can be cut later from
+        the recordings page or with `finals-clipper process`.
+        """
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+        if self.recorder.recording:
+            try:
+                path = self.recorder.stop()
+            except ObsError as exc:
+                log.warning("could not stop the recording on exit: %s", exc)
+            else:
+                log.info("app closing: recording stopped, not processed: %s", path)
+
+    def run(self, interval_s: float = 2.0) -> None:
+        log.info("session mode on: waiting for the game")
+        while not self._stop.is_set():
+            try:
+                self.step()
+            except Exception:  # a bug must not end the session loop
+                log.exception("session step failed")
+            self._stop.wait(interval_s)
+
+    # --- one step -----------------------------------------------------------------------
+
+    def step(self) -> None:
+        change = self.watcher.poll()
+        now = self._clock()
+        st = self._state
+        if change == "started":
+            self._note("игра запущена")
+            st.close_at = None
+            self._begin()
+        elif change == "exited":
+            self._note("игра закрыта")
+            self._finish_recording()
+            with self._lock:
+                st.phase, st.error, st.retry_at = "idle", None, None
+            if self.recorder.launcher.owns():
+                st.close_at = now + self.config.obs.process.close_delay_s
+        elif self.watcher.running:
+            if st.retry_at is not None and now >= st.retry_at:
+                self._begin()
+            elif self.recorder.recording and now - st.checked_at >= HEALTH_S:
+                self._check_health()
+        elif st.close_at is not None and now >= st.close_at:
+            st.close_at = None
+            if self.before_obs_close is not None:
+                self.before_obs_close()
+            self.recorder.drop()
+            if self.recorder.launcher.close():
+                self._note("OBS закрыт")
+
+    def _begin(self) -> None:
+        with self._lock:
+            self._state.phase = "starting"
+        try:
+            self.recorder.start()
+        except (ObsError, ObsLaunchError) as exc:
+            log.warning("could not start recording: %s", exc)
+            self.recorder.drop()
+            with self._lock:
+                self._state.phase, self._state.error = "error", str(exc)
+                self._state.retry_at = self._clock() + RETRY_S
+            return
+        with self._lock:
+            self._state.phase = "recording"
+            self._state.error, self._state.retry_at = None, None
+            self._state.checked_at = self._clock()
+        if self.recorder.recording:
+            self._note("запись началась")
+        self._check_space()
+
+    def _check_health(self) -> None:
+        self._state.checked_at = self._clock()
+        try:
+            if self.recorder.is_recording():
+                return
+            problem = "OBS перестал писать"
+        except ObsError as exc:
+            problem = f"OBS не отвечает: {exc}"
+        log.warning("%s; the recording so far is processed, recording starts again", problem)
+        self._note(problem)
+        lost = self.recorder.lost_recording()
+        self.recorder.recording = False
+        self.recorder.drop()
+        if lost is not None and self.config.session.process:
+            self.processor.submit(lost)
+        with self._lock:
+            self._state.phase, self._state.error = "error", problem
+            self._state.retry_at = self._clock()  # start again on the next step
+
+    def _finish_recording(self) -> None:
+        path = self.recorder.stop()
+        if path is None:
+            return
+        self._note(f"записано: {path.name}")
+        if self.config.session.process:
+            self.processor.submit(path)
+
+    def _check_space(self) -> None:
+        folder = self.recorder.record_dir
+        if folder is None or not folder.exists():
+            return
+        free_gb = self._free(folder) / 1e9
+        if free_gb < self.config.session.min_free_gb:
+            log.warning("only %.1f GB free on %s", free_gb, folder)
+            self._note(f"мало места: {free_gb:.0f} ГБ свободно на {folder}")
+
+    def _note(self, text: str) -> None:
+        stamp = datetime.fromtimestamp(self._wall()).strftime("%H:%M:%S")
+        with self._lock:
+            self._state.log = [*self._state.log[-19:], f"{stamp} {text}"]
+
+    # --- for the page -------------------------------------------------------------------
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            st = self._state
+            data: dict[str, Any] = {
+                "phase": st.phase,
+                "error": st.error,
+                "game": self.watcher.running,
+                "recording_s": (
+                    self._wall() - self.recorder.started_at
+                    if self.recorder.recording and self.recorder.started_at is not None
+                    else None
+                ),
+                "foreign": self.recorder.foreign,
+                "obs_ours": self.recorder.launcher.launched is not None,
+                "closing_in_s": (
+                    max(0.0, st.close_at - self._clock()) if st.close_at is not None else None
+                ),
+                "log": list(st.log),
+            }
+        data["processing"] = self.processor.snapshot()
+        return data
+
+
+def setup_logging(path: Path) -> None:
+    """Log the app's own messages to a rotating file (and keep the console quiet)."""
+    root = logging.getLogger("finals_clipper")
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)

@@ -142,10 +142,33 @@ view. The status page is read-only, with a traffic light per part:
   whether its game capture has a picture, i.e. **whether OBS captures the game**. A small
   frame of that capture is shown under the detector. Read-only: the page never starts or
   stops anything in OBS.
+- **Session** (when `[session] enabled = true`, see below): waiting for the game, recording
+  (for how long), cutting clips from the last recording, and the last few sessions.
 - **Clips** (with a player), **config**.
 
 The preview of your screen stays on this machine: the page only listens on 127.0.0.1 and
 nothing is saved. `--video` feeds the detector from a recording at real speed instead.
+
+## Session mode: record every game, clips after it
+
+Turn it on in `config.toml` (`[session] enabled = true`), then keep the app running
+(`finals-clipper ui`, or `finals-clipper session` for a console without the page):
+
+1. The game starts (seen for `start_after_s`): if OBS is not running, the clipper starts it
+   minimised to the tray, with the `FinalsClipper` profile and scenes, detached from any
+   console, and starts recording. An OBS you opened yourself is used as it is, and a
+   recording you started yourself is left to you.
+2. The game exits (gone for `stop_after_s`, so the launcher hand-off does not count): the
+   recording stops and its clips are cut on a background thread, like `process` does, then
+   `prune` runs. The recording is kept (`delete_source = false`) so it can be reviewed.
+3. `obs.process.close_delay_s` later the clipper closes the OBS it started, the way its
+   close button would. A game started again before that keeps OBS.
+
+If OBS stops writing mid-game (it crashed), what it wrote is processed and recording starts
+again. If OBS crashed last time, it would ask about safe mode on its next start, a question
+a hidden OBS cannot show: the clipper then does not start it and the status page says to
+open OBS once yourself. Messages go to `logs/session.log`. Needs `OBS_WS_PASSWORD` in the
+environment the app starts in.
 
 ## Development
 
@@ -168,5 +191,6 @@ uv run finals-clipper check   # validate config.toml and print a summary
 - [x] Phase 2: `eval` against reviewed recordings
 - [ ] Phase 2: player-state detector (spectating), recordings of your own
 - [x] Phase 3: `process` (cut, score, sidecar JSON) and `prune`
-- [ ] Phase 3: OBS control and game watcher: record the session, process it after the game
+- [x] Phase 3: OBS control and game watcher: record the session, process it after the game
+      (tested without a real recording: see docs/plan.md)
 - [ ] Phase 5: live mode (replay buffer)

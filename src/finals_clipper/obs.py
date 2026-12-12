@@ -319,10 +319,25 @@ class ObsMonitor:
         self._key: tuple[str, int, str | None] | None = None
         self._auth_failed: tuple[float, ObsAuthError] | None = None
         self._lock = threading.Lock()
+        self._held_until = -1e9
         self.last: ObsState | None = None
+
+    def hold(self, seconds: float) -> None:
+        """Close the connection and stay away for a while: OBS is being closed.
+
+        An idle connection left open keeps OBS from finishing its shutdown: it waits for the
+        client to answer the close handshake, which an idle client never reads.
+        """
+        with self._lock:
+            self._held_until = self._clock() + seconds
+            if self._client is not None:
+                self._client.close()
+            self.last = None
 
     def read(self, config: ObsConfig) -> ObsState:
         with self._lock:
+            if self._clock() < self._held_until:
+                raise ObsError("OBS закрывается")
             key = (config.host, config.port, config.password())
             if key != self._key:
                 if self._client is not None:

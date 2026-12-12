@@ -1,7 +1,8 @@
 """State behind the status page (served by `web.py`).
 
 Read-only: it reports checks, serves previews and plays existing clips. Nothing on the page
-starts, stops or deletes anything.
+starts, stops or deletes anything; session mode, when on, runs beside it (`session.py`) and
+the page only shows its state.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from finals_clipper.ui.status import (
     check_config,
     check_game,
     check_obs,
+    check_session,
 )
 
 if TYPE_CHECKING:
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from finals_clipper.config import AppConfig
+    from finals_clipper.session import SessionRunner
     from finals_clipper.ui.live import LiveDetector
 
 CLIP_TYPES = {".mp4": "video/mp4", ".mkv": "video/x-matroska"}
@@ -65,8 +68,10 @@ class StatusApp:
         locate: Callable[[Sequence[str]], GameState] = find_game,
         obs: ObsMonitor | None = None,
         obs_probe: Callable[..., Check] = check_obs,
+        session: SessionRunner | None = None,
     ) -> None:
         self._obs_probe = obs_probe
+        self.session = session
         self.config_path = config_path
         self.live = live
         self._output_override = output_dir
@@ -120,6 +125,7 @@ class StatusApp:
             self._source_check(live),
             self._detector_check(config, live),
             self._obs.get(),
+            check_session(config, self.session.snapshot() if self.session else None),
             clips_check,
             config_check,
         ]

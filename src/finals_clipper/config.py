@@ -211,6 +211,23 @@ class ReviewConfig(_Model):
     cache_dir: Path = Path(".cache")
 
 
+class SessionConfig(_Model):
+    """Session mode: OBS records the whole game session, clips are cut from it afterwards.
+
+    Runs inside the app (`finals-clipper ui`) or on its own (`finals-clipper session`).
+    """
+
+    enabled: bool = False
+    start_after_s: Seconds = 3.0  # the game must be seen this long before recording starts
+    stop_after_s: Seconds = 15.0  # and gone this long before it stops (launcher hand-off)
+    process: bool = True  # cut clips from the recording once the game has exited
+    # Delete the session recording after its clips are cut. Off while recordings are still
+    # being reviewed: they are the labelled dataset.
+    delete_source: bool = False
+    min_free_gb: Annotated[float, Field(ge=0.0)] = 20.0  # warn below this on the record drive
+    log_file: Path = Path("logs/session.log")
+
+
 class AppConfig(_Model):
     game: GameConfig = Field(default_factory=GameConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
@@ -220,6 +237,7 @@ class AppConfig(_Model):
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     obs: ObsConfig = Field(default_factory=ObsConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
+    session: SessionConfig = Field(default_factory=SessionConfig)
 
     @model_validator(mode="after")
     def _every_detected_event_has_roi(self) -> Self:
@@ -266,4 +284,7 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
             "cache_dir": resolve(config.review.cache_dir),
         }
     )
-    return config.model_copy(update={"detection": detection, "clip": clip, "review": review})
+    session = config.session.model_copy(update={"log_file": resolve(config.session.log_file)})
+    return config.model_copy(
+        update={"detection": detection, "clip": clip, "review": review, "session": session}
+    )

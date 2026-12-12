@@ -60,6 +60,8 @@ known-first-party = ["finals_clipper", "conftest"]
 "src/finals_clipper/ui/**" = ["RUF001"]
 "src/finals_clipper/capture.py" = ["RUF001"]
 "src/finals_clipper/obs.py" = ["RUF001"]
+"src/finals_clipper/obs_launcher.py" = ["RUF001"]
+"src/finals_clipper/session.py" = ["RUF001"]
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic reads annotations at runtime, so their imports must stay real imports.

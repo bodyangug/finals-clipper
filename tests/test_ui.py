@@ -214,7 +214,7 @@ def test_live_detector_rescales_templates_to_the_frame(tmp_path: Path) -> None:
             "checks"
         ]
     }
-    assert list(checks) == ["game", "source", "detector", "obs", "clips", "config"]
+    assert list(checks) == ["game", "source", "detector", "obs", "session", "clips", "config"]
     assert checks["detector"]["level"] == "ok"  # a known scale is not a problem
     assert ["разрешение", "кадр 1280×720, шаблоны сняты под 2560×1440: масштаб ×0.5"] in checks[
         "detector"
@@ -250,7 +250,7 @@ def test_server_serves_status_previews_and_only_real_clips(tmp_path: Path) -> No
         assert get(port, "/api/obs.jpg")[0] == 404  # OBS is not running in tests
         status, _, body = get(port, "/api/status")
         data = json.loads(body)
-        assert status == 200 and len(data["checks"]) == 6 and data["obs_frame"] is False
+        assert status == 200 and len(data["checks"]) == 7 and data["obs_frame"] is False
         assert data["clips"][0]["path"] == "2026-12-11/16-20-10_elim-x1_s10.mp4"
         assert get(port, "/api/preview.jpg")[1] == "image/jpeg"
         assert get(port, "/api/roi/elimination.jpg")[0] == 200

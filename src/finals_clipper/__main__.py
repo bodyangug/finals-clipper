@@ -95,6 +95,14 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
     ui.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
     ui.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    ui.add_argument(
+        "--no-session", action="store_true", help="do not record game sessions ([session])"
+    )
+
+    ses = sub.add_parser(
+        "session", help="record game sessions with OBS and cut clips after each, no page"
+    )
+    ses.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
 
     pr = sub.add_parser("prune", help="delete old low-scoring clips (scoring.keep_*)")
     pr.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
@@ -116,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_prune(args)
         if args.command == "ui":
             return cmd_ui(args)
+        if args.command == "session":
+            return cmd_session(args)
         return cmd_review(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -229,6 +239,7 @@ def run_app(
     port: int = 0,
     open_browser: bool = True,
     open_path: str = "/",
+    session: bool = True,
 ) -> None:
     """The app: status page, recordings dashboard and recording pages on one local server.
 
@@ -258,7 +269,15 @@ def run_app(
             raise ConfigError("config.toml has errors: see the status page")
 
         library = Library([], library_config)
-    status = StatusApp(config_path, live, output_dir=out)
+    runner = None
+    if config is not None and config.session.enabled and session:
+        from finals_clipper.session import SessionRunner, setup_logging
+
+        setup_logging(config.session.log_file)
+        runner = SessionRunner.from_config(config, output_dir=out)
+    status = StatusApp(config_path, live, output_dir=out, session=runner)
+    if runner is not None:
+        runner.before_obs_close = lambda: status.obs.hold(30.0)
     serve(LibraryApp(library), status, port=port, open_browser=open_browser, open_path=open_path)
 
 
@@ -349,7 +368,34 @@ def cmd_ui(args: argparse.Namespace) -> int:
         out=args.out.resolve() if args.out else None,
         port=args.port,
         open_browser=not args.no_browser,
+        session=not args.no_session,
     )
+    return 0
+
+
+def cmd_session(args: argparse.Namespace) -> int:
+    import logging
+    import threading
+
+    from finals_clipper.session import SessionRunner, setup_logging
+
+    config = load_config(args.config)
+    setup_logging(config.session.log_file)
+    console = logging.StreamHandler(sys.stdout)
+    console.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+    logging.getLogger("finals_clipper").addHandler(console)
+    runner = SessionRunner.from_config(config, output_dir=args.out.resolve() if args.out else None)
+    print(f"session mode: log in {config.session.log_file}  (Ctrl+C to stop)", flush=True)
+    stop = threading.Event()
+    try:
+        while not stop.is_set():
+            runner.step()
+            stop.wait(2.0)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runner.stop()
+        runner.processor.wait(timeout=3600)
     return 0
 
 
@@ -437,8 +483,19 @@ def summary(config: AppConfig) -> str:
         f"scoring:   keep clips below {keep.keep_min_score:g} for {keep.keep_low_days:g} days",
         f"obs:       ws://{config.obs.host}:{config.obs.port}, password "
         f"{'set' if config.obs.password() else 'NOT set'} (env {config.obs.password_env})",
+        f"session:   {session_line(config)}",
     ]
     return "\n".join(lines)
+
+
+def session_line(config: AppConfig) -> str:
+    s = config.session
+    if not s.enabled:
+        return "off ([session] enabled = false)"
+    after = "cut clips" if s.process else "nothing"
+    source = "delete the recording" if s.delete_source else "keep the recording"
+    obs = "starts and closes OBS" if config.obs.process.manage else "uses an OBS you start"
+    return f"records the game, {obs}; after it: {after}, {source}; log {s.log_file}"
 
 
 if __name__ == "__main__":

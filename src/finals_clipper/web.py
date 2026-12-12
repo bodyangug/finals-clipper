@@ -278,8 +278,11 @@ def serve(
     base = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"Finals Clipper: {base}/  (Ctrl+C to stop)", flush=True)
     live = status.live if status else None
+    session = status.session if status else None
     if live is not None:
         live.start()
+    if session is not None:
+        session.start()
     if open_browser:
         webbrowser.open(base + open_path)
     try:
@@ -289,6 +292,8 @@ def serve(
     finally:
         if live is not None:
             live.stop()
+        if session is not None:
+            session.stop()
         if status is not None:
             status.obs.close()
         server.server_close()
