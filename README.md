@@ -70,6 +70,14 @@ recording; for another resolution or HUD scale cut new ones:
    `review <video> --event assist --roi ... --template ...` still scans one kind with
    overridden settings, for trying out a new template.
 
+   **Нарезать клипы** appears under the video once every moment has an answer. It cuts the
+   recording by your answers, not by the raw detector: **Y** as found, a corrected count with
+   that many events, **N** with nothing and **S** with no clip, and every missed mark as an
+   event of its own. Clips are planned, scored, named and cut like `process` does (no
+   re-encoding, a sidecar JSON each) into `clip.output_dir`. Cutting again skips clips that are
+   already there, and replaces a clip whose count your answers changed. The recording's
+   clips are listed under the video and play in place.
+
 3. Check the detector settings against the answers:
 
    ```powershell

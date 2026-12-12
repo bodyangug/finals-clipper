@@ -208,7 +208,18 @@ class LibraryApp:
             except ApiError:
                 continue
         data["sessions"] = sessions
+        try:
+            data["clips"] = self.library.clips(path)
+        except Exception as exc:  # a missing or broken config must not hide the recording
+            data["clips"], data["clips_error"] = [], str(exc)
         return data
+
+    def clip_file(self, key: str, file: str) -> Path:
+        path = self.recording(key)
+        try:
+            return self.library.clip_file(path, file)
+        except KeyError:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
 
     def start(self, key: str, action: str) -> dict[str, Any]:
         path = self.recording(key)

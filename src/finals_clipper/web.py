@@ -5,7 +5,7 @@ Binds to 127.0.0.1 only and checks the Host header, so other machines and web pa
 own origin, which a form on another site cannot send.
 
 Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the recordings,
-`/rec?r=` one recording.
+`/rec?r=` one recording (with its clips: `/clip?r=&c=`, and cutting them: POST `/api/clips`).
 """
 
 from __future__ import annotations
@@ -119,6 +119,9 @@ def make_handler(
             elif path == "/video":
                 video = app.recording(self._arg(q, "r"))
                 self._file(video, VIDEO_TYPES.get(video.suffix.lower(), "video/mp4"))
+            elif path == "/clip":
+                clip = app.clip_file(self._arg(q, "r"), self._arg(q, "c"))
+                self._file(clip, VIDEO_TYPES.get(clip.suffix.lower(), "video/mp4"))
             else:
                 raise ApiError(HTTPStatus.NOT_FOUND, "not found")
 
@@ -146,7 +149,7 @@ def make_handler(
 
         def _post(self, path: str, q: dict[str, str]) -> None:
             body = self._body()
-            if path in ("/api/scan", "/api/repair"):
+            if path in ("/api/scan", "/api/repair", "/api/clips"):
                 self._json(app.start(self._arg(q, "r"), path.removeprefix("/api/")))
             elif path == "/api/candidate":
                 review = app.review(self._arg(q, "r"), self._arg(q, "kind"))

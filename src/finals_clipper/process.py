@@ -8,9 +8,11 @@ rule (low-scoring clips are deleted after a few days).
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -34,7 +36,6 @@ from finals_clipper.review.scan import find_events
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
-    from pathlib import Path
 
     from numpy.typing import NDArray
 
@@ -88,6 +89,7 @@ class ClipResult:
     path: Path | None  # None: not cut (dry run) or already there
     sidecar: ClipSidecar | None
     skipped: bool = False  # an earlier run already cut it
+    replaced: Path | None = None  # an earlier clip of the same moment, deleted for this one
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,21 +219,77 @@ def process_recording(
     events, dropped = gate_dead(video, info, events, config)
     planned = plan(events, config, info.duration_s)
 
-    out = output_dir or config.clip.output_dir
-    done = {} if dry_run else existing_clips(out, video)
+    results = cut_planned(
+        video,
+        planned,
+        config,
+        output_dir or config.clip.output_dir,
+        recorded_at,
+        dry_run=dry_run,
+        now=now,
+        progress=report,
+    )
+    return ProcessResult(info, recorded_at, events, results, dropped)
+
+
+def cut_planned(
+    video: Path,
+    planned: Sequence[PlannedClip],
+    config: AppConfig,
+    output_dir: Path,
+    recorded_at: datetime,
+    *,
+    dry_run: bool = False,
+    replace: bool = False,
+    now: Callable[[], datetime] = datetime.now,
+    cutter: Callable[[Path, Path, float, float], float] = cut_copy,
+    progress: Callable[[str, float, float], None] | None = None,
+) -> list[ClipResult]:
+    """Cut every planned clip; a clip an earlier run cut (same planned start) is not cut again.
+
+    With `replace`, such a clip is kept only if it holds the same events and score; otherwise
+    the new clip is cut and the old one (with its sidecar) deleted once the new one is there.
+    The reviewed cut uses it: corrected counts must reach the clip's name and score.
+    """
+    report = progress or (lambda stage, done, total: None)
+    done = (
+        {}
+        if dry_run
+        else {
+            round(sidecar.planned_start_s, 1): (path, sidecar)
+            for path, sidecar in clips_from(output_dir, video)
+        }
+    )
     results: list[ClipResult] = []
     for n, clip in enumerate(planned, start=1):
         score = score_events(clip.events, config.scoring)
-        key = round(clip.start_s, 1)
+        old = done.get(round(clip.start_s, 1))
         if dry_run:
             results.append(ClipResult(clip, score, None, None))
-        elif key in done:
-            results.append(ClipResult(clip, score, done[key], None, skipped=True))
+        elif old is not None and (not replace or _same_clip(old[1], clip, score)):
+            results.append(
+                ClipResult(clip, score, old[0].with_name(old[1].clip), None, skipped=True)
+            )
         else:
-            path, sidecar = cut_clip(video, clip, score, config, out, recorded_at, now())
-            results.append(ClipResult(clip, score, path, sidecar))
+            path, sidecar = cut_clip(
+                video, clip, score, config, output_dir, recorded_at, now(), cutter=cutter
+            )
+            replaced = None
+            if old is not None:
+                replaced = old[0].with_name(old[1].clip)
+                replaced.unlink(missing_ok=True)
+                old[0].unlink(missing_ok=True)
+            results.append(ClipResult(clip, score, path, sidecar, replaced=replaced))
         report("cut", n, len(planned))
-    return ProcessResult(info, recorded_at, events, results, dropped)
+    return results
+
+
+def _same_clip(sidecar: ClipSidecar, clip: PlannedClip, score: int) -> bool:
+    return (
+        sidecar.score == score
+        and sidecar.counts == clip.counts
+        and abs(sidecar.source_end_s - clip.end_s) < 0.05
+    )
 
 
 def gate_dead(
@@ -316,14 +374,26 @@ def read_sidecars(output_dir: Path) -> Iterable[tuple[Path, ClipSidecar]]:
             continue
 
 
+def clips_from(output_dir: Path, video: Path) -> list[tuple[Path, ClipSidecar]]:
+    """`(sidecar path, sidecar)` of every clip in the folder cut from this recording."""
+    target = _same_path(video)
+    return [
+        (path, sidecar)
+        for path, sidecar in read_sidecars(output_dir)
+        if _same_path(Path(sidecar.source)) == target and path.with_name(sidecar.clip).is_file()
+    ]
+
+
+def _same_path(path: Path) -> str:
+    return os.path.normcase(path.resolve())
+
+
 def existing_clips(output_dir: Path, video: Path) -> dict[float, Path]:
     """Clips an earlier run cut from this recording, by planned start (0.1 s)."""
-    found: dict[float, Path] = {}
-    for path, sidecar in read_sidecars(output_dir):
-        clip = path.with_name(sidecar.clip)
-        if sidecar.source == str(video) and clip.exists():
-            found[round(sidecar.planned_start_s, 1)] = clip
-    return found
+    return {
+        round(sidecar.planned_start_s, 1): path.with_name(sidecar.clip)
+        for path, sidecar in clips_from(output_dir, video)
+    }
 
 
 def prune(

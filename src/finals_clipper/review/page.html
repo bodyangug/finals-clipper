@@ -84,6 +84,25 @@
              display: flex; gap: 12px; align-items: center; color: #e8d9a8; }
   #scanbar[hidden] { display: none; }
   #scanbar .bar > i { background: var(--accent); }
+  #clips-box { margin-top: 14px; background: var(--panel); border-radius: 6px; padding: 12px 14px; }
+  .clips-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .clips-head h3 { margin: 0; font-size: 14px; color: var(--text); font-weight: 600; }
+  #cut { background: var(--accent); color: #1a1500; border-color: var(--accent); font-weight: 600; }
+  #cut:hover { filter: brightness(1.08); }
+  #cut[hidden] { display: none; }
+  #clips-state .bar > i { background: var(--accent); }
+  #clips { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+  #clips .clip { display: flex; gap: 10px; align-items: center; padding: 5px 8px; border-radius: 4px;
+                 cursor: pointer; font-variant-numeric: tabular-nums; }
+  #clips .clip:hover { background: #262a32; }
+  #clips .clip.sel { background: #30363f; }
+  #clips .clip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #clips .clip .score { color: var(--accent); font-weight: 600; min-width: 34px; }
+  #clips .clip .t { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  #clips .clip a { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  #clips .clip a:hover { color: var(--text); }
+  #clipvideo { margin-top: 10px; max-height: 48vh; }
+  #clipvideo[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -117,6 +136,15 @@
     <div class="under">
       <label><input type="checkbox" id="autopause" checked> пауза в конце момента</label>
       <span id="clock"></span>
+    </div>
+    <div id="clips-box">
+      <div class="clips-head">
+        <h3>Клипы этой записи</h3>
+        <button id="cut" hidden title="Нарезать по разметке: верно — как найдено, исправленное число — с ним, неверно и «не моё» — без клипа, пропущенные — свои клипы. Уже нарезанное не повторяется.">Нарезать клипы</button>
+        <span class="muted" id="clips-state"></span>
+      </div>
+      <div id="clips"></div>
+      <video id="clipvideo" controls hidden></video>
     </div>
   </section>
   <aside>
@@ -201,6 +229,10 @@ function duration() {
 const mom = () => moments[current];
 const detected = (m) => m.c.events.length;
 const count = (m) => (m.c.kills ?? detected(m));
+const answered = (c) => c.verdict !== null || c.kills !== null;
+// A count alone is an answer too: right if it matches what was found, else wrong.
+const shown = (c) => c.verdict ?? (c.kills === null ? null : c.kills === c.events.length ? "confirmed" : "rejected");
+const busy = (job) => job && (job.state === "queued" || job.state === "running");
 const allMissed = () => Object.entries(rec.sessions).flatMap(([kind, s]) =>
   s.missed.map((x, i) => ({ kind, t: x.t, i })));
 
@@ -243,7 +275,7 @@ function drawTimeline() {
   const [ctx, w, h] = fitCanvas($("timeline"));
   const dur = duration(), x = (t) => (t / dur) * w;
   moments.forEach((m, i) => {
-    ctx.fillStyle = COLORS[m.c.verdict] + (i === current ? "99" : "44");
+    ctx.fillStyle = COLORS[shown(m.c)] + (i === current ? "99" : "44");
     const top = m.kind === "assist" ? h / 2 : 0;
     ctx.fillRect(x(m.c.start_s), top, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), h / 2);
     for (const e of m.c.events) {
@@ -275,7 +307,7 @@ function drawMini() {
     drawThreshold(ctx, w, h, miniScores.candidate_threshold, [4, 4]);
     drawThreshold(ctx, w, h, miniScores.working_threshold, []);
     drawCurve(ctx, w, h, miniScores, t0, t1, KIND_COLOR[m.kind]);
-    for (const e of m.c.events) { ctx.fillStyle = COLORS[m.c.verdict]; ctx.fillRect(x(e.t) - 1, 0, 3, h); }
+    for (const e of m.c.events) { ctx.fillStyle = COLORS[shown(m.c)]; ctx.fillRect(x(e.t) - 1, 0, 3, h); }
   }
   ctx.fillStyle = "#ff8a3d";
   for (const mk of allMissed()) if (mk.t >= t0 && mk.t <= t1) ctx.fillRect(x(mk.t) - 1, 0, 3, h);
@@ -285,7 +317,7 @@ function drawMini() {
 
 // ---- panel ------------------------------------------------------------------------
 function renderPanel() {
-  const done = moments.filter((m) => m.c.verdict).length, total = moments.length;
+  const done = moments.filter((m) => answered(m.c)).length, total = moments.length;
   $("progress").innerHTML = `Проверено ${done} из ${total}<span class="bar"><i style="width:${total ? (100 * done) / total : 0}%"></i></span>`;
   const m = mom();
   document.querySelectorAll(".verdicts button, #count-minus, #count-plus").forEach((b) => (b.disabled = !m));
@@ -325,14 +357,89 @@ function renderPanel() {
     const row = document.createElement("div");
     if (i === current) row.className = "sel";
     const dead = x.c.events.some((e) => e.dead) ? `<span class="tag dead">не ваш?</span>` : "";
-    row.innerHTML = `<i style="background:${COLORS[x.c.verdict]}"></i>` +
+    row.innerHTML = `<i style="background:${COLORS[shown(x.c)]}"></i>` +
       `<span class="tag ${x.kind}">${esc(word(x.kind).short)} ${count(x)}</span>${dead}` +
       `<span class="t">${fmt(x.c.start_s)}–${fmt(x.c.end_s)}</span>`;
     row.onclick = () => select(i);
     $("list").append(row);
   });
-  drawTimeline(); drawMini();
+  drawTimeline(); drawMini(); renderClips();
 }
+
+// ---- clips ------------------------------------------------------------------------
+let playing = "";
+const clipsJob = () => (rec.job && rec.job.action === "clips" ? rec.job : null);
+function cutSummary(r) {
+  if (!r.planned) return "Нарезать нечего: по разметке в записи нет ни одного момента.";
+  const parts = [`нарезано ${r.cut}`];
+  if (r.kept) parts.push(`уже были ${r.kept}`);
+  if (r.replaced) parts.push(`заменено ${r.replaced}: изменилась разметка`);
+  return "Готово: " + parts.join(", ") + ".";
+}
+function renderClips() {
+  if (!rec) return;
+  const scanned = Object.keys(rec.sessions).length > 0;
+  const open = moments.filter((m) => !answered(m.c)).length;
+  const job = clipsJob();
+  $("cut").hidden = !scanned || open > 0 || rec.writing;
+  $("cut").disabled = busy(rec.job);
+  $("cut").textContent = rec.clips.length ? "Нарезать заново" : "Нарезать клипы";
+  let state = "";
+  if (busy(job)) {
+    const pct = Math.round((job.share || 0) * 100);
+    state = `${job.state === "queued" ? "Нарезка в очереди…" : `Нарезаю… ${pct}%`}` +
+      `<span class="bar"><i style="width:${pct}%"></i></span>`;
+  } else if (job && job.state === "error") state = `Нарезка не удалась: ${esc(job.error)}`;
+  else if (job && job.state === "done" && job.result) state = esc(cutSummary(job.result));
+  else if (rec.writing) state = "Запись ещё идёт.";
+  else if (!scanned) state = "Сначала отсканируйте запись и проверьте моменты.";
+  else if (open) state = `Кнопка «Нарезать клипы» появится, когда все моменты будут проверены: осталось ${open} из ${moments.length}.`;
+  else if (!rec.clips.length) state = "Все моменты проверены, можно резать.";
+  if (rec.clips_error) state += ` <span style="color:var(--bad)">${esc(rec.clips_error)}</span>`;
+  $("clips-state").innerHTML = state;
+
+  $("clips").innerHTML = "";
+  for (const c of rec.clips) {
+    const row = document.createElement("div");
+    row.className = "clip" + (c.file === playing ? " sel" : "");
+    const tags = Object.entries(c.counts).map(([k, n]) =>
+      `<span class="tag ${esc(k)}">${esc(word(k).short)} ${n}</span>`).join(" ");
+    row.innerHTML = `<span class="score" title="оценка">${c.score}</span>${tags}` +
+      `<span class="name" title="${esc(c.file)}">${esc(c.name)}</span>` +
+      `<span class="t">${fmt(c.start_s)}–${fmt(c.end_s)} · ${Math.round(c.end_s - c.start_s)} с</span>` +
+      `<a href="#" title="перейти к этому месту записи">в записи</a>`;
+    row.querySelector("a").onclick = (ev) => {
+      ev.preventDefault(); ev.stopPropagation(); $("clipvideo").pause(); seek(c.start_s);
+    };
+    row.onclick = () => playClip(c.file);
+    $("clips").append(row);
+  }
+  if (playing && !rec.clips.some((c) => c.file === playing)) {
+    playing = ""; $("clipvideo").removeAttribute("src"); $("clipvideo").hidden = true;
+  }
+}
+function playClip(file) {
+  playing = file;
+  const v = $("clipvideo");
+  $("video").pause();
+  v.hidden = false;
+  v.src = `/clip?${Q}&c=${encodeURIComponent(file)}`;
+  v.play().catch(() => {});
+  renderClips();
+}
+async function cut() {
+  try { rec.job = await api("POST", `/api/clips?${Q}`); } catch (e) { toast(e.message); return; }
+  renderClips(); pollClips();
+}
+async function pollClips() {
+  try {
+    const fresh = await api("GET", `/api/rec?${Q}`);
+    Object.assign(rec, { job: fresh.job, clips: fresh.clips, clips_error: fresh.clips_error });
+  } catch (e) { toast(e.message); return; }
+  renderClips();
+  if (busy(clipsJob())) setTimeout(pollClips, 1000);
+}
+$("cut").onclick = cut;
 async function select(i, autoplay = true) {
   if (!moments.length) return;
   current = Math.max(0, Math.min(i, moments.length - 1));
@@ -363,7 +470,7 @@ async function setVerdict(v) {
   const first = moments.findIndex((x) => !x.c.verdict);
   const target = next >= 0 ? next : first;
   if (target >= 0) setTimeout(() => select(target), 250);
-  else toast("Все моменты проверены");
+  else toast("Все моменты проверены: под видео можно нарезать клипы");
 }
 async function addMissed(kind) {
   if (!rec.sessions[kind]) return;
@@ -406,6 +513,7 @@ $("timeline").addEventListener("click", (ev) => {
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.ctrlKey || ev.altKey || ev.metaKey || !rec || ev.target.tagName === "INPUT") return;
+  if (ev.target.id === "clipvideo") return;  // its own keys drive the clip player
   const v = $("video");
   const map = { KeyY: "confirmed", KeyN: "rejected", KeyS: "spectating" };
   if (map[ev.code] && mom()) setVerdict(map[ev.code]);
@@ -426,8 +534,8 @@ window.addEventListener("resize", () => { if (rec) { drawTimeline(); drawMini();
 
 // ---- start ------------------------------------------------------------------------
 function scanBar() {
-  const job = rec.job, bar = $("scanbar");
-  const running = job && (job.state === "queued" || job.state === "running");
+  const job = rec.job && rec.job.action !== "clips" ? rec.job : null, bar = $("scanbar");
+  const running = busy(job);
   const scanned = Object.keys(rec.sessions).length > 0;
   if (scanned && !running && !(job && job.state === "error")) { bar.hidden = true; return running; }
   bar.hidden = false;
@@ -460,6 +568,7 @@ async function load() {
     if (!$("video").src) $("video").src = `/video?${Q}`;
     const running = scanBar();
     if (running) setTimeout(load, 2000);
+    if (busy(clipsJob())) setTimeout(pollClips, 1000);
     buildMoments();
     scores = {};
     for (const kind of Object.keys(rec.sessions)) {
@@ -476,6 +585,7 @@ async function load() {
     } else renderPanel();
   } catch (e) { toast(e.message); }
 }
+$("video").addEventListener("play", () => $("clipvideo").pause());
 $("video").addEventListener("loadedmetadata", () => { if (rec) renderPanel(); });
 load();
 </script>

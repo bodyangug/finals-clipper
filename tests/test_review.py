@@ -23,6 +23,7 @@ from finals_clipper.media import (
     extract_frame,
     read_roi_frames,
 )
+from finals_clipper.process import ClipSidecar
 from finals_clipper.review.library import Library
 from finals_clipper.review.scan import ScanOptions, find_events, scan_video
 from finals_clipper.review.server import LibraryApp, ReviewApp, parse_range
@@ -307,6 +308,38 @@ def test_recording_payload(server: tuple[int, Path]) -> None:
     assert session["video"]["name"] == "match.mkv" and len(session["candidates"]) == 2
     assert call(port, "GET", "/api/rec?r=0/other.mkv")[0] == 404
     assert call(port, "GET", "/api/rec")[0] == 400
+
+
+def test_recording_clips_are_listed_served_and_cut(server: tuple[int, Path]) -> None:
+    port, review_dir = server
+    root = review_dir.parent.parent
+    assert call_json(port, "GET", "/api/rec?" + R)["clips"] == []
+    status, _, body = call(port, "POST", "/api/clips?" + R)
+    assert status == 409 and b"not reviewed" in body  # two moments have no answer yet
+
+    clip = root / "clips" / "2026-12-11" / "18-00-14_elim-x1.mp4"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(b"clip bytes")
+    ClipSidecar(
+        clip=clip.name, created_at=datetime(2026, 12, 11, 19),
+        recorded_at=datetime(2026, 12, 11, 18),
+        score=10, counts={ELIM: 1}, source=str(review_dir.parent / "match.mkv"),
+        source_start_s=6, source_end_s=18, planned_start_s=6, events=[],
+    ).save(clip.with_suffix(".json"))  # fmt: skip
+    [listed] = call_json(port, "GET", "/api/rec?" + R)["clips"]
+    assert listed["file"] == "2026-12-11/18-00-14_elim-x1.mp4" and listed["score"] == 10
+    status, headers, body = call(port, "GET", f"/clip?{R}&c={listed['file']}")
+    assert status == 200 and body == b"clip bytes" and headers["Content-Type"] == "video/mp4"
+    for c in ("2026-12-11/18-00-14_elim-x1.json", "../video/match.mkv", "nope.mp4"):
+        assert call(port, "GET", f"/clip?{R}&c={c}")[0] == 404, c
+    assert call(port, "GET", "/clip?" + R)[0] == 400
+
+    for cid in (1, 2):
+        call_json(
+            port, "POST", f"/api/candidate?{R}&kind=elimination&id={cid}", {"verdict": "rejected"}
+        )
+    job = call_json(port, "POST", "/api/clips?" + R)
+    assert job["action"] == "clips" and job["state"] in ("queued", "running", "done", "error")
 
 
 def test_scores_whole_video_and_range(server: tuple[int, Path]) -> None:

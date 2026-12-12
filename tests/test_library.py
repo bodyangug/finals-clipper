@@ -12,11 +12,14 @@ import pytest
 from finals_clipper.config import AppConfig, load_config
 from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, VideoInfo, probe
+from finals_clipper.process import read_sidecars
+from finals_clipper.review.cut import cut_reviewed
 from finals_clipper.review.library import BROKEN_DIR, Library, repair_recording, scan_recording
 from finals_clipper.review.store import (
     SESSION_FILE,
     Candidate,
     CandidateEvent,
+    MissedMark,
     ReviewSession,
     Verdict,
     review_dir_for,
@@ -102,6 +105,7 @@ def test_jobs_run_one_at_a_time_and_report_errors(tmp_path: Path) -> None:
         "stage": "",
         "share": 0.0,
         "error": None,
+        "result": None,
     }
     failed = lib.job(tmp_path / "bad.mkv")
     assert failed is not None and failed["state"] == "error"
@@ -208,6 +212,33 @@ def test_scan_recording_writes_a_session_per_kind(match: tuple[Path, Path]) -> N
     again = scan_recording(video, config, [ELIM], now=lambda: datetime(2026, 12, 12, 1, 2, 3))
     assert again[ELIM].candidates[0].verdict is Verdict.CONFIRMED
     assert (review_dir_for(video, ELIM) / "review.20261212-010203.json").exists()
+
+
+@needs_ffmpeg
+def test_reviewed_recording_is_cut_into_playable_clips(
+    match: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Scan, answer like a person would, cut: the spectated kill is left out, a missed one is in."""
+    video, config_path = match
+    config = load_config(config_path)
+    sessions = scan_recording(video, config)
+    for kind, session in sessions.items():
+        for c in session.candidates:
+            dead = any(e.dead for e in c.events)
+            c.verdict, c.kills = (Verdict.SPECTATING if dead else Verdict.CONFIRMED), None
+        if kind is ELIM:
+            session.missed = [MissedMark(t=16.0)]
+        session.save(review_dir_for(video, kind) / SESSION_FILE)
+
+    out = tmp_path / "clips"
+    results = cut_reviewed(video, config, output_dir=out, now=lambda: datetime(2026, 12, 12))
+    # 3 s kill and 10 s assist merge (12 s pre-roll); the missed kill at 16 s joins them too.
+    assert [r.planned.counts for r in results] == [{ELIM: 2, ASSIST: 1}]
+    [(path, sidecar)] = list(read_sidecars(out))
+    assert [round(e.source_t_s, 1) for e in sidecar.events] == [3.0, 10.0, 16.0]
+    clip = probe(path.with_name(sidecar.clip))
+    assert clip.width == 1280 and 18.0 < clip.duration_s < 21.5
+    assert all(r.skipped for r in cut_reviewed(video, config, output_dir=out))
 
 
 @needs_ffmpeg

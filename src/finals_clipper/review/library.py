@@ -1,11 +1,12 @@
-"""The recordings dashboard: which recordings there are, and scanning or repairing them.
+"""The recordings dashboard: which recordings there are; scanning, repairing and cutting them.
 
 A recording is reviewed per event kind, as before: `<stem>.<kind>.review/review.json` next
 to the video, the format `eval` reads. The dashboard scans every configured kind in one pass
 over the video and shows them together.
 
-Long work (a scan takes minutes, a repair copies the whole file) runs on one background
-thread, a job at a time; the page polls for progress.
+Long work (a scan takes minutes, a repair copies the whole file, cutting a reviewed recording
+copies its moments into clips) runs on one background thread, a job at a time; the page polls
+for progress.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.media import MediaError, probe, read_region_at, remux, render_thumbnail
-from finals_clipper.process import recording_start, score_tracks
+from finals_clipper.process import clips_from, recording_start, score_tracks
+from finals_clipper.review.cut import cut_reviewed, load_reviewed
 from finals_clipper.review.scan import ScanOptions, build_session, write_session
 from finals_clipper.review.store import (
     SESSION_FILE,
@@ -38,10 +40,12 @@ if TYPE_CHECKING:
     from finals_clipper.config import AppConfig
     from finals_clipper.events import EventType
     from finals_clipper.media import VideoInfo
+    from finals_clipper.process import ClipResult
 
 VIDEO_SUFFIXES = (".mkv", ".mp4")  # what OBS writes and the browser plays
 WRITING_S = 20.0  # a file changed this recently is still being recorded
 BROKEN_DIR = "broken"  # where a repair moves the cut-off original
+ACTIONS = ("scan", "repair", "clips")
 
 Progress = Callable[[str, float, float], None]
 
@@ -154,13 +158,14 @@ def repair_recording(
 
 @dataclass(slots=True)
 class Job:
-    action: str  # "scan" | "repair"
+    action: str  # one of ACTIONS
     state: str = "queued"  # queued | running | done | error
     stage: str = ""
     done: float = 0.0
     total: float = 0.0
     error: str | None = None
     finished_at: float | None = None
+    result: dict[str, int] | None = None  # clips: how many were cut, kept, replaced
 
     def payload(self) -> dict[str, Any]:
         share = self.done / self.total if self.total > 0 else 0.0
@@ -170,6 +175,7 @@ class Job:
             "stage": self.stage,
             "share": round(min(1.0, share), 3),
             "error": self.error,
+            "result": self.result,
         }
 
 
@@ -198,6 +204,8 @@ class Library:
     on_change: Callable[[Path], None] | None = None  # a job rewrote this recording's files
     cache_dir: Path | None = None  # preview frames; None: no previews
     thumbnailer: Callable[[Path, float, Path], None] = render_thumbnail
+    cutter: Callable[..., list[ClipResult]] = cut_reviewed
+    output_dir: Path | None = None  # clip folder; None: the config's clip.output_dir
     _thumb_lock: threading.Lock = field(default_factory=threading.Lock)
 
     # --- listing ----------------------------------------------------------------------
@@ -323,6 +331,36 @@ class Library:
                 tmp.replace(dest)
         return dest
 
+    def clip_dir(self) -> Path:
+        return self.output_dir or self.config().clip.output_dir
+
+    def clips(self, path: Path) -> list[dict[str, Any]]:
+        """Clips cut from this recording (by its sidecars' `source`), in recording order."""
+        out = self.clip_dir()
+        found = []
+        for sidecar_path, sidecar in clips_from(out, path):
+            clip = sidecar_path.with_name(sidecar.clip)
+            found.append(
+                {
+                    "file": clip.relative_to(out).as_posix(),
+                    "name": clip.name,
+                    "score": sidecar.score,
+                    "counts": {kind.value: n for kind, n in sidecar.counts.items()},
+                    "start_s": sidecar.source_start_s,
+                    "end_s": sidecar.source_end_s,
+                    "created_at": sidecar.created_at.isoformat(timespec="seconds"),
+                    "size": clip.stat().st_size,
+                }
+            )
+        return sorted(found, key=lambda c: (c["start_s"], c["file"]))
+
+    def clip_file(self, path: Path, file: str) -> Path:
+        """A clip of this recording, named as `clips` lists it; KeyError for anything else."""
+        for clip in self.clips(path):
+            if clip["file"] == file:
+                return self.clip_dir() / file
+        raise KeyError(file)
+
     def listing(self) -> list[dict[str, Any]]:
         return [self.entry(folder, path) for folder, path in self.recordings()]
 
@@ -334,10 +372,12 @@ class Library:
             return job.payload() if job else None
 
     def start(self, path: Path, action: str) -> dict[str, Any]:
-        if action not in ("scan", "repair"):
+        if action not in ACTIONS:
             raise ValueError(f"unknown action {action!r}")
         if self.clock() - path.stat().st_mtime < WRITING_S:
             raise ValueError("the recording is still being written")
+        if action == "clips":
+            load_reviewed(path, self.config())  # refuse now, not in the background
         with self._lock:
             current = self._jobs.get(path)
             if current is not None and current.state in ("queued", "running"):
@@ -375,6 +415,19 @@ class Library:
         try:
             if job.action == "scan":
                 self.scanner(path, self.config(), progress=report)
+            elif job.action == "clips":
+                results = self.cutter(
+                    path, self.config(), output_dir=self.clip_dir(), progress=report
+                )
+                cut = [r for r in results if not r.skipped]
+                summary = {
+                    "planned": len(results),
+                    "cut": len(cut),
+                    "kept": len(results) - len(cut),
+                    "replaced": sum(1 for r in cut if r.replaced is not None),
+                }
+                with self._lock:
+                    job.result = summary
             else:
                 report("measure", 0, 1)
                 length = self.prober(path).duration_s  # a cut-off file: read from its end

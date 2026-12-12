@@ -247,7 +247,10 @@ def run_app(
         live = LiveDetector(config, source or ScreenSource(config.game.process_names, fps=10.0))
         folders = config.review.recordings_dirs if dirs is None else dirs
         library = Library(
-            [d.resolve() for d in folders], lambda: config, cache_dir=config.review.cache_dir
+            [d.resolve() for d in folders],
+            lambda: config,
+            cache_dir=config.review.cache_dir,
+            output_dir=out,
         )
     else:
 
