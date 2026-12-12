@@ -121,6 +121,7 @@ close_delay_s = 60                   # close OBS this long after the game exits
 recordings_dirs = ["D:/video", "recordings"]
 fps = 30                    # = capture.fps: streak lengths in [detection] count these frames
 hwaccel = "cuda"            # decode on the GPU while scanning
+scan_threads = 8            # frames matched at once: ~6x real time instead of ~1.4x
 
 [session]
 # Session mode: while the app runs (finals-clipper ui, or finals-clipper session without the

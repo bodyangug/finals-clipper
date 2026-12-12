@@ -213,6 +213,9 @@ class ReviewConfig(_Model):
     # [detection] count frames at capture.fps, so keep this equal to it.
     fps: Annotated[float, Field(gt=0, le=240)] = 30.0
     hwaccel: str | None = None  # ffmpeg hardware decoding for scans, e.g. "cuda"
+    # Frames template-matched at once while scanning (also when a session recording is
+    # processed). Matching, not decoding, is the slow part: one thread does ~1.4x real time.
+    scan_threads: Annotated[int, Field(ge=1, le=64)] = 8
     # Preview frames of the recordings (small JPEGs, made once per recording).
     cache_dir: Path = Path(".cache")
 

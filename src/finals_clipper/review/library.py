@@ -86,6 +86,7 @@ def scan_recording(
         chosen,
         fps=fps,
         hwaccel=config.review.hwaccel,
+        threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
     dead_at = _dead_reader(video, info, config)

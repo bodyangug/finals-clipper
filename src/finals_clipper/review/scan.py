@@ -188,7 +188,7 @@ def scan_video(
         list(options.templates), [s * factor for s in options.scales]
     )
     detector.check_fits(region.width, region.height)
-    frames = read_roi_frames(video, region, fps=options.fps, hwaccel=options.hwaccel)
+    frames = read_roi_frames(video, region, fps=options.fps, hwaccel=options.hwaccel, info=info)
     scores = score_frames(frames, detector, lambda t: report("scan", t, info.duration_s))
     session = build_session(video, info, scores, options)
     write_session(out_dir, session, scores)

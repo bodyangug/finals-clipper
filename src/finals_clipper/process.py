@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import re
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from dataclasses import replace as with_changes
 from datetime import datetime, timedelta
@@ -25,6 +27,7 @@ from finals_clipper.detectors.template import TemplateDetector, detector_for
 from finals_clipper.engine import EventRule
 from finals_clipper.events import EventType, GameEvent
 from finals_clipper.media import (
+    GrayFrame,
     MediaError,
     PixelRegion,
     cut_copy,
@@ -37,6 +40,7 @@ from finals_clipper.review.scan import find_events
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
+    from concurrent.futures import Future
 
     from numpy.typing import NDArray
 
@@ -121,12 +125,15 @@ def score_tracks(
     *,
     fps: float,
     hwaccel: str | None = None,
+    threads: int = 1,
     on_frame: Callable[[float], None] | None = None,
 ) -> dict[EventType, NDArray[np.float32]]:
     """One decode of the recording; each event type is scored on its own ROI.
 
     ffmpeg crops the smallest region holding every ROI, and each detector looks at its
-    own part of it, so adding an event type does not add a pass over the video.
+    own part of it, so adding an event type does not add a pass over the video. Template
+    matching takes most of the time, and OpenCV lets go of the GIL while it runs, so
+    `threads` frames are scored at once; the scores are the same as with one.
     """
     if not kinds:
         raise ValueError("no event types to detect")
@@ -154,11 +161,31 @@ def score_tracks(
         for kind, r in regions.items()
     }
     scores: dict[EventType, list[float]] = {kind: [] for kind in kinds}
-    for t, frame in read_roi_frames(video, union, fps=fps, hwaccel=hwaccel):
-        for kind, (rows, cols) in views.items():
-            scores[kind].append(detectors[kind].score(frame[rows, cols]))
+
+    def score(frame: GrayFrame) -> list[float]:
+        return [detectors[kind].score(frame[rows, cols]) for kind, (rows, cols) in views.items()]
+
+    def keep(t: float, values: list[float]) -> None:
+        for kind, value in zip(views, values, strict=True):
+            scores[kind].append(value)
         if on_frame is not None:
             on_frame(t)
+
+    frames = read_roi_frames(video, union, fps=fps, hwaccel=hwaccel, info=info)
+    if threads <= 1:
+        for t, frame in frames:
+            keep(t, score(frame))
+    else:
+        with ThreadPoolExecutor(threads, thread_name_prefix="score") as pool:
+            pending: deque[tuple[float, Future[list[float]]]] = deque()
+            for t, frame in frames:
+                pending.append((t, pool.submit(score, frame)))
+                if len(pending) >= 4 * threads:  # in order, and a bounded number in memory
+                    done_t, future = pending.popleft()
+                    keep(done_t, future.result())
+            while pending:
+                done_t, future = pending.popleft()
+                keep(done_t, future.result())
     return {kind: np.asarray(track, dtype=np.float32) for kind, track in scores.items()}
 
 
@@ -215,6 +242,7 @@ def process_recording(
         chosen,
         fps=rate,
         hwaccel=hwaccel,
+        threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
     events = detect_events(tracks, config, rate, recorded_at)

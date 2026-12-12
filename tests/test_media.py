@@ -12,7 +12,9 @@ from finals_clipper.media import (
     MediaError,
     PixelRegion,
     Runner,
+    VideoInfo,
     copy_cut_args,
+    gpu_decoder,
     preview_args,
     probe,
     render_preview,
@@ -130,3 +132,18 @@ def test_render_preview_reports_all_failures(tmp_path: Path) -> None:
     _, failing = fake_runner(returncode=1, stderr=b"boom")
     with pytest.raises(MediaError, match="h264_nvenc: boom; libx264: boom"):
         render_preview(Path("in.mkv"), tmp_path / "x.mp4", 0, 5, ffmpeg="ffmpeg", run=failing)
+
+
+def test_gpu_decoder_is_tried_once_per_recording(tmp_path: Path) -> None:
+    video = tmp_path / "rec.mkv"
+    h264 = VideoInfo(2560, 1440, 60.0, 60.0, "h264")
+    calls, works = fake_runner()
+    assert gpu_decoder(video, h264, ffmpeg="ffmpeg-ok", run=works) == "h264_cuvid"
+    assert gpu_decoder(video, h264, ffmpeg="ffmpeg-ok", run=works) == "h264_cuvid"
+    assert len(calls) == 1 and calls[0][calls[0].index("-c:v") + 1] == "h264_cuvid"
+
+    _, fails = fake_runner(returncode=1)
+    assert gpu_decoder(video, h264, ffmpeg="ffmpeg-no-gpu", run=fails) is None  # CPU then
+    mpeg4 = VideoInfo(1280, 720, 60.0, 30.0, "mpeg4")
+    assert gpu_decoder(video, mpeg4, ffmpeg="ffmpeg-ok", run=works) is None
+    assert gpu_decoder(video, None, ffmpeg="ffmpeg-ok", run=works) is None

@@ -24,6 +24,7 @@ from finals_clipper.process import (
     prune,
     read_sidecars,
     recording_start,
+    score_tracks,
 )
 
 ELIM, ASSIST = EventType.ELIMINATION, EventType.ASSIST
@@ -314,6 +315,21 @@ def test_process_cuts_scored_clips_with_sidecars(
     # The assist clip (score 4) is low; a week after cutting, prune removes it.
     removed = prune(out, keep_min_score=20, keep_low_days=7, now=cut_day + timedelta(days=8))
     assert [p.name for p in removed] == [assist.clip]
+
+
+@needs_ffmpeg
+def test_threads_give_the_same_scores(recording: tuple[Path, Path]) -> None:
+    from finals_clipper.config import load_config
+
+    video, config_path = recording
+    config = load_config(config_path)
+    info = probe(video)
+    kinds = list(config.detection)
+    one = score_tracks(video, info, config, kinds, fps=30, threads=1)
+    many = score_tracks(video, info, config, kinds, fps=30, threads=4)
+    assert one.keys() == many.keys()
+    for kind in kinds:
+        assert one[kind].size > 100 and np.array_equal(one[kind], many[kind])
 
 
 @needs_ffmpeg

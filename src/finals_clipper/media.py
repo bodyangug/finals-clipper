@@ -147,19 +147,52 @@ def last_frame_time(path: Path, *, ffprobe: str | None = None, run: Runner = _ru
     return max(times)
 
 
+# NVIDIA's own decoders by codec. `-hwaccel cuda` refuses OBS's 1440p H.264 recordings
+# (cuvidCreateDecoder: invalid argument) and ffmpeg then quietly decodes on the CPU;
+# h264_cuvid decodes them, and crops on the GPU, so only the ROI is copied back.
+CUVID_DECODERS = {
+    "h264": "h264_cuvid",
+    "hevc": "hevc_cuvid",
+    "av1": "av1_cuvid",
+    "vp9": "vp9_cuvid",
+}
+_gpu_checked: dict[tuple[str, str], bool] = {}
+
+
+def gpu_decoder(
+    path: Path, info: VideoInfo | None, *, ffmpeg: str, run: Runner = _run
+) -> str | None:
+    """The NVIDIA decoder for this recording, if one decodes its first frame."""
+    decoder = CUVID_DECODERS.get(info.codec) if info is not None else None
+    if decoder is None:
+        return None
+    key = (ffmpeg, str(path))
+    if key not in _gpu_checked:
+        args = [ffmpeg, "-v", "error", "-nostdin", "-c:v", decoder, "-i", str(path)]
+        args += ["-an", "-frames:v", "1", "-f", "null", "-"]
+        try:
+            _gpu_checked[key] = run(args, capture_output=True, check=False).returncode == 0
+        except OSError:
+            _gpu_checked[key] = False
+    return decoder if _gpu_checked[key] else None
+
+
 def read_roi_frames(
     path: Path,
     region: PixelRegion,
     *,
     fps: float = 30.0,
     hwaccel: str | None = None,
+    info: VideoInfo | None = None,
     ffmpeg: str | None = None,
+    run: Runner = _run,
 ) -> Iterator[tuple[float, GrayFrame]]:
     """Yield `(seconds, gray ROI frame)` at a constant `fps`.
 
-    ffmpeg decodes (optionally on the GPU with `hwaccel="cuda"`), crops to the region,
-    resamples to `fps` and converts to 8-bit gray, so only `width * height` bytes per frame
-    cross the pipe. Closing the generator early stops ffmpeg.
+    ffmpeg decodes, crops to the region, resamples to `fps` and converts to 8-bit gray, so
+    only `width * height` bytes per frame cross the pipe. With `hwaccel="cuda"` and the
+    video's `info`, NVIDIA's decoder for the codec decodes and crops on the GPU when it can
+    (else `-hwaccel cuda` is passed as given). Closing the generator early stops ffmpeg.
     """
     if fps <= 0:
         raise ValueError("fps must be positive")
@@ -168,13 +201,19 @@ def read_roi_frames(
     # rounded by ffmpeg, and a frame size that differs from what we read shears every frame.
     outer = region.even()
     dx, dy = region.left - outer.left, region.top - outer.top
-    crop = f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1"
+    crop = f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1,"
     args = [exe, "-v", "error", "-nostdin"]
-    if hwaccel:
+    fits = info is not None and outer.right <= info.width and outer.bottom <= info.height
+    decoder = gpu_decoder(path, info, ffmpeg=exe, run=run) if hwaccel == "cuda" and fits else None
+    if decoder is not None and info is not None:
+        below, right = info.height - outer.bottom, info.width - outer.right
+        args += ["-c:v", decoder, "-crop", f"{outer.top}x{below}x{outer.left}x{right}"]
+        crop = ""
+    elif hwaccel:
         args += ["-hwaccel", hwaccel]
     args += [
         "-i", str(path), "-an", "-sn", "-dn",
-        "-vf", f"{crop},fps={fps},format=gray",
+        "-vf", f"{crop}fps={fps},format=gray",
         "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ]  # fmt: skip
 
