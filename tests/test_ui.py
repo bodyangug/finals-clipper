@@ -18,6 +18,7 @@ from finals_clipper.config import load_config
 from finals_clipper.game import GameState
 from finals_clipper.review.library import Library
 from finals_clipper.review.server import LibraryApp
+from finals_clipper.ui import status
 from finals_clipper.ui.live import LiveDetector, VideoFileSource
 from finals_clipper.ui.server import StatusApp
 from finals_clipper.ui.status import Level, check_clips, check_config, check_obs, recent_clips
@@ -97,6 +98,8 @@ def test_check_config(tmp_path: Path) -> None:
 def test_check_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = load_config(write_config(tmp_path))
     monkeypatch.delenv("OBS_WS_PASSWORD", raising=False)
+    # Not the real %APPDATA%: a running OBS keeps its crash marker there.
+    monkeypatch.setattr(status, "sentinel_dir", lambda: tmp_path / "sentinel")
     up, down = (lambda name: True), (lambda name: False)
     assert check_obs(config.obs, probe_port=lambda h, p: True, is_running=up).level is Level.ERROR
 
