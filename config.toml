@@ -140,6 +140,6 @@ log_file = "logs/session.log"
 # between tournament rounds is shorter, so a tournament stays one recording.
 match_only = true
 match_start_s = 2
-match_end_s = 90
+match_end_s = 150             # a team wipe kept the HUD away for 79 s
 match_template = "templates/match_hud.png"
 match_threshold = 0.6

@@ -238,7 +238,7 @@ class SessionConfig(_Model):
     # (longer than a break between tournament rounds, so a tournament is one recording).
     match_only: bool = True
     match_start_s: Seconds = 2.0
-    match_end_s: Seconds = 90.0
+    match_end_s: Seconds = 150.0
     match_template: Path = Path("templates/match_hud.png")
     match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
 

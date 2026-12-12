@@ -165,7 +165,7 @@ Turn it on in `config.toml` (`[session] enabled = true`), then keep the app runn
    of OBS's game capture and looks for the loadout key labels (Q 1 2 3 4) at the bottom
    right, which are on screen for the whole match, dead or alive, and nowhere in the menus,
    lobby, round countdown, bracket or summary. Recording starts once they have been seen for
-   `match_start_s` and stops once they have been gone for `match_end_s` (90 s: longer than a
+   `match_start_s` and stops once they have been gone for `match_end_s` (150 s: longer than a
    death or a break between rounds). With `match_only = false` the whole game is recorded.
 3. A match ends, or the game exits (gone for `stop_after_s`, so the launcher hand-off does
    not count): the recording stops and its clips are cut on a background thread, like
