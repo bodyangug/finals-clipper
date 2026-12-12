@@ -19,6 +19,7 @@ class EventType(StrEnum):
 
     ELIMINATION = "elimination"
     ASSIST = "assist"
+    REVIVE = "revive"  # the player revived a teammate
     DEATH = "death"
     ROUND_WIN = "round_win"
     CASHOUT = "cashout"
@@ -32,6 +33,7 @@ class EventType(StrEnum):
 _LABELS: dict[EventType, str] = {
     EventType.ELIMINATION: "elim",
     EventType.ASSIST: "assist",
+    EventType.REVIVE: "revive",
     EventType.DEATH: "death",
     EventType.ROUND_WIN: "roundwin",
     EventType.CASHOUT: "cashout",

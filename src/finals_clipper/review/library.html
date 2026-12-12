@@ -84,7 +84,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const KINDS = { elimination: "киллы", assist: "ассисты" };
+const KINDS = { elimination: "киллы", assist: "ассисты", revive: "ревайвы" };
 const STAGES = { scan: "скан", measure: "измеряю длину", repair: "починка", cut: "нарезка", wait: "нарезка", done: "готово" };
 const ACTIONS = { scan: "скан", repair: "починка", clips: "нарезка" };
 

@@ -39,6 +39,12 @@ consecutive_frames = 2
 cooldown_s = 3.6
 ocr_keywords = ["ELIMINATED"]
 
+[capture.roi.revive]
+x = 0.30
+y = 0.62
+w = 0.26
+h = 0.12
+
 [detection.assist]
 templates = ["templates/assist_light.png", "templates/assist_dark.png"]
 scales = [0.9125, 1.0]
@@ -47,6 +53,18 @@ uncertain_low = 0.70
 consecutive_frames = 2
 cooldown_s = 3.6
 ocr_keywords = ["ASSIST"]
+
+[detection.revive]
+# Cut from this game's own 1440p recordings (2026-12-11 23:06 and 2026-12-12 17:35), so 1.0 is
+# this HUD; 1.0959 (= 1 / 0.9125) is the YouTube match's. The ASSIST templates score REVIVE
+# ~0.71, these ~0.97 (0.98-1.0 at the popup's best frame even on snow); kills and assists 0.73 at most.
+templates = ["templates/revive_light.png", "templates/revive_dark.png"]
+scales = [1.0, 1.0959]
+threshold = 0.82
+uncertain_low = 0.70
+consecutive_frames = 2
+cooldown_s = 3.6
+ocr_keywords = ["REVIVE"]
 
 [player_state]
 # While you are dead (killcam, spectating, team wiped) a red bar runs across the bottom of
@@ -73,8 +91,12 @@ filename = "{time}_{event}-x{count}_s{score}"
 pre_roll_s = 10
 post_roll_s = 3
 
+[clip.window.revive]
+pre_roll_s = 10
+post_roll_s = 3
+
 [scoring]
-points = { elimination = 10, assist = 4 }
+points = { elimination = 10, assist = 4, revive = 3 }
 multikill_bonus = [0, 10, 25, 50]   # extra for 1, 2, 3, 4+ eliminations in one clip
 keep_min_score = 20         # clips below this are deleted keep_low_days after cutting
 keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps everything

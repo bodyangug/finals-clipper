@@ -27,9 +27,9 @@ files it changes are backed up first; it never reads the WebSocket password.
 
 ## Reviewing a recording
 
-Two events are detected so far: **elimination** (the `ELIMINATED <name>` popup) and
-**assist** (`ASSIST <name>`). `templates/` holds the bare words cut from a 2560x1440
-recording; for another resolution or HUD scale cut new ones:
+Three events are detected so far: **elimination** (the `ELIMINATED <name>` popup),
+**assist** (`ASSIST <name>`) and **revive** (`REVIVE <name>`: you got a teammate back up).
+`templates/` holds the bare words cut from 2560x1440 recordings; for another resolution or HUD scale cut new ones:
 
 1. Cut a template from the recording itself, at a moment the popup is visible:
 
@@ -59,9 +59,9 @@ recording; for another resolution or HUD scale cut new ones:
    next to it, for you to delete.
 
    **Open** plays the whole recording with its moments on a timeline (kills on top, assists
-   below, with both score graphs). Keys: **Y** the count is right, **N** it is wrong (set the
+   and revives below, with their score graphs). Keys: **Y** the count is right, **N** it is wrong (set the
    real count with **0–9**; 0 = nothing there), **S** not yours (spectating a teammate while
-   dead), **M** / **A** a kill / an assist the tool missed at the current moment, anywhere in
+   dead), **M** / **A** / **V** a kill / an assist / a revive the tool missed at the current moment, anywhere in
    the recording, **←/→** previous/next moment, **J/L** −5/+5 s, **Backspace** clear.
 
    Answers are saved to `match.<event>.review/review.json` next to the video as you go.

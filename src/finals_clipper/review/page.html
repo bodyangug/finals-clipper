@@ -7,7 +7,7 @@
   :root {
     --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
     --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --spec: #4c8bf5; --todo: #6b7280;
-    --elim: #f5c542; --assist: #4fd1c5; --missed: #ff8a3d;
+    --elim: #f5c542; --assist: #4fd1c5; --revive: #c08cff; --missed: #ff8a3d;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -52,6 +52,7 @@
   .tag { border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; }
   .tag.elimination { background: #3b3216; color: var(--elim); }
   .tag.assist { background: #163533; color: var(--assist); }
+  .tag.revive { background: #2c1f42; color: var(--revive); }
   .tag.dead { background: #1f2a3f; color: #8fb4ff; font-weight: 500; }
   button { font: inherit; color: var(--text); background: #262a32; border: 1px solid var(--line);
            border-radius: 6px; padding: 7px 10px; cursor: pointer; }
@@ -125,6 +126,7 @@
     <span style="--c: var(--missed)">пропущено</span>
     <span style="--c: var(--elim)">score киллов</span>
     <span style="--c: var(--assist)">score ассистов</span>
+    <span style="--c: var(--revive)">score ревайвов</span>
     <span class="muted">клик — перейти к этому месту записи</span>
   </div>
 </div>
@@ -171,6 +173,7 @@
       <div class="add">
         <button id="add-elimination"><kbd>M</kbd>Килл</button>
         <button id="add-assist"><kbd>A</kbd>Ассист</button>
+        <button id="add-revive"><kbd>V</kbd>Ревайв</button>
       </div>
       <div class="row" id="missed" style="margin-top:6px"></div>
     </div>
@@ -193,10 +196,12 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
 const KEY = new URLSearchParams(location.search).get("r") || "";
 const Q = `r=${encodeURIComponent(KEY)}`;
 const COLORS = { confirmed: "#3fb67a", rejected: "#e5534b", spectating: "#4c8bf5", null: "#6b7280" };
-const KIND_COLOR = { elimination: "#f5c542", assist: "#4fd1c5" };
+const KIND_COLOR = { elimination: "#f5c542", assist: "#4fd1c5", revive: "#c08cff" };
+const LANES = ["elimination", "assist", "revive"];  // timeline rows, top to bottom
 const WORDS = {
   elimination: { one: "Килл", many: "киллов", short: "килл." },
   assist: { one: "Ассист", many: "ассистов", short: "асс." },
+  revive: { one: "Ревайв", many: "ревайвов", short: "рев." },
 };
 const word = (k) => WORDS[k] ?? { one: k, many: k, short: k };
 
@@ -276,15 +281,15 @@ function drawTimeline() {
   const dur = duration(), x = (t) => (t / dur) * w;
   moments.forEach((m, i) => {
     ctx.fillStyle = COLORS[shown(m.c)] + (i === current ? "99" : "44");
-    const top = m.kind === "assist" ? h / 2 : 0;
-    ctx.fillRect(x(m.c.start_s), top, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), h / 2);
+    const lane = h / LANES.length, top = Math.max(0, LANES.indexOf(m.kind)) * lane;
+    ctx.fillRect(x(m.c.start_s), top, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), lane);
     for (const e of m.c.events) {
       ctx.fillStyle = e.dead ? "#4c8bf5" : KIND_COLOR[m.kind];
-      ctx.fillRect(x(e.t) - 1, top + h / 2 - 8, 2, 8);
+      ctx.fillRect(x(e.t) - 1, top + lane - 8, 2, 8);
     }
     if (i === current) {
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
-      ctx.strokeRect(x(m.c.start_s), top + 1, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), h / 2 - 2);
+      ctx.strokeRect(x(m.c.start_s), top + 1, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), lane - 2);
     }
   });
   for (const [kind, data] of Object.entries(scores)) drawCurve(ctx, w, h, data, 0, dur, KIND_COLOR[kind] + "cc");
@@ -351,7 +356,7 @@ function renderPanel() {
     chip.onclick = (ev) => (ev.target.title === "удалить" ? deleteMissed(mk.kind, mk.i) : seek(mk.t - 3));
     $("missed").append(chip);
   }
-  for (const kind of ["elimination", "assist"]) $(`add-${kind}`).disabled = !rec.sessions[kind];
+  for (const kind of LANES) $(`add-${kind}`).disabled = !rec.sessions[kind];
   $("list").innerHTML = "";
   moments.forEach((x, i) => {
     const row = document.createElement("div");
@@ -493,6 +498,7 @@ $("count-minus").onclick = () => update({ kills: Math.max(0, count(mom()) - 1) }
 $("count-plus").onclick = () => update({ kills: count(mom()) + 1 });
 $("add-elimination").onclick = () => addMissed("elimination");
 $("add-assist").onclick = () => addMissed("assist");
+$("add-revive").onclick = () => addMissed("revive");
 $("video").addEventListener("timeupdate", () => {
   const v = $("video"), m = mom();
   if (m && $("autopause").checked && !v.paused && v.currentTime >= m.c.end_s && v.currentTime < m.c.end_s + 1) v.pause();
@@ -506,7 +512,8 @@ $("mini").addEventListener("click", (ev) => {
 $("timeline").addEventListener("click", (ev) => {
   const r = $("timeline").getBoundingClientRect();
   const t = ((ev.clientX - r.left) / r.width) * duration();
-  const lane = ev.clientY - r.top < r.height / 2 ? "elimination" : "assist";
+  const row = Math.floor(((ev.clientY - r.top) / r.height) * LANES.length);
+  const lane = LANES[Math.min(LANES.length - 1, Math.max(0, row))];
   const hit = moments.findIndex((m) => m.kind === lane && t >= m.c.start_s && t <= m.c.end_s);
   if (hit >= 0 && hit !== current) { current = hit; renderPanel(); select(hit, false); }
   seek(t);
@@ -520,6 +527,7 @@ document.addEventListener("keydown", (ev) => {
   else if (/^(Digit|Numpad)\d$/.test(ev.code) && mom()) update({ kills: Number(ev.code.slice(-1)) });
   else if (ev.code === "KeyM") addMissed("elimination");
   else if (ev.code === "KeyA") addMissed("assist");
+  else if (ev.code === "KeyV") addMissed("revive");
   else if (ev.code === "Backspace" && mom()) update({ verdict: null, kills: null });
   else if (ev.code === "ArrowRight") select(current + 1);
   else if (ev.code === "ArrowLeft") select(current - 1);
