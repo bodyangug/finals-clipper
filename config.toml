@@ -61,7 +61,7 @@ ocr_keywords = ["ASSIST"]
 templates = ["templates/revive_light.png", "templates/revive_dark.png"]
 scales = [1.0, 1.0959]
 threshold = 0.82
-uncertain_low = 0.70
+uncertain_low = 0.78        # ASSIST popups score up to ~0.74 here: keep them out of review
 consecutive_frames = 2
 cooldown_s = 3.6
 ocr_keywords = ["REVIVE"]
@@ -133,3 +133,13 @@ process = true              # cut clips from the recording after the game
 delete_source = false       # keep the recording: it can still be reviewed in the dashboard
 min_free_gb = 20            # warn when the recording drive has less free space
 log_file = "logs/session.log"
+# Only matches are recorded, not the menus: from game start OBS runs without recording, and
+# every 2 s the clipper looks at the game (a screenshot of OBS's game capture) for the
+# loadout key labels Q 1 2 3 4 at the bottom right. Recording starts once they have been
+# on screen for match_start_s and stops once they have been gone for match_end_s; the gap
+# between tournament rounds is shorter, so a tournament stays one recording.
+match_only = true
+match_start_s = 2
+match_end_s = 90
+match_template = "templates/match_hud.png"
+match_threshold = 0.6
