@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -54,6 +55,24 @@ def test_probe_errors() -> None:
     _, no_video = fake_runner(json.dumps({"streams": [], "format": {}}).encode())
     with pytest.raises(MediaError, match="no readable video"):
         probe(Path("x.mkv"), ffprobe="ffprobe", run=no_video)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_probe_reads_a_recording_cut_off_mid_write(tmp_path: Path) -> None:
+    """OBS killed while recording: the mkv has no duration, but its frames are readable."""
+    # Written to a pipe, as a live recording is: the muxer cannot go back to fill in the
+    # duration. Then cut off mid-cluster, as when OBS is killed.
+    args = [
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=6",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-f", "matroska", "pipe:1",
+    ]  # fmt: skip
+    data = subprocess.run(args, check=True, capture_output=True).stdout
+    cut = tmp_path / "cut.mkv"
+    cut.write_bytes(data[: len(data) * 2 // 3])
+    info = probe(cut)
+    assert (info.width, info.height) == (320, 240)
+    assert 2.0 < info.duration_s < 5.9
 
 
 def test_pixel_region_validation() -> None:

@@ -9,7 +9,7 @@ rule (low-scoring clips are deleted after a few days).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
@@ -17,10 +17,18 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from finals_clipper.clips import ClipRequest, clip_relative_path, free_name
-from finals_clipper.detectors.template import TemplateDetector
+from finals_clipper.detectors.player_state import DeathBar, split_by_life
+from finals_clipper.detectors.template import TemplateDetector, detector_for
 from finals_clipper.engine import EventRule
 from finals_clipper.events import EventType, GameEvent
-from finals_clipper.media import MediaError, PixelRegion, cut_copy, probe, read_roi_frames
+from finals_clipper.media import (
+    MediaError,
+    PixelRegion,
+    cut_copy,
+    probe,
+    read_region_at,
+    read_roi_frames,
+)
 from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
 from finals_clipper.review.scan import find_events
 
@@ -88,6 +96,8 @@ class ProcessResult:
     recorded_at: datetime
     events: list[GameEvent]
     clips: list[ClipResult]
+    # Popups that appeared while the player was dead: a spectated teammate's (not clipped).
+    dropped: list[GameEvent] = field(default_factory=list)
 
 
 def recording_start(video: Path, duration_s: float) -> datetime:
@@ -124,7 +134,7 @@ def score_tracks(
         if rule is None or roi is None:
             raise ValueError(f"{kind.value}: no detection rule or ROI in the config")
         region = PixelRegion(*roi.to_pixels(info.width, info.height))
-        detectors[kind] = TemplateDetector.from_files(rule.templates)
+        detectors[kind] = detector_for(rule, info.height, config.capture.template_resolution)
         detectors[kind].check_fits(region.width, region.height)
         regions[kind] = region
     union = PixelRegion(
@@ -204,6 +214,7 @@ def process_recording(
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
     events = detect_events(tracks, config, rate, recorded_at)
+    events, dropped = gate_dead(video, info, events, config)
     planned = plan(events, config, info.duration_s)
 
     out = output_dir or config.clip.output_dir
@@ -220,7 +231,27 @@ def process_recording(
             path, sidecar = cut_clip(video, clip, score, config, out, recorded_at, now())
             results.append(ClipResult(clip, score, path, sidecar))
         report("cut", n, len(planned))
-    return ProcessResult(info, recorded_at, events, results)
+    return ProcessResult(info, recorded_at, events, results, dropped)
+
+
+def gate_dead(
+    video: Path,
+    info: VideoInfo,
+    events: list[GameEvent],
+    config: AppConfig,
+    *,
+    read: Callable[[Path, float, PixelRegion], NDArray[np.uint8]] = read_region_at,
+) -> tuple[list[GameEvent], list[GameEvent]]:
+    """`(kept, dropped)`: drop events whose popup appeared while the player was dead.
+
+    Looks at one frame per event (the first frame of its popup), not at the whole
+    recording: a match has a few dozen events, so this costs a fraction of a second each.
+    """
+    if not config.player_state.gate_while_dead or not events:
+        return list(events), []
+    bar = DeathBar.from_config(config.player_state)
+    region = bar.region(info.width, info.height)
+    return split_by_life(events, lambda t: bar.strip_is_dead(read(video, t, region), info.height))
 
 
 def cut_clip(

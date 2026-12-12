@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Finals Clipper — записи</title>
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
+    --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --warn: #e3a33b; --spec: #4c8bf5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .muted { color: var(--muted); }
+  main { padding: 16px 20px 30px; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+  .tile { background: var(--panel); border-radius: 8px; overflow: hidden; display: flex;
+          flex-direction: column; border: 1px solid transparent; }
+  .tile:hover { border-color: #3a414d; }
+  .thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: #0b0c0f; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb img.missing { visibility: hidden; }
+  .thumb .placeholder { position: absolute; inset: 0; display: flex; align-items: center;
+                        justify-content: center; color: #3a414d; font-size: 40px; }
+  .thumb.loaded .placeholder { color: rgba(255,255,255,.85); opacity: 0;
+                               background: rgba(0,0,0,.25); transition: opacity .15s; }
+  .thumb.loaded:hover .placeholder { opacity: 1; }
+  .thumb .dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.75);
+                border-radius: 4px; padding: 1px 6px; font-size: 12px;
+                font-variant-numeric: tabular-nums; }
+  .thumb .flags { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px;
+                  flex-wrap: wrap; }
+  .thumb .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+                     background: rgba(0,0,0,.5); }
+  .thumb .progress i { display: block; height: 100%; background: var(--accent); }
+  .info { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .when { font-size: 15px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis;
+         white-space: nowrap; }
+  .kinds { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+  .kind { display: flex; align-items: center; gap: 6px; }
+  .kind b { font-variant-numeric: tabular-nums; }
+  .kind .bar { margin-left: auto; }
+  .badge { display: inline-block; border-radius: 10px; padding: 0 8px; font-size: 12px;
+           background: rgba(0,0,0,.75); }
+  .badge.warn { color: var(--warn); }
+  .badge.bad { color: var(--bad); }
+  .badge.rec { color: #ff7b72; }
+  .badge.dead { color: #8fb4ff; }
+  .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
+  .actions .open { margin-left: auto; }
+  button, a.btn { font: inherit; color: var(--text); background: #262a32;
+                  border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px;
+                  cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, a.btn:hover { background: #2f3540; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  a.btn.primary { background: #2c3a52; border-color: #3b4f70; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 90px;
+         display: inline-block; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .bar.ok > i { background: var(--ok); }
+  .empty { padding: 50px 20px; text-align: center; color: var(--muted); }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+           background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
+</style>
+</head>
+<body>
+<script src="/nav.js"></script>
+<header>
+  <h1>Записи</h1>
+  <span class="muted" id="dirs"></span>
+</header>
+<main>
+  <div id="grid"><div class="empty">загрузка…</div></div>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const KINDS = { elimination: "киллы", assist: "ассисты" };
+const STAGES = { scan: "скан", measure: "измеряю длину", repair: "починка", done: "готово" };
+
+function fmt(t) {
+  t = Math.max(0, Math.round(t));
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+           : `${m}:${String(s).padStart(2, "0")}`;
+}
+const gb = (n) => (n / 1e9).toFixed(1) + " ГБ";
+function when(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) + " " +
+         d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+function toast(msg) {
+  const el = $("toast"); el.textContent = msg; el.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 5000);
+}
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, headers: method === "GET" ? {} : { "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+const running = (r) => r.job && (r.job.state === "queued" || r.job.state === "running");
+const scannedAt = (r) => Object.values(r.kinds).map((k) => k.scanned_at || "").join("|");
+
+function markup(r) {
+  const kinds = Object.entries(r.kinds);
+  if (!kinds.length) return `<span class="muted">не сканирована</span>`;
+  return kinds.map(([k, s]) => {
+    if (s.error) return `<div class="kind"><span class="badge bad">${esc(KINDS[k] || k)}: ${esc(s.error)}</span></div>`;
+    const share = s.candidates ? s.reviewed / s.candidates : 1;
+    const extra = [s.missed ? `+${s.missed} пропущ.` : "", s.dead ? `${s.dead} не ваш?` : ""]
+      .filter(Boolean).join(" · ");
+    return `<div class="kind">${esc(KINDS[k] || k)} <b>${s.candidates}</b>` +
+      `<span class="muted">${extra}</span>` +
+      `<span class="bar ${share >= 1 ? "ok" : ""}" title="проверено ${s.reviewed} из ${s.candidates}"><i style="width:${100 * share}%"></i></span></div>`;
+  }).join("");
+}
+function flags(r) {
+  const out = [];
+  if (r.writing) out.push(`<span class="badge rec">● идёт запись</span>`);
+  if (r.cut_off) out.push(`<span class="badge warn" title="OBS не дописал файл: перемотка не работает, пока его не починить">оборвана</span>`);
+  if (r.error) out.push(`<span class="badge bad" title="${esc(r.error)}">не читается</span>`);
+  const j = r.job;
+  if (running(r)) {
+    out.push(`<span class="badge warn">${j.state === "queued" ? "в очереди" : esc(STAGES[j.stage] || j.stage || "…")}` +
+      `${j.state === "running" && j.share ? " " + Math.round(j.share * 100) + "%" : ""}</span>`);
+  } else if (j && j.state === "error") {
+    out.push(`<span class="badge bad" title="${esc(j.error)}">${j.action === "repair" ? "починка" : "скан"}: ошибка</span>`);
+  }
+  return out.join("");
+}
+function actions(r) {
+  const busy = running(r);
+  const scanned = Object.keys(r.kinds).length > 0;
+  const scan = `<button data-act="scan" data-key="${esc(r.key)}" ${busy || r.writing || r.error ? "disabled" : ""}>` +
+    `${scanned ? "Пересканировать" : "Сканировать"}</button>`;
+  const repair = r.cut_off
+    ? `<button data-act="repair" data-key="${esc(r.key)}" ${busy || r.writing ? "disabled" : ""} ` +
+      `title="Пересобрать файл без перекодирования. Оригинал переедет в папку broken рядом с записью.">Починить</button>`
+    : "";
+  const open = `<a class="btn open ${scanned ? "primary" : ""}" href="/rec?r=${encodeURIComponent(r.key)}">Открыть</a>`;
+  return repair + scan + open;
+}
+function tile(r) {
+  const el = document.createElement("div");
+  el.className = "tile"; el.dataset.key = r.key;
+  el.innerHTML = `<a class="thumb" href="/rec?r=${encodeURIComponent(r.key)}">
+      <div class="placeholder">▶</div><img alt="" loading="lazy">
+      <div class="flags"></div><span class="dur"></span><div class="progress" hidden><i></i></div></a>
+    <div class="info"></div>`;
+  const img = el.querySelector("img");
+  img.onerror = () => { img.classList.add("missing"); img.parentElement.classList.remove("loaded"); };
+  img.onload = () => { img.classList.remove("missing"); img.parentElement.classList.add("loaded"); };
+  return el;
+}
+function fill(el, r) {
+  const img = el.querySelector("img");
+  const src = `/thumb?r=${encodeURIComponent(r.key)}&v=${encodeURIComponent(scannedAt(r) + "|" + r.size)}`;
+  if (!r.writing && img.dataset.src !== src) { img.dataset.src = src; img.src = src; }
+  el.querySelector(".dur").textContent = r.duration_s ? fmt(r.duration_s) : "";
+  el.querySelector(".dur").hidden = !r.duration_s;
+  el.querySelector(".flags").innerHTML = flags(r);
+  const bar = el.querySelector(".progress");
+  bar.hidden = !(running(r) && r.job.state === "running");
+  bar.firstElementChild.style.width = `${100 * (r.job?.share || 0)}%`;
+  el.querySelector(".info").innerHTML = `
+    <div><div class="when">${when(r.recorded_at)}</div>
+      <div class="sub" title="${esc(r.folder)}\\${esc(r.name)}">${esc(r.name)}</div>
+      <div class="sub">${r.width ? `${r.width}×${r.height} · ` : ""}${gb(r.size)}</div></div>
+    <div class="kinds">${markup(r)}</div>
+    <div class="actions">${actions(r)}</div>`;
+}
+
+let busy = false;
+async function refresh() {
+  try {
+    const data = await api("GET", "/api/library");
+    $("dirs").textContent = data.dirs.join(" · ");
+    const rows = data.recordings;
+    busy = rows.some(running);
+    const grid = $("grid");
+    if (!rows.length) {
+      grid.innerHTML = `<div class="empty">В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.</div>`;
+    } else {
+      grid.querySelector(".empty")?.remove();
+      const existing = new Map([...grid.querySelectorAll(".tile")].map((el) => [el.dataset.key, el]));
+      rows.forEach((r, i) => {
+        const el = existing.get(r.key) || tile(r);
+        existing.delete(r.key);
+        fill(el, r);
+        if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+      });
+      for (const el of existing.values()) el.remove();
+    }
+  } catch (e) { toast(e.message); }
+  clearTimeout(refresh.timer);
+  refresh.timer = setTimeout(refresh, busy ? 1500 : 8000);
+}
+$("grid").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  if (b.dataset.act === "repair" && !confirm("Пересобрать файл? Оригинал переедет в папку broken рядом с записью; удалите его сами, когда убедитесь, что всё в порядке.")) return;
+  b.disabled = true;
+  try { await api("POST", `/api/${b.dataset.act}?r=${encodeURIComponent(b.dataset.key)}`); }
+  catch (e) { toast(e.message); }
+  refresh();
+});
+refresh();
+</script>
+</body>
+</html>

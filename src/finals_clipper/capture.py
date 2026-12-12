@@ -20,7 +20,7 @@ import numpy as np
 from finals_clipper.game import GameState, find_game
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Sequence
 
     from numpy.typing import NDArray
 
@@ -82,18 +82,18 @@ def choose_target(state: GameState | None, monitors: list[Monitor]) -> Target:
 class ScreenSource:
     def __init__(
         self,
-        process_name: str,
+        process_names: Sequence[str],
         *,
         fps: float = 10.0,
         relocate_every_s: float = 2.0,
-        locate: Callable[[str], GameState] = find_game,
+        locate: Callable[[Sequence[str]], GameState] = find_game,
         monitors: Callable[[], list[Monitor]] = list_monitors,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if fps <= 0:
             raise ValueError("fps must be positive")
-        self._name, self._fps, self._every = process_name, fps, relocate_every_s
+        self._name, self._fps, self._every = tuple(process_names), fps, relocate_every_s
         self._locate, self._monitors = locate, monitors
         self._clock, self._sleep = clock, sleep
         self._label = "экран: запуск…"

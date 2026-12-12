@@ -36,7 +36,11 @@ class _Model(BaseModel):
 
 
 class GameConfig(_Model):
-    process_name: str = "Discovery.exe"
+    # Discovery.exe in the game folder is a launcher: it starts
+    # Discovery\Binaries\Win64\Discovery-d.exe and exits. Any of these names counts.
+    process_names: tuple[str, ...] = Field(
+        default=("Discovery-d.exe", "Discovery.exe"), min_length=1
+    )
     require_foreground: bool = True
 
 
@@ -68,8 +72,8 @@ class Roi(_Model):
 class CaptureConfig(_Model):
     fps: Annotated[int, Field(ge=1, le=240)] = 30
     roi: dict[EventType, Roi] = Field(default_factory=dict)
-    # Screen size the templates were cut at. Templates are in pixels, so another
-    # resolution (or HUD scale) needs new ones; the status page warns about a mismatch.
+    # Screen size the templates were cut at. Templates are in pixels: on another frame size
+    # (a 1080p recording of a 1440p game) they are scaled by the height ratio.
     template_resolution: tuple[Annotated[int, Field(gt=0)], Annotated[int, Field(gt=0)]] | None = (
         None
     )
@@ -77,6 +81,12 @@ class CaptureConfig(_Model):
 
 class DetectionConfig(_Model):
     templates: list[Path] = Field(min_length=1)
+    # Sizes to try each template at, relative to how it was cut (at template_resolution).
+    # The popup's size depends on the game's HUD settings, and matching does not tolerate
+    # a size difference, so list every size your HUD might use.
+    scales: list[Annotated[float, Field(gt=0.2, le=3.0)]] = Field(
+        default_factory=lambda: [1.0], min_length=1
+    )
     threshold: Fraction = 0.82
     uncertain_low: Fraction = 0.70
     consecutive_frames: Annotated[int, Field(ge=1)] = 2
@@ -168,13 +178,48 @@ class ObsConfig(_Model):
         return os.environ.get(self.password_env) or None
 
 
+class PlayerStateConfig(_Model):
+    """Ignore events that are not the player's own.
+
+    While the player is dead (killcam, spectating a teammate, team wiped) the game shows a
+    red bar across the whole bottom of the screen, and the spectated teammate's kills and
+    assists get the same popups as the player's. An event whose popup appears while the bar
+    is up is dropped. Deciding by the moment the popup appears keeps a kill made just before
+    dying: its popup stays on screen for ~3.5 s, into the death screen.
+    """
+
+    gate_while_dead: bool = True
+    # Top edge of the bar as a fraction of the screen height (1006 px of 1080).
+    dead_bar_top: Annotated[float, Field(gt=0.5, lt=0.99)] = 0.931
+    # Share of the width the bar's top edge must span: death screens 0.92-1.00, alive
+    # 0.26-0.43 (red floors included).
+    dead_bar_min_edge: Annotated[float, Field(gt=0.0, le=1.0)] = 0.7
+    # Share of the bar's pixels that must have a red hue: death screens 0.89-0.94.
+    dead_bar_min_red: Annotated[float, Field(gt=0.0, le=1.0)] = 0.5
+
+
+class ReviewConfig(_Model):
+    """The recordings dashboard (`finals-clipper review`)."""
+
+    # Folders whose video files the dashboard lists (not their subfolders).
+    recordings_dirs: list[Path] = Field(default_factory=list)
+    # Frames scored per second when a recording is scanned for review. The streak lengths in
+    # [detection] count frames at capture.fps, so keep this equal to it.
+    fps: Annotated[float, Field(gt=0, le=240)] = 30.0
+    hwaccel: str | None = None  # ffmpeg hardware decoding for scans, e.g. "cuda"
+    # Preview frames of the recordings (small JPEGs, made once per recording).
+    cache_dir: Path = Path(".cache")
+
+
 class AppConfig(_Model):
     game: GameConfig = Field(default_factory=GameConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     detection: dict[EventType, DetectionConfig] = Field(default_factory=dict)
+    player_state: PlayerStateConfig = Field(default_factory=PlayerStateConfig)
     clip: ClipConfig
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     obs: ObsConfig = Field(default_factory=ObsConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
 
     @model_validator(mode="after")
     def _every_detected_event_has_roi(self) -> Self:
@@ -215,4 +260,10 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
         for kind, rule in config.detection.items()
     }
     clip = config.clip.model_copy(update={"output_dir": resolve(config.clip.output_dir)})
-    return config.model_copy(update={"detection": detection, "clip": clip})
+    review = config.review.model_copy(
+        update={
+            "recordings_dirs": [resolve(d) for d in config.review.recordings_dirs],
+            "cache_dir": resolve(config.review.cache_dir),
+        }
+    )
+    return config.model_copy(update={"detection": detection, "clip": clip, "review": review})

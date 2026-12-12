@@ -13,6 +13,7 @@ dependencies = [
     "opencv-python>=5.1.0.95",
     "psutil>=7.2.2",
     "pydantic>=2.14.4",
+    "websocket-client>=1.9.2",
 ]
 
 [project.scripts]
@@ -58,6 +59,7 @@ known-first-party = ["finals_clipper", "conftest"]
 # The status page speaks Russian: Cyrillic letters are not confusables there.
 "src/finals_clipper/ui/**" = ["RUF001"]
 "src/finals_clipper/capture.py" = ["RUF001"]
+"src/finals_clipper/obs.py" = ["RUF001"]
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic reads annotations at runtime, so their imports must stay real imports.

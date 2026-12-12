@@ -1,0 +1,392 @@
+"""The recordings dashboard: which recordings there are, and scanning or repairing them.
+
+A recording is reviewed per event kind, as before: `<stem>.<kind>.review/review.json` next
+to the video, the format `eval` reads. The dashboard scans every configured kind in one pass
+over the video and shows them together.
+
+Long work (a scan takes minutes, a repair copies the whole file) runs on one background
+thread, a job at a time; the page polls for progress.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import queue
+import shutil
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from finals_clipper.detectors.player_state import DeathBar
+from finals_clipper.media import MediaError, probe, read_region_at, remux, render_thumbnail
+from finals_clipper.process import recording_start, score_tracks
+from finals_clipper.review.scan import ScanOptions, build_session, write_session
+from finals_clipper.review.store import (
+    SESSION_FILE,
+    ReviewSession,
+    carry_over,
+    review_dir_for,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from finals_clipper.config import AppConfig
+    from finals_clipper.events import EventType
+    from finals_clipper.media import VideoInfo
+
+VIDEO_SUFFIXES = (".mkv", ".mp4")  # what OBS writes and the browser plays
+WRITING_S = 20.0  # a file changed this recently is still being recorded
+BROKEN_DIR = "broken"  # where a repair moves the cut-off original
+
+Progress = Callable[[str, float, float], None]
+
+
+# --- scanning ---------------------------------------------------------------------------
+
+
+def scan_recording(
+    video: Path,
+    config: AppConfig,
+    kinds: Sequence[EventType] | None = None,
+    *,
+    progress: Progress | None = None,
+    now: Callable[[], datetime] = datetime.now,
+) -> dict[EventType, ReviewSession]:
+    """Scan every kind in one decode and write a review session per kind.
+
+    Answers from an earlier scan of the same recording are carried over (the old file is
+    kept as `review.<time>.json`). Events whose popup appeared while the death bar was up
+    are flagged `dead`.
+    """
+    report = progress or (lambda stage, done, total: None)
+    chosen = list(kinds) if kinds else list(config.detection)
+    if not chosen:
+        raise ValueError("no event types in [detection]")
+    info = probe(video)
+    fps = config.review.fps
+    tracks = score_tracks(
+        video,
+        info,
+        config,
+        chosen,
+        fps=fps,
+        hwaccel=config.review.hwaccel,
+        on_frame=lambda t: report("scan", t, info.duration_s),
+    )
+    dead_at = _dead_reader(video, info, config)
+
+    sessions: dict[EventType, ReviewSession] = {}
+    for kind in chosen:
+        options = ScanOptions.from_config(config, kind, fps=fps, hwaccel=config.review.hwaccel)
+        session = build_session(video, info, tracks[kind], options, dead_at)
+        out = review_dir_for(video, kind)
+        old_file = out / SESSION_FILE
+        if old_file.exists():
+            try:
+                previous = ReviewSession.load(old_file)
+            except ValueError:
+                previous = None
+            backup = old_file.with_name(f"review.{now():%Y%m%d-%H%M%S}.json")
+            old_file.replace(backup)
+            if previous is not None and previous.video.path == session.video.path:
+                carry_over(previous, session)
+        write_session(out, session, tracks[kind])
+        sessions[kind] = session
+    report("done", 1, 1)
+    return sessions
+
+
+def _dead_reader(video: Path, info: VideoInfo, config: AppConfig) -> Callable[[float], bool]:
+    if not config.player_state.gate_while_dead:
+        return lambda t: False
+    bar = DeathBar.from_config(config.player_state)
+    region = bar.region(info.width, info.height)
+    seen: dict[float, bool] = {}
+
+    def dead_at(t: float) -> bool:
+        if t not in seen:
+            try:
+                seen[t] = bar.strip_is_dead(read_region_at(video, t, region), info.height)
+            except MediaError:
+                seen[t] = False
+        return seen[t]
+
+    return dead_at
+
+
+def repair_recording(
+    video: Path, *, progress: Progress | None = None, duration_s: float = 0.0
+) -> Path:
+    """Remux a cut-off recording so players can seek in it; returns where the original went.
+
+    The repaired copy takes the original's name (its reviews stay attached); the original
+    moves to a `broken/` folder next to it, for the user to delete once satisfied.
+    """
+    report = progress or (lambda stage, done, total: None)
+    size = video.stat().st_size
+    free = shutil.disk_usage(video.parent).free
+    if free < size * 1.05:
+        raise ValueError(
+            f"not enough free space: need {size / 1e9:.1f} GB, have {free / 1e9:.1f} GB"
+        )
+    tmp = video.with_name(f"{video.stem}.repairing{video.suffix}")
+    remux(video, tmp, duration_s=duration_s, progress=lambda t: report("repair", t, duration_s))
+    fixed = probe(tmp, measure_cut_off=False)
+    if fixed.cut_off or fixed.duration_s <= 0:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(f"the remuxed copy of {video.name} still has no length")
+    broken = video.parent / BROKEN_DIR
+    broken.mkdir(exist_ok=True)
+    target = broken / video.name
+    video.replace(target)
+    tmp.replace(video)
+    report("done", 1, 1)
+    return target
+
+
+# --- jobs -------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Job:
+    action: str  # "scan" | "repair"
+    state: str = "queued"  # queued | running | done | error
+    stage: str = ""
+    done: float = 0.0
+    total: float = 0.0
+    error: str | None = None
+    finished_at: float | None = None
+
+    def payload(self) -> dict[str, Any]:
+        share = self.done / self.total if self.total > 0 else 0.0
+        return {
+            "action": self.action,
+            "state": self.state,
+            "stage": self.stage,
+            "share": round(min(1.0, share), 3),
+            "error": self.error,
+        }
+
+
+@dataclass(slots=True)
+class _Probe:
+    key: tuple[int, int]  # size, mtime_ns
+    info: VideoInfo | None
+    error: str | None
+
+
+@dataclass(slots=True)
+class Library:
+    """Recordings in the configured folders, their review state and background jobs."""
+
+    dirs: list[Path]
+    config: Callable[[], AppConfig]
+    scanner: Callable[..., dict[EventType, ReviewSession]] = scan_recording
+    repairer: Callable[..., Path] = repair_recording
+    prober: Callable[..., VideoInfo] = probe
+    clock: Callable[[], float] = time.time
+    _jobs: dict[Path, Job] = field(default_factory=dict)
+    _probes: dict[Path, _Probe] = field(default_factory=dict)
+    _queue: queue.Queue[tuple[Path, Job]] = field(default_factory=queue.Queue)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _worker: threading.Thread | None = None
+    on_change: Callable[[Path], None] | None = None  # a job rewrote this recording's files
+    cache_dir: Path | None = None  # preview frames; None: no previews
+    thumbnailer: Callable[[Path, float, Path], None] = render_thumbnail
+    _thumb_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # --- listing ----------------------------------------------------------------------
+
+    def recordings(self) -> list[tuple[int, Path]]:
+        """`(folder index, path)` of every video directly inside the folders, newest first."""
+        found: list[tuple[int, Path]] = []
+        for i, folder in enumerate(self.dirs):
+            if not folder.is_dir():
+                continue
+            for p in folder.iterdir():
+                if (
+                    p.suffix.lower() in VIDEO_SUFFIXES
+                    and p.is_file()
+                    and ".repairing" not in p.name
+                ):
+                    found.append((i, p))
+        found.sort(key=lambda item: item[1].stat().st_mtime, reverse=True)
+        return found
+
+    def resolve(self, folder: int, name: str) -> Path:
+        """The recording `name` in folder number `folder`; KeyError for anything else."""
+        if not 0 <= folder < len(self.dirs) or "/" in name or "\\" in name:
+            raise KeyError(name)
+        path = self.dirs[folder] / name
+        if path.suffix.lower() not in VIDEO_SUFFIXES or not path.is_file():
+            raise KeyError(name)
+        return path
+
+    def info(self, path: Path) -> tuple[VideoInfo | None, str | None]:
+        """Probe result, cached until the file changes. Never measures a cut-off file."""
+        st = path.stat()
+        key = (st.st_size, st.st_mtime_ns)
+        with self._lock:
+            cached = self._probes.get(path)
+        if cached is None or cached.key != key:
+            try:
+                cached = _Probe(key, self.prober(path, measure_cut_off=False), None)
+            except MediaError as exc:
+                cached = _Probe(key, None, str(exc))
+            with self._lock:
+                self._probes[path] = cached
+        return cached.info, cached.error
+
+    def entry(self, folder: int, path: Path) -> dict[str, Any]:
+        st = path.stat()
+        info, error = self.info(path)
+        duration = info.duration_s if info else 0.0
+        return {
+            "key": f"{folder}/{path.name}",
+            "folder": str(self.dirs[folder]),
+            "name": path.name,
+            "size": st.st_size,
+            "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+            "recorded_at": recording_start(path, duration).isoformat(timespec="seconds"),
+            "duration_s": duration,
+            "width": info.width if info else None,
+            "height": info.height if info else None,
+            "cut_off": bool(info and info.cut_off),
+            "writing": self.clock() - st.st_mtime < WRITING_S,
+            "error": error,
+            "kinds": self.review_summary(path),
+            "job": self.job(path),
+        }
+
+    def review_summary(self, path: Path) -> dict[str, Any]:
+        summary: dict[str, Any] = {}
+        for kind in self.config().detection:
+            file = review_dir_for(path, kind) / SESSION_FILE
+            if not file.exists():
+                continue
+            try:
+                s = ReviewSession.load(file)
+            except ValueError as exc:
+                summary[kind.value] = {"error": str(exc)}
+                continue
+            summary[kind.value] = {
+                "candidates": len(s.candidates),
+                "reviewed": s.reviewed_count,
+                "missed": len(s.missed),
+                "dead": sum(1 for c in s.candidates for e in c.events if e.dead),
+                "scanned_at": s.created_at.isoformat(timespec="seconds"),
+            }
+        return summary
+
+    def preview_time(self, path: Path) -> float:
+        """Where to take the preview: the surest own kill if scanned, else a third in."""
+        best: tuple[int, float, float] | None = None
+        for rank, kind in enumerate(self.config().detection):
+            file = review_dir_for(path, kind) / SESSION_FILE
+            if not file.exists():
+                continue
+            try:
+                session = ReviewSession.load(file)
+            except ValueError:
+                continue
+            for c in session.candidates:
+                for e in c.events:
+                    key = (-rank, e.confidence, e.t)
+                    if not e.dead and (best is None or key[:2] > best[:2]):
+                        best = key
+        if best is not None:
+            return best[2] + 0.6  # the popup has faded in
+        info, _ = self.info(path)
+        length = info.duration_s if info else 0.0
+        return length / 3 if length > 0 else 20.0
+
+    def thumbnail(self, path: Path) -> Path:
+        """A cached JPEG preview of the recording; MediaError if no frame can be read."""
+        if self.cache_dir is None:
+            raise MediaError("previews are off")
+        st = path.stat()
+        at = round(self.preview_time(path), 1)
+        digest = hashlib.sha1(
+            f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{at}".encode()
+        ).hexdigest()[:16]
+        dest = self.cache_dir / "thumbs" / f"{digest}.jpg"
+        with self._thumb_lock:  # one ffmpeg at a time: a page asks for every tile at once
+            if not dest.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_suffix(".part.jpg")
+                self.thumbnailer(path, at, tmp)
+                tmp.replace(dest)
+        return dest
+
+    def listing(self) -> list[dict[str, Any]]:
+        return [self.entry(folder, path) for folder, path in self.recordings()]
+
+    # --- jobs -------------------------------------------------------------------------
+
+    def job(self, path: Path) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(path)
+            return job.payload() if job else None
+
+    def start(self, path: Path, action: str) -> dict[str, Any]:
+        if action not in ("scan", "repair"):
+            raise ValueError(f"unknown action {action!r}")
+        if self.clock() - path.stat().st_mtime < WRITING_S:
+            raise ValueError("the recording is still being written")
+        with self._lock:
+            current = self._jobs.get(path)
+            if current is not None and current.state in ("queued", "running"):
+                return current.payload()
+            job = Job(action)
+            self._jobs[path] = job
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._work, name="library-jobs", daemon=True)
+                self._worker.start()
+        self._queue.put((path, job))
+        return job.payload()
+
+    def wait(self, timeout: float = 60.0) -> None:
+        """Block until every queued job has finished (for tests and the CLI)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if all(j.state in ("done", "error") for j in self._jobs.values()):
+                    return
+            time.sleep(0.05)
+        raise TimeoutError("library jobs did not finish")
+
+    def _work(self) -> None:
+        while True:
+            path, job = self._queue.get()
+            self._run(path, job)
+
+    def _run(self, path: Path, job: Job) -> None:
+        def report(stage: str, done: float, total: float) -> None:
+            with self._lock:
+                job.stage, job.done, job.total = stage, done, total
+
+        with self._lock:
+            job.state = "running"
+        try:
+            if job.action == "scan":
+                self.scanner(path, self.config(), progress=report)
+            else:
+                report("measure", 0, 1)
+                length = self.prober(path).duration_s  # a cut-off file: read from its end
+                self.repairer(path, progress=report, duration_s=length)
+        except Exception as exc:  # shown on the page; a failed job must not kill the worker
+            with self._lock:
+                job.state, job.error = "error", f"{type(exc).__name__}: {exc}"
+        else:
+            with self._lock:
+                job.state = "done"
+        finally:
+            with self._lock:
+                job.finished_at = self.clock()
+            if self.on_change is not None:
+                self.on_change(path)

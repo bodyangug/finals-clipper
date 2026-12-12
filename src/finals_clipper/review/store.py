@@ -43,6 +43,8 @@ class CandidateEvent(_Model):
     kind: EventType
     t: float = Field(ge=0, description="seconds from the start of the video")
     confidence: float
+    # The death bar was up when the popup appeared: most likely a spectated teammate's.
+    dead: bool = False
 
 
 class Candidate(_Model):
@@ -51,7 +53,10 @@ class Candidate(_Model):
     end_s: float = Field(gt=0)
     events: list[CandidateEvent]
     peak_score: float
-    segment: str = Field(description="file name inside the segments folder")
+    # Preview file in the segments folder; written by older scans only, the page now plays
+    # the recording itself.
+    segment: str = ""
+
     verdict: Verdict | None = None
     kills: int | None = Field(default=None, ge=0, description="corrected count, if different")
 

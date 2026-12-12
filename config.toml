@@ -1,5 +1,6 @@
 [game]
-process_name = "Discovery.exe"
+# Discovery.exe is the launcher; the game itself runs as Discovery-d.exe.
+process_names = ["Discovery-d.exe", "Discovery.exe"]
 require_foreground = true
 
 [capture]
@@ -25,6 +26,10 @@ h = 0.12
 
 [detection.elimination]
 templates = ["templates/elimination_light.png", "templates/elimination_dark.png"]
+# The templates come from a YouTube match; in this game's HUD the popup is ~0.91 of
+# that size (score 0.94-0.97 at 0.9125, ~0.58 at 1.0; still 0.87 at 0.9125 +-0.015).
+# 1.0 stays for the YouTube match. Every scale costs one more match per template.
+scales = [0.9125, 1.0]
 threshold = 0.82
 uncertain_low = 0.70        # 0.70..0.82 -> confirm with OCR
 consecutive_frames = 2
@@ -33,11 +38,23 @@ ocr_keywords = ["ELIMINATED"]
 
 [detection.assist]
 templates = ["templates/assist_light.png", "templates/assist_dark.png"]
+scales = [0.9125, 1.0]
 threshold = 0.82
 uncertain_low = 0.70
 consecutive_frames = 2
 cooldown_s = 4.0
 ocr_keywords = ["ASSIST"]
+
+[player_state]
+# While you are dead (killcam, spectating, team wiped) a red bar runs across the bottom of
+# the screen, and the teammate you watch gets the same ELIMINATED / ASSIST popups as you.
+# Events whose popup appears while the bar is up are not yours and are not clipped.
+gate_while_dead = true
+# The bar is told apart by its straight top edge across the whole width (a red floor has
+# none) and by its red hue (kept when the scoreboard darkens it or a flash washes it out).
+dead_bar_top = 0.931       # top edge, fraction of the screen height
+dead_bar_min_edge = 0.7    # death screens: 0.92-1.00 of the width, alive: 0.26-0.43
+dead_bar_min_red = 0.5     # death screens: 0.89-0.94 of the bar
 
 [clip]
 pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])
@@ -70,3 +87,10 @@ profile = "FinalsClipper"
 collection = "FinalsClipper"
 startup_timeout_s = 30
 close_delay_s = 60                   # close OBS this long after the game exits
+
+[review]
+# `finals-clipper review` opens a dashboard of the recordings in these folders: scan one,
+# walk through its moments, correct what the detector got wrong, add what it missed.
+recordings_dirs = ["D:/video", "recordings"]
+fps = 30                    # = capture.fps: streak lengths in [detection] count these frames
+hwaccel = "cuda"            # decode on the GPU while scanning

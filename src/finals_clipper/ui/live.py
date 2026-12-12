@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 import cv2
 import numpy as np
 
-from finals_clipper.detectors.template import TemplateDetector, TemplateError
+from finals_clipper.detectors.player_state import DeathBar, split_by_life
+from finals_clipper.detectors.template import TemplateDetector, TemplateError, detector_for
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, Timestamp
 from finals_clipper.media import MediaError, PixelRegion, find_tool, probe
@@ -121,6 +122,7 @@ class LiveEvent:
     t_s: float
     wall: datetime
     confidence: float
+    counted: bool = True  # False: the popup appeared while the player was dead (a teammate's)
 
 
 class LiveDetector:
@@ -150,12 +152,18 @@ class LiveDetector:
         self._tracks: dict[EventType, _Track] = {}
         for kind, rule in config.detection.items():
             try:
-                detector: TemplateDetector | None = TemplateDetector.from_files(rule.templates)
+                detector: TemplateDetector | None = TemplateDetector.from_files(
+                    rule.templates, rule.scales
+                )
                 error = None
             except (TemplateError, OSError) as exc:
                 detector, error = None, str(exc)
             self._tracks[kind] = _Track(kind, rule.threshold, detector, error)
         self._events: deque[LiveEvent] = deque(maxlen=50)
+        gate = config.player_state.gate_while_dead
+        self._bar = DeathBar.from_config(config.player_state) if gate else None
+        self._dead = False
+        self._dead_log: deque[tuple[float, bool]] = deque(maxlen=120)  # (t, dead), last seconds
         self._frame_size: tuple[int, int] | None = None
         self._frames = 0
         self._times: deque[float] = deque(maxlen=30)
@@ -218,12 +226,18 @@ class LiveDetector:
                 scores[kind] = None
                 continue
             scores[kind] = track.detector.score(gray[r.top : r.bottom, r.left : r.right])
+        dead = self._bar.is_dead(frame) if self._bar is not None else False
+        self._dead_log.append((t, dead))
         fired = self._engine.feed(Timestamp(mono=t, wall=datetime.now()), scores)
-        events = [LiveEvent(e.kind, e.at.mono, e.at.wall, e.confidence) for e in fired]
+        kept, _ = split_by_life(fired, self._dead_at)
+        events = [
+            LiveEvent(e.kind, e.at.mono, e.at.wall, e.confidence, counted=e in kept) for e in fired
+        ]
 
         now = self._clock()
         with self._lock:
             self._frames += 1
+            self._dead = dead
             self._times.append(now)
             self._last_t = t
             for kind, track in self._tracks.items():
@@ -246,12 +260,15 @@ class LiveDetector:
                 track.error = "в конфиге нет ROI"
                 continue
             track.region = PixelRegion(*roi.to_pixels(width, height))
-            if track.detector is not None:
-                try:
-                    track.detector.check_fits(track.region.width, track.region.height)
-                    track.error = None
-                except TemplateError as exc:
-                    track.error = str(exc)
+            rule = self._config.detection[kind]
+            try:  # the HUD scales with the frame: fit the templates to this size
+                track.detector = detector_for(
+                    rule, height, self._config.capture.template_resolution
+                )
+                track.detector.check_fits(track.region.width, track.region.height)
+                track.error = None
+            except (TemplateError, OSError) as exc:
+                track.detector, track.error = None, str(exc)
 
     def _render(self, frame: BgrFrame) -> None:
         height, width = frame.shape[:2]
@@ -285,6 +302,13 @@ class LiveDetector:
         with self._lock:
             return self._preview
 
+    def _dead_at(self, t: float) -> bool:
+        """Was the player dead on the last frame at or before `t` (an event's first frame)?"""
+        for frame_t, dead in reversed(self._dead_log):
+            if frame_t <= t:
+                return dead
+        return False
+
     def crop_jpeg(self, kind: EventType) -> bytes | None:
         with self._lock:
             track = self._tracks.get(kind)
@@ -305,6 +329,8 @@ class LiveDetector:
                 "frames": self._frames,
                 "fps": round(fps, 1),
                 "t": round(self._last_t, 2),
+                "dead": self._dead,
+                "gate": self._bar is not None,
                 "tracks": [
                     {
                         "kind": kind.value,
@@ -321,6 +347,7 @@ class LiveDetector:
                         "t": round(e.t_s, 2),
                         "wall": e.wall.isoformat(timespec="seconds"),
                         "confidence": round(e.confidence, 3),
+                        "counted": e.counted,
                     }
                     for e in reversed(self._events)
                 ],

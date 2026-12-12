@@ -1,38 +1,34 @@
-"""Local web server for the review page.
+"""State behind the recordings dashboard and the recording page (served by `web.py`).
 
-Binds to 127.0.0.1 only and checks the Host header, so other machines and web pages
-(DNS rebinding) cannot reach it. Segment files are served only by the names recorded in
-`review.json`, never by a path taken from the request.
+Recordings are addressed only by their place in the dashboard's list (folder number and file
+name), never by a path from the request.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import threading
-import webbrowser
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs, urlsplit
 
 from pydantic import ValidationError
 
 from finals_clipper.events import EventType
 from finals_clipper.review.store import (
     SCORES_FILE,
-    SEGMENTS_DIR,
     SESSION_FILE,
     MissedMark,
     ReviewSession,
     Verdict,
     bin_scores,
     load_scores,
+    review_dir_for,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from finals_clipper.review.library import Library
 
 MAX_BODY = 64 * 1024
 CHUNK = 256 * 1024
@@ -127,14 +123,6 @@ class ReviewApp:
             self.session.save(self._session_path)
             return [m.model_dump(mode="json") for m in self.session.missed]
 
-    def segment_path(self, name: str) -> Path:
-        if not any(c.segment == name for c in self.session.candidates):
-            raise ApiError(HTTPStatus.NOT_FOUND, "unknown segment")
-        path = self.dir / SEGMENTS_DIR / name
-        if not path.is_file():
-            raise ApiError(HTTPStatus.NOT_FOUND, "segment file is missing; rescan the video")
-        return path
-
 
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     """Return the inclusive byte range to send, or None for the whole file.
@@ -159,156 +147,72 @@ def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     return start, end
 
 
-def make_handler(app: ReviewApp, allowed_hosts: set[str]) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "FinalsClipperReview"
+VIDEO_TYPES = {".mp4": "video/mp4", ".mkv": "video/x-matroska"}
 
-        def log_message(self, format: str, *args: Any) -> None:
-            pass  # keep the console clean; errors are reported in responses
 
-        # --- routing ------------------------------------------------------------------
+class LibraryApp:
+    """The dashboard's state: the library, plus one ReviewApp per scanned (recording, kind)."""
 
-        def do_GET(self) -> None:
-            self._dispatch(self._get)
+    def __init__(self, library: Library) -> None:
+        self.library = library
+        self._reviews: dict[tuple[Path, EventType], ReviewApp] = {}
+        self._lock = threading.Lock()
+        library.on_change = self.forget
 
-        def do_POST(self) -> None:
-            self._dispatch(self._post)
+    def forget(self, path: Path) -> None:
+        """Drop cached sessions of a recording a job has just rewritten."""
+        with self._lock:
+            for key in [k for k in self._reviews if k[0] == path]:
+                del self._reviews[key]
 
-        def do_DELETE(self) -> None:
-            self._dispatch(self._delete)
+    def recording(self, key: str) -> Path:
+        folder, _, name = key.partition("/")
+        try:
+            return self.library.resolve(int(folder), name)
+        except (KeyError, ValueError):
+            raise ApiError(HTTPStatus.NOT_FOUND, f"no recording {key!r}") from None
 
-        def _dispatch(self, route: Any) -> None:
-            if self.headers.get("Host", "") not in allowed_hosts:
-                self._json({"error": "forbidden host"}, HTTPStatus.FORBIDDEN)
-                return
-            url = urlsplit(self.path)
-            try:
-                route(url.path, parse_qs(url.query))
-            except ApiError as exc:
-                self._json({"error": str(exc)}, exc.status)
-            except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
-                pass  # the browser cancelled a video request; normal while seeking
-
-        def _get(self, path: str, query: dict[str, list[str]]) -> None:
-            if path == "/":
-                page = resources.files("finals_clipper.review").joinpath("page.html")
-                self._send(page.read_bytes(), "text/html; charset=utf-8")
-            elif path == "/api/session":
-                self._json(app.session_payload())
-            elif path == "/api/scores":
+    def review(self, key: str, kind: str) -> ReviewApp:
+        path = self.recording(key)
+        try:
+            event = EventType(kind)
+        except ValueError:
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"unknown event kind {kind!r}") from None
+        with self._lock:
+            app = self._reviews.get((path, event))
+            if app is None:
+                directory = review_dir_for(path, event)
+                if not (directory / SESSION_FILE).exists():
+                    raise ApiError(HTTPStatus.NOT_FOUND, f"{kind} is not scanned yet")
                 try:
-                    bins = int(query.get("bins", ["1200"])[0])
-                    start = float(query["start"][0]) if "start" in query else None
-                    end = float(query["end"][0]) if "end" in query else None
-                except ValueError:
-                    raise ApiError(HTTPStatus.BAD_REQUEST, "bad scores query") from None
-                self._json(app.scores_payload(max(1, min(bins, 10000)), start, end))
-            elif path.startswith("/segments/"):
-                self._file(app.segment_path(path.removeprefix("/segments/")), "video/mp4")
-            else:
-                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
+                    app = ReviewApp(directory)
+                except ValueError as exc:
+                    raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+                self._reviews[(path, event)] = app
+            return app
 
-        def _post(self, path: str, _query: dict[str, list[str]]) -> None:
-            body = self._body()
-            if m := re.fullmatch(r"/api/candidates/(\d+)", path):
-                self._json(app.set_verdict(int(m.group(1)), body))
-            elif path == "/api/missed":
-                self._json(app.add_missed(body))
-            else:
-                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
+    def library_payload(self) -> dict[str, Any]:
+        return {
+            "dirs": [str(d) for d in self.library.dirs],
+            "recordings": self.library.listing(),
+        }
 
-        def _delete(self, path: str, _query: dict[str, list[str]]) -> None:
-            if m := re.fullmatch(r"/api/missed/(\d+)", path):
-                self._json(app.delete_missed(int(m.group(1))))
-            else:
-                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
-
-        # --- helpers ------------------------------------------------------------------
-
-        def _body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body too large")
+    def recording_payload(self, key: str) -> dict[str, Any]:
+        path = self.recording(key)
+        folder = int(key.partition("/")[0])
+        data = self.library.entry(folder, path)
+        sessions: dict[str, Any] = {}
+        for kind in data["kinds"]:
             try:
-                data = json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError as exc:
-                raise ApiError(HTTPStatus.BAD_REQUEST, f"invalid JSON: {exc}") from None
-            if not isinstance(data, dict):
-                raise ApiError(HTTPStatus.BAD_REQUEST, "expected a JSON object")
-            return data
+                sessions[kind] = self.review(key, kind).session_payload()
+            except ApiError:
+                continue
+        data["sessions"] = sessions
+        return data
 
-        def _json(self, data: object, status: HTTPStatus = HTTPStatus.OK) -> None:
-            self._send(json.dumps(data).encode(), "application/json", status)
-
-        def _send(
-            self, payload: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK
-        ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def _file(self, path: Path, content_type: str) -> None:
-            size = path.stat().st_size
-            try:
-                span = parse_range(self.headers.get("Range"), size)
-            except ValueError:
-                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            start, end = span if span else (0, size - 1)
-            self.send_response(HTTPStatus.PARTIAL_CONTENT if span else HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(end - start + 1))
-            if span:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            with path.open("rb") as fh:
-                fh.seek(start)
-                remaining = end - start + 1
-                while remaining > 0:
-                    chunk = fh.read(min(CHUNK, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-
-    return Handler
-
-
-def start_server(app: ReviewApp, port: int = 0) -> ThreadingHTTPServer:
-    """Create the server on 127.0.0.1 (port 0 = any free port); call `serve_forever` on it."""
-    hosts: set[str] = set()  # filled in once the port is known; the handler reads it live
-
-    class _Server(ThreadingHTTPServer):
-        daemon_threads = True
-
-    server = _Server(("127.0.0.1", port), make_handler(app, hosts))
-    real_port = server.server_address[1]
-    hosts.update({f"127.0.0.1:{real_port}", f"localhost:{real_port}"})
-    return server
-
-
-def serve(review_dir: Path, port: int = 0, open_browser: bool = True) -> None:
-    app = ReviewApp(review_dir)
-    server = start_server(app, port)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    session = app.session
-    print(
-        f"review: {len(session.candidates)} candidates, {session.reviewed_count} reviewed\n"
-        f"open {url}  (Ctrl+C to stop; answers are saved as you go)",
-        flush=True,
-    )
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    def start(self, key: str, action: str) -> dict[str, Any]:
+        path = self.recording(key)
+        try:
+            return self.library.start(path, action)
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None

@@ -17,9 +17,15 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from finals_clipper.config import AppConfig, ConfigError, Roi, load_config
 from finals_clipper.events import EventType
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from finals_clipper.ui.live import FrameSource
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,17 +43,24 @@ def main(argv: list[str] | None = None) -> int:
     cal.add_argument("--event", type=EventType, default=EventType.ELIMINATION)
     cal.add_argument("--out", type=Path, help="template file (default: templates/<event>.png)")
 
-    rev = sub.add_parser("review", help="find candidates in a recording and review them")
-    rev.add_argument("video", type=Path)
-    rev.add_argument("--event", type=EventType, default=EventType.ELIMINATION)
-    rev.add_argument("--rescan", action="store_true", help="scan again (old answers are backed up)")
+    rev = sub.add_parser(
+        "review",
+        help="the app, opened on the recordings: scan one, walk its moments, correct marks",
+    )
+    rev.add_argument(
+        "video", type=Path, nargs="?", help="open this recording (scanned first if needed)"
+    )
+    rev.add_argument("--rescan", action="store_true", help="scan again (old answers are kept)")
+    rev.add_argument(
+        "--event", type=EventType, help="scan only this kind, with the overrides below"
+    )
     rev.add_argument("--template", type=Path, action="append", help="override config templates")
     rev.add_argument("--roi", help="override config ROI: x,y,w,h in screen fractions")
     rev.add_argument("--threshold", type=float, help="candidate threshold (default: uncertain_low)")
-    rev.add_argument("--fps", type=float, default=30.0, help="frames analysed per second")
+    rev.add_argument("--fps", type=float, help="frames analysed per second (default: review.fps)")
     rev.add_argument("--pre", type=float, default=8.0, help="seconds shown before an event")
     rev.add_argument("--post", type=float, default=4.0, help="seconds shown after an event")
-    rev.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
+    rev.add_argument("--hwaccel", help="ffmpeg hardware decoding (default: review.hwaccel)")
     rev.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
     rev.add_argument("--no-browser", action="store_true", help="do not open the browser")
 
@@ -70,7 +83,9 @@ def main(argv: list[str] | None = None) -> int:
     proc.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
     proc.add_argument("--dry-run", action="store_true", help="list the clips, cut nothing")
 
-    ui = sub.add_parser("ui", help="status page: game, capture, detector, OBS, clips")
+    ui = sub.add_parser(
+        "ui", help="the app: status (game, OBS, capture, detector, clips) and recordings"
+    )
     ui.add_argument(
         "--video", type=Path, help="feed the live detector from a recording instead of the screen"
     )
@@ -128,69 +143,120 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 
 def cmd_review(args: argparse.Namespace) -> int:
     from finals_clipper.media import MediaError
+    from finals_clipper.review.library import scan_recording
     from finals_clipper.review.scan import ScanOptions, scan_video
-    from finals_clipper.review.server import serve
-    from finals_clipper.review.store import (
-        SESSION_FILE,
-        ReviewSession,
-        carry_over,
-        review_dir_for,
-    )
+    from finals_clipper.review.store import SESSION_FILE, ReviewSession, carry_over, review_dir_for
+    from finals_clipper.web import recording_path
 
-    video: Path = args.video.resolve()
-    if not video.is_file():
-        raise ValueError(f"video not found: {video}")
-    review_dir = review_dir_for(video, args.event)
-    session_file = review_dir / SESSION_FILE
-
-    if session_file.exists() and not args.rescan:
-        existing = ReviewSession.load(session_file)
-        if Path(existing.video.path) != video:
-            raise ValueError(f"{session_file} belongs to {existing.video.path}; use --rescan")
-        print(f"resuming review in {review_dir}", flush=True)
-    else:
-        previous: ReviewSession | None = None
-        if session_file.exists():
-            previous = ReviewSession.load(session_file)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            backup = session_file.with_name(f"review.{stamp}.json")
-            session_file.replace(backup)
-            print(f"previous answers backed up to {backup.name}")
-        config = load_config(args.config)
-        options = ScanOptions.from_config(
-            config,
-            args.event,
-            roi=parse_roi(args.roi) if args.roi else None,
-            templates=args.template,
-            candidate_threshold=args.threshold,
-            fps=args.fps,
-            pre_roll_s=args.pre,
-            post_roll_s=args.post,
-            hwaccel=args.hwaccel,
+    config = load_config(args.config)
+    if args.fps is not None or args.hwaccel is not None:
+        review = config.review.model_copy(
+            update={
+                "fps": args.fps if args.fps is not None else config.review.fps,
+                "hwaccel": args.hwaccel if args.hwaccel is not None else config.review.hwaccel,
+            }
         )
+        config = config.model_copy(update={"review": review})
+    dirs = list(config.review.recordings_dirs)
+    open_key: str | None = None
+
+    if args.video is not None:
+        video: Path = args.video.resolve()
+        if not video.is_file():
+            raise ValueError(f"video not found: {video}")
+        if video.parent not in [d.resolve() for d in dirs]:
+            dirs.append(video.parent)
+        folder = [d.resolve() for d in dirs].index(video.parent)
+        open_key = f"{folder}/{video.name}"
+        overrides = args.event or args.template or args.roi or args.threshold is not None
         try:
-            session = scan_video(video, review_dir, options, progress=ProgressPrinter())
+            if overrides:
+                event = args.event or EventType.ELIMINATION
+                options = ScanOptions.from_config(
+                    config,
+                    event,
+                    roi=parse_roi(args.roi) if args.roi else None,
+                    templates=args.template,
+                    candidate_threshold=args.threshold,
+                    fps=config.review.fps,
+                    pre_roll_s=args.pre,
+                    post_roll_s=args.post,
+                    hwaccel=config.review.hwaccel,
+                )
+                session_file = review_dir_for(video, event) / SESSION_FILE
+                previous = ReviewSession.load(session_file) if session_file.exists() else None
+                if previous is None or args.rescan:
+                    if previous is not None:
+                        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                        session_file.replace(session_file.with_name(f"review.{stamp}.json"))
+                    session = scan_video(
+                        video, session_file.parent, options, progress=ProgressPrinter()
+                    )
+                    if previous is not None and Path(previous.video.path) == video:
+                        carry_over(previous, session)
+                        session.save(session_file)
+                    print(f"\n{len(session.candidates)} {event.value} candidates", flush=True)
+            else:
+                scanned = all(
+                    (review_dir_for(video, kind) / SESSION_FILE).exists()
+                    for kind in config.detection
+                )
+                if args.rescan or not scanned:
+                    sessions = scan_recording(video, config, progress=ProgressPrinter())
+                    found = ", ".join(f"{len(s.candidates)} {k.value}" for k, s in sessions.items())
+                    print(f"\ncandidates: {found}", flush=True)
         except MediaError as exc:
             raise ValueError(str(exc)) from exc
-        print(f"\n{len(session.candidates)} candidates; review files in {review_dir}", flush=True)
-        if previous is not None and Path(previous.video.path) == video:
-            result = carry_over(previous, session)
-            session.save(session_file)
-            print(
-                f"answers carried over to {len(result.carried)} fragments; "
-                f"{len(result.fresh)} to review"
-                + (f": {', '.join(f'#{i}' for i in result.fresh)}" if result.fresh else ""),
-                flush=True,
-            )
-            if result.lost:
-                print(
-                    "answered fragments with real events that no new fragment covers "
-                    f"(old ids): {', '.join(f'#{i}' for i in result.lost)}",
-                    flush=True,
-                )
 
-    serve(review_dir, port=args.port, open_browser=not args.no_browser)
+    run_app(
+        args.config.resolve(),
+        config,
+        dirs=dirs,
+        port=args.port,
+        open_browser=not args.no_browser,
+        open_path=recording_path(open_key) if open_key else "/records",
+    )
     return 0
+
+
+def run_app(
+    config_path: Path,
+    config: AppConfig | None,
+    *,
+    dirs: list[Path] | None = None,
+    source: FrameSource | None = None,
+    out: Path | None = None,
+    port: int = 0,
+    open_browser: bool = True,
+    open_path: str = "/",
+) -> None:
+    """The app: status page, recordings dashboard and recording pages on one local server.
+
+    The live detector watches the game's window (or `source`) while the app runs.
+    """
+    from finals_clipper.capture import ScreenSource
+    from finals_clipper.review.library import Library
+    from finals_clipper.review.server import LibraryApp
+    from finals_clipper.ui.live import LiveDetector
+    from finals_clipper.ui.server import StatusApp
+    from finals_clipper.web import serve
+
+    live = None
+    library_config: Callable[[], AppConfig]
+    if config is not None:
+        live = LiveDetector(config, source or ScreenSource(config.game.process_names, fps=10.0))
+        folders = config.review.recordings_dirs if dirs is None else dirs
+        library = Library(
+            [d.resolve() for d in folders], lambda: config, cache_dir=config.review.cache_dir
+        )
+    else:
+
+        def library_config() -> AppConfig:
+            raise ConfigError("config.toml has errors: see the status page")
+
+        library = Library([], library_config)
+    status = StatusApp(config_path, live, output_dir=out)
+    serve(LibraryApp(library), status, port=port, open_browser=open_browser, open_path=open_path)
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -234,6 +300,9 @@ def cmd_process(args: argparse.Namespace) -> int:
         counts[e.kind.value] = counts.get(e.kind.value, 0) + 1
     found = ", ".join(f"{n} {kind}" for kind, n in counts.items()) or "no events"
     print(f"{found}; {len(result.clips)} clips -> {out}")
+    if result.dropped:
+        skipped = " ".join(f"{e.kind.label}@{_clock(e.at.mono)}" for e in result.dropped)
+        print(f"  not yours (appeared while you were dead): {skipped}")
     for c in result.clips:
         events = " ".join(f"{e.kind.label}@{_clock(e.at.mono)}" for e in c.planned.events)
         where = "dry run" if args.dry_run else ("already cut" if c.skipped else "")
@@ -247,34 +316,37 @@ def cmd_process(args: argparse.Namespace) -> int:
 
 def cmd_ui(args: argparse.Namespace) -> int:
     from finals_clipper.calibrate import parse_time
-    from finals_clipper.capture import ScreenSource
-    from finals_clipper.ui.live import FrameSource, LiveDetector, VideoFileSource
-    from finals_clipper.ui.server import StatusApp, serve
+    from finals_clipper.ui.live import VideoFileSource
 
     config_path: Path = args.config.resolve()
-    live = None
     try:
         config: AppConfig | None = load_config(config_path)
     except ConfigError as exc:
         print(f"warning: no live detector until the config is fixed ({exc})", file=sys.stderr)
         config = None
-    if config is not None:
-        source: FrameSource
-        if args.video:
-            video: Path = args.video.resolve()
-            if not video.is_file():
-                raise ValueError(f"video not found: {video}")
-            source = VideoFileSource(
-                video,
-                fps=args.fps,
-                start_s=parse_time(args.start) if args.start else 0.0,
-                hwaccel=args.hwaccel,
-            )
-        else:
-            source = ScreenSource(config.game.process_name, fps=args.fps)
-        live = LiveDetector(config, source)
-    app = StatusApp(config_path, live, output_dir=args.out.resolve() if args.out else None)
-    serve(app, port=args.port, open_browser=not args.no_browser)
+    source: FrameSource | None = None
+    if config is not None and args.video:
+        video: Path = args.video.resolve()
+        if not video.is_file():
+            raise ValueError(f"video not found: {video}")
+        source = VideoFileSource(
+            video,
+            fps=args.fps,
+            start_s=parse_time(args.start) if args.start else 0.0,
+            hwaccel=args.hwaccel,
+        )
+    elif config is not None:
+        from finals_clipper.capture import ScreenSource
+
+        source = ScreenSource(config.game.process_names, fps=args.fps)
+    run_app(
+        config_path,
+        config,
+        source=source,
+        out=args.out.resolve() if args.out else None,
+        port=args.port,
+        open_browser=not args.no_browser,
+    )
     return 0
 
 
@@ -344,7 +416,7 @@ def _clock(seconds: float) -> str:
 def summary(config: AppConfig) -> str:
     game = config.game
     lines = [
-        f"game:      {game.process_name} (foreground only: {game.require_foreground})",
+        f"game:      {' / '.join(game.process_names)} (foreground only: {game.require_foreground})",
         f"capture:   {config.capture.fps} fps",
     ]
     for kind, rule in config.detection.items():

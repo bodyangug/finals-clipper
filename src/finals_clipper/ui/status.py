@@ -1,7 +1,7 @@
 """Health checks shown on the status page. Each returns a `Check`: a traffic light and details.
 
-Checks only look: they read files, list folders and try a TCP connection. They never start,
-stop or change anything.
+Checks only look: they read files, list folders, try a TCP connection and ask OBS about its
+state. They never start, stop or change anything.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 from finals_clipper.config import ConfigError, load_config
 from finals_clipper.detectors.template import TemplateDetector, TemplateError
+from finals_clipper.game import find_processes
+from finals_clipper.obs import CAPTURE_MODES, ObsError
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
 
     from finals_clipper.config import AppConfig, ObsConfig
     from finals_clipper.game import GameState
+    from finals_clipper.obs import ObsState
 
 
 class Level(StrEnum):
@@ -64,10 +67,12 @@ def check_config(path: Path) -> tuple[AppConfig | None, Check]:
         try:
             detector = TemplateDetector.from_files(rule.templates)
             w, h = detector.max_size
+            scales = ", ".join(f"{s:g}" for s in rule.scales)
             details.append(
                 (
                     kind.value,
-                    f"{len(rule.templates)} шабл. до {w}×{h}, порог {rule.threshold}, "
+                    f"{len(rule.templates)} шабл. до {w}×{h} × масштабы {scales}, "
+                    f"порог {rule.threshold}, "
                     f"{rule.consecutive_frames} кадр., пауза {rule.cooldown_s:g} с",
                 )
             )
@@ -110,8 +115,7 @@ def check_game(state: GameState, template_resolution: tuple[int, int] | None) ->
         return Check("game", "Игра", Level.WARN, "игра свёрнута", details)
     if template_resolution and (w, h) != tuple(template_resolution):
         tw, th = template_resolution
-        summary = f"изображение {w}×{h}, а шаблоны сняты под {tw}×{th}: нужна перекалибровка"
-        return Check("game", "Игра", Level.WARN, summary, details)
+        details.append(("шаблоны", f"сняты под {tw}×{th}, масштабируются ×{h / th:.3g}"))
     summary = f"запущена, {w}×{h} {mode}" + ("" if state.foreground else ", не в фокусе")
     return Check("game", "Игра", Level.OK, summary, details)
 
@@ -124,13 +128,41 @@ def port_open(host: str, port: int, timeout_s: float = 0.3) -> bool:
         return False
 
 
-def check_obs(obs: ObsConfig, *, probe_port: Callable[[str, int], bool] = port_open) -> Check:
+def process_running(exe_name: str) -> bool:
+    return bool(find_processes([exe_name]))
+
+
+CAPTURE_ANY_FULLSCREEN = CAPTURE_MODES["any_fullscreen"]
+
+
+def _clock(seconds: float) -> str:
+    m, sec = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def check_obs(
+    obs: ObsConfig,
+    *,
+    probe_port: Callable[[str, int], bool] = port_open,
+    is_running: Callable[[str], bool] = process_running,
+    query: Callable[[], ObsState] | None = None,
+    game_running: bool = False,
+    game_fullscreen: bool = False,
+) -> Check:
+    """OBS: installed, running, WebSocket reachable and, through it, whether it sees the game.
+
+    `query` asks OBS over its WebSocket; it is called only when the port answers and a password
+    is set, and the password itself never appears in the result.
+    """
     exe = obs.process.exe
     installed = exe.is_file()
+    running = is_running(exe.name)
     listening = probe_port(obs.host, obs.port)
     password = bool(os.environ.get(obs.password_env))
     details = [
         ("obs64.exe", str(exe) if installed else f"не найден: {exe}"),
+        ("процесс", "запущен" if running else "не запущен"),
         ("WebSocket", f"{obs.host}:{obs.port} " + ("отвечает" if listening else "не отвечает")),
         (
             "пароль",
@@ -140,12 +172,53 @@ def check_obs(obs: ObsConfig, *, probe_port: Callable[[str, int], bool] = port_o
     ]
     if not installed:
         return Check("obs", "OBS", Level.ERROR, "OBS не установлен по пути из конфига", details)
-    if listening and password:
-        return Check("obs", "OBS", Level.OK, "запущен, WebSocket отвечает", details)
-    if listening:
+    if not listening:
+        if running:
+            summary = (
+                "запущен, но WebSocket выключен: запись вручную работает, "
+                "управлять OBS клиппер не сможет (Инструменты → Настройки сервера WebSocket)"
+            )
+            return Check("obs", "OBS", Level.WARN, summary, details)
+        summary = "не запущен (клиппер будет запускать его сам)"
+        return Check("obs", "OBS", Level.OFF, summary, details)
+    if not password:
         return Check("obs", "OBS", Level.WARN, "WebSocket отвечает, но пароль не задан", details)
-    summary = "не запущен или WebSocket выключен (клиппер будет запускать его сам)"
-    return Check("obs", "OBS", Level.OFF, summary, details)
+    if query is None:
+        return Check("obs", "OBS", Level.OK, "запущен, WebSocket отвечает", details)
+    try:
+        state = query()
+    except ObsError as exc:
+        return Check("obs", "OBS", Level.ERROR, str(exc), details)
+    details[1:2] = [("версия", state.version), ("сцена", state.scene)]
+    recording = (f"идёт, {_clock(state.record_s)}" if state.recording else "не идёт") + (
+        f" → {state.record_dir}" if state.record_dir else ""
+    )
+    details.append(("запись", recording))
+    rec_note = f", идёт запись {_clock(state.record_s)}" if state.recording else ""
+    if state.capture_source is None:
+        details.append(("захват игры", "нет в сцене"))
+        summary = f"в сцене «{state.scene}» нет источника «Захват игры»: игра в запись не попадёт"
+        return Check("obs", "OBS", Level.WARN, summary, details)
+    if not state.capture_visible:
+        details.append(("захват игры", f"«{state.capture_source}» выключен в сцене"))
+        summary = f"источник «{state.capture_source}» выключен (скрыт) в сцене «{state.scene}»"
+        return Check("obs", "OBS", Level.WARN, summary, details)
+    picture = "есть картинка" if state.capturing else "пусто"
+    details.append(("захват игры", f"«{state.capture_source}»: {picture}"))
+    if state.capture_target:
+        details.append(("цель захвата", state.capture_target))
+    if state.capturing:
+        return Check("obs", "OBS", Level.OK, f"захватывает игру{rec_note}", details)
+    if state.capture_problem:
+        details.append(("почему пусто", state.capture_problem))
+    if game_running:
+        summary = (
+            f"игра запущена, но OBS её не захватывает: «{state.capture_source}» пустой{rec_note}"
+        )
+        if state.capture_target == CAPTURE_ANY_FULLSCREEN and not game_fullscreen:
+            summary += "; захват ждёт полноэкранное приложение, а игра в окне"
+        return Check("obs", "OBS", Level.WARN, summary, details)
+    return Check("obs", "OBS", Level.OK, f"подключён, ждёт игру{rec_note}", details)
 
 
 @dataclass(frozen=True, slots=True)

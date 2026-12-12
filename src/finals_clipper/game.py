@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import sys
+import unicodedata
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -16,7 +17,7 @@ from typing import TYPE_CHECKING
 import psutil
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
 Rect = tuple[int, int, int, int]  # left, top, right, bottom in virtual-desktop pixels
 
@@ -53,7 +54,7 @@ class Window:
 
 @dataclass(frozen=True, slots=True)
 class GameState:
-    process_name: str
+    process_name: str  # the running one, or the names looked for (" / "-joined)
     pids: tuple[int, ...]
     window: Window | None
     foreground: bool  # the game's window has keyboard focus
@@ -64,13 +65,21 @@ class GameState:
         return bool(self.pids)
 
 
-def find_pids(process_name: str, processes: Iterable[tuple[int, str]] | None = None) -> list[int]:
-    wanted = process_name.lower()
+def find_processes(
+    names: Sequence[str], processes: Iterable[tuple[int, str]] | None = None
+) -> list[tuple[int, str]]:
+    """(pid, name) of running processes whose name is one of `names`, ignoring case."""
+    wanted = {n.lower() for n in names}
     if processes is None:
         processes = (
             (p.info["pid"], p.info["name"] or "") for p in psutil.process_iter(["pid", "name"])
         )
-    return sorted(pid for pid, name in processes if name.lower() == wanted)
+    return sorted((pid, name) for pid, name in processes if name.lower() in wanted)
+
+
+def clean_title(title: str) -> str:
+    """Drop invisible format characters: the game pads "THE FINALS" with zero-width ones."""
+    return "".join(c for c in title if unicodedata.category(c) != "Cf").strip()
 
 
 def process_name(pid: int) -> str | None:
@@ -142,7 +151,7 @@ class _WinApi:
         return Window(
             hwnd=int(hwnd),
             pid=self.pid_of(hwnd),
-            title=title.value,
+            title=clean_title(title.value),
             client=client,
             monitor=(m.left, m.top, m.right, m.bottom),
             monitor_device=info.szDevice,
@@ -193,20 +202,26 @@ def pick_main_window(windows: Iterable[Window]) -> Window | None:
 
 
 def find_game(
-    name: str,
+    names: Sequence[str],
     *,
-    pids_of: Callable[[str], list[int]] = find_pids,
+    processes_of: Callable[[Sequence[str]], list[tuple[int, str]]] = find_processes,
     api: _WinApi | None = None,
 ) -> GameState:
-    pids = pids_of(name)
+    found = processes_of(names)
+    pids = [pid for pid, _ in found]
+    name = " / ".join(names)
     try:
         win = api or _winapi()
     except OSError:
+        if found:
+            name = found[0][1]
         return GameState(name, tuple(pids), None, foreground=False, foreground_process=None)
     window = None
     if pids:
         described = (win.describe(h) for h in win.windows_of(set(pids)))
         window = pick_main_window(w for w in described if w is not None)
+        owner = window.pid if window else pids[0]
+        name = next(n for pid, n in found if pid == owner)
     focused = win.foreground()
     focused_pid = win.pid_of(focused) if focused else 0
     return GameState(

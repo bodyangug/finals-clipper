@@ -41,6 +41,7 @@
             aspect-ratio: 16 / 9; display: grid; place-items: center; color: var(--dim); }
   .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .screen .note { position: absolute; padding: 16px; text-align: center; }
+  .screen.obs { max-width: 360px; }
   .track { border-top: 1px solid var(--line); padding: 10px 0; }
   .track:first-child { border-top: 0; padding-top: 0; }
   .track .row { display: flex; align-items: baseline; gap: 10px; }
@@ -58,6 +59,7 @@
   .events li { display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--line);
                font-variant-numeric: tabular-nums; }
   .events .k { font-weight: 600; } .events .c { margin-left: auto; color: var(--dim); }
+  .events li.skipped { opacity: 0.55; } .events li.skipped .k { text-decoration: line-through; }
   .empty { color: var(--dim); }
 
   .clips { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); }
@@ -73,8 +75,9 @@
 </style>
 </head>
 <body>
+<script src="/nav.js"></script>
 <header>
-  <h1>Finals Clipper</h1>
+  <h1>Состояние</h1>
   <span class="sub" id="source">—</span>
   <span class="stamp" id="stamp">подключение…</span>
 </header>
@@ -90,6 +93,10 @@
         <div class="screen" id="screen">
           <img id="preview" alt="" hidden>
           <div class="note" id="screen-note">Нет источника кадров</div>
+        </div>
+        <div id="obs-shot" hidden>
+          <h2 style="margin-top:14px">Что пишет OBS</h2>
+          <div class="screen obs"><img id="obsframe" alt=""></div>
         </div>
       </div>
       <div class="panel">
@@ -189,8 +196,10 @@ function renderLive(live) {
     spark(el.querySelector(".spark"), t.history, t.threshold, live.t);
   }
   $("events").innerHTML = live.events.length
-    ? live.events.map(e => `<li><span class="dim">${clock(e.t)}</span><span class="k">${esc(name(e.kind))}</span>
-        <span class="dim">${esc(e.wall.slice(11))}</span><span class="c">${e.confidence.toFixed(2)}</span></li>`).join("")
+    ? live.events.map(e => `<li class="${e.counted ? "" : "skipped"}"><span class="dim">${clock(e.t)}</span>
+        <span class="k">${esc(name(e.kind))}</span><span class="dim">${esc(e.wall.slice(11))}</span>
+        ${e.counted ? "" : `<span class="dim">не ваш: вы были мертвы</span>`}
+        <span class="c">${e.confidence.toFixed(2)}</span></li>`).join("")
     : `<li class="empty">пока ничего</li>`;
   refreshImages(live);
 }
@@ -217,6 +226,16 @@ function renderClips(clips) {
   }
 }
 
+let obsAt = 0;
+function refreshObs(shown) {
+  $("obs-shot").hidden = !shown;
+  if (!shown || Date.now() - obsAt < 3000) return;
+  obsAt = Date.now();
+  const img = new Image();
+  img.onload = () => { $("obsframe").src = img.src; };
+  img.src = `/api/obs.jpg?${obsAt}`;
+}
+
 async function poll() {
   try {
     const res = await fetch("/api/status", { cache: "no-store" });
@@ -224,6 +243,7 @@ async function poll() {
     renderCards(data.checks);
     renderLive(data.live);
     renderClips(data.clips);
+    refreshObs(data.obs_frame);
     $("stamp").textContent = "обновлено " + new Date().toLocaleTimeString("ru-RU");
   } catch (err) {
     $("stamp").textContent = "нет связи с клиппером";

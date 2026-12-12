@@ -2,80 +2,100 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>Finals Clipper — проверка</title>
+<title>Finals Clipper — запись</title>
 <style>
   :root {
     --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
     --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --spec: #4c8bf5; --todo: #6b7280;
-    --missed: #ff8a3d;
+    --elim: #f5c542; --assist: #4fd1c5; --missed: #ff8a3d;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
-           border-bottom: 1px solid var(--line); }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 10px 20px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header a { color: var(--muted); text-decoration: none; }
+  header a:hover { color: var(--text); }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  header .muted { color: var(--muted); }
+  .muted { color: var(--muted); }
   #progress { margin-left: auto; }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 180px;
+  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 160px;
          display: inline-block; vertical-align: middle; margin-left: 8px; overflow: hidden; }
   .bar > i { display: block; height: 100%; background: var(--ok); width: 0; }
-  #timeline-wrap { padding: 12px 20px 4px; }
+  #timeline-wrap { padding: 10px 20px 2px; }
   canvas { display: block; width: 100%; cursor: pointer; }
-  #timeline { height: 110px; background: var(--panel); border-radius: 6px; }
-  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; padding: 6px 0 0; }
+  #timeline { height: 120px; background: var(--panel); border-radius: 6px; }
+  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; padding: 6px 0 0;
+            flex-wrap: wrap; }
   .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
                          border-radius: 2px; margin-right: 5px; vertical-align: -1px;
                          background: var(--c); }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px;
-         padding: 12px 20px 20px; }
-  video { width: 100%; background: #000; border-radius: 6px; max-height: 62vh; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px;
+         padding: 10px 20px 20px; }
+  video { width: 100%; background: #000; border-radius: 6px; max-height: 64vh; display: block; }
   #mini { height: 56px; background: var(--panel); border-radius: 6px; margin-top: 8px; }
+  .under { display: flex; gap: 14px; align-items: center; margin-top: 6px; color: var(--muted);
+           font-size: 12px; flex-wrap: wrap; }
+  .under label { cursor: pointer; }
   aside { background: var(--panel); border-radius: 6px; padding: 14px; display: flex;
           flex-direction: column; gap: 12px; min-height: 0; }
-  @media (max-width: 900px) {
+  @media (max-width: 960px) {
     main { grid-template-columns: minmax(0, 1fr); padding: 8px 10px 12px; }
     video { max-height: 45vh; }
   }
   .title { font-size: 18px; font-weight: 600; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .chip { background: #262a32; border-radius: 12px; padding: 2px 10px; cursor: pointer;
           font-variant-numeric: tabular-nums; }
   .chip:hover { background: #333944; }
+  .chip.dead { background: #1f2a3f; }
+  .tag { border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; }
+  .tag.elimination { background: #3b3216; color: var(--elim); }
+  .tag.assist { background: #163533; color: var(--assist); }
+  .tag.dead { background: #1f2a3f; color: #8fb4ff; font-weight: 500; }
   button { font: inherit; color: var(--text); background: #262a32; border: 1px solid var(--line);
-           border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+           border-radius: 6px; padding: 7px 10px; cursor: pointer; }
   button:hover { background: #2f3540; }
+  button:disabled { opacity: 0.4; cursor: default; }
   button kbd { color: var(--muted); margin-right: 6px; }
   .verdicts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
   .verdicts button.active[data-v="confirmed"] { background: var(--ok); border-color: var(--ok); }
   .verdicts button.active[data-v="rejected"] { background: var(--bad); border-color: var(--bad); }
   .verdicts button.active[data-v="spectating"] { background: var(--spec); border-color: var(--spec); }
   .verdicts button.active kbd { color: #fff; }
-  .kills { display: flex; align-items: center; gap: 8px; }
-  .kills b { font-size: 20px; min-width: 24px; text-align: center; }
-  .muted { color: var(--muted); }
+  .count { display: flex; align-items: center; gap: 8px; }
+  .count b { font-size: 20px; min-width: 24px; text-align: center; }
+  .add { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .help { color: var(--muted); font-size: 12px; line-height: 1.7; }
   kbd { font: 12px Consolas, monospace; background: #0d0f12; border: 1px solid var(--line);
         border-radius: 3px; padding: 0 4px; }
-  #list { overflow: auto; max-height: 30vh; border-top: 1px solid var(--line); padding-top: 8px; }
+  h3 { margin: 0 0 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+  #list { overflow: auto; max-height: 32vh; border-top: 1px solid var(--line); padding-top: 8px; }
   #list div { display: flex; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer;
-              font-variant-numeric: tabular-nums; }
+              font-variant-numeric: tabular-nums; align-items: center; }
   #list div:hover { background: #262a32; }
   #list div.sel { background: #30363f; }
-  #list i { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: none; }
+  #list i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  #list .t { margin-left: auto; color: var(--muted); }
   #missed .chip { background: #3a2a1f; }
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
            background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
-  .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+  #scanbar { margin: 10px 20px 0; padding: 10px 14px; background: #2a2414; border-radius: 6px;
+             display: flex; gap: 12px; align-items: center; color: #e8d9a8; }
+  #scanbar[hidden] { display: none; }
+  #scanbar .bar > i { background: var(--accent); }
 </style>
 </head>
 <body>
+<script src="/nav.js"></script>
 <header>
+  <a href="/records">← Все записи</a>
   <h1 id="video-name">…</h1>
   <span class="muted" id="video-meta"></span>
   <span id="progress"></span>
 </header>
 
+<div id="scanbar" hidden></div>
 <div id="timeline-wrap">
   <canvas id="timeline"></canvas>
   <div class="legend">
@@ -83,16 +103,21 @@
     <span style="--c: var(--ok)">верно</span>
     <span style="--c: var(--bad)">неверно</span>
     <span style="--c: var(--spec)">наблюдение</span>
-    <span style="--c: var(--missed)">пропущенный <span data-w="one">килл</span></span>
-    <span style="--c: var(--accent)">score</span>
-    <span class="muted" id="thresholds"></span>
+    <span style="--c: var(--missed)">пропущено</span>
+    <span style="--c: var(--elim)">score киллов</span>
+    <span style="--c: var(--assist)">score ассистов</span>
+    <span class="muted">клик — перейти к этому месту записи</span>
   </div>
 </div>
 
 <main id="main">
   <section>
-    <video id="video" controls preload="auto"></video>
+    <video id="video" controls preload="metadata"></video>
     <canvas id="mini"></canvas>
+    <div class="under">
+      <label><input type="checkbox" id="autopause" checked> пауза в конце момента</label>
+      <span id="clock"></span>
+    </div>
   </section>
   <aside>
     <div>
@@ -100,28 +125,32 @@
       <div class="muted" id="cand-sub"></div>
     </div>
     <div>
-      <div class="muted">События во фрагменте (клик — перейти):</div>
+      <h3>События в моменте (клик — перейти)</h3>
       <div class="row" id="events"></div>
     </div>
     <div class="verdicts">
-      <button data-v="confirmed"><kbd>Y</kbd>Верно</button>
-      <button data-v="rejected"><kbd>N</kbd>Неверно</button>
-      <button data-v="spectating"><kbd>S</kbd>Наблюдение</button>
+      <button data-v="confirmed" title="Детектор прав"><kbd>Y</kbd>Верно</button>
+      <button data-v="rejected" title="Ничего не было, или число событий другое"><kbd>N</kbd>Неверно</button>
+      <button data-v="spectating" title="Вы мертвы и смотрите за тиммейтом: событие не ваше"><kbd>S</kbd>Не моё</button>
     </div>
-    <div class="kills">
-      <span><span data-w="many-cap">Киллов</span> на самом деле:</span>
-      <button id="kills-minus">−</button><b id="kills">0</b><button id="kills-plus">+</button>
-      <span class="muted" id="kills-note"></span>
+    <div class="count">
+      <span id="count-label">На самом деле:</span>
+      <button id="count-minus">−</button><b id="count">0</b><button id="count-plus">+</button>
+      <span class="muted" id="count-note"></span>
     </div>
     <div>
-      <button id="mark-missed"><kbd>M</kbd>Тут был <span data-w="one">килл</span>, тула его пропустила</button>
+      <h3>Детектор пропустил — отметить в текущей точке видео</h3>
+      <div class="add">
+        <button id="add-elimination"><kbd>M</kbd>Килл</button>
+        <button id="add-assist"><kbd>A</kbd>Ассист</button>
+      </div>
       <div class="row" id="missed" style="margin-top:6px"></div>
     </div>
     <div class="help">
-      <kbd>Y</kbd> <kbd>N</kbd> <kbd>S</kbd> вердикт и переход к следующему ·
-      <kbd>0</kbd>–<kbd>9</kbd> число <span data-w="many">киллов</span> · <kbd>M</kbd> пропущенный <span data-w="one">килл</span> в текущей точке ·
-      <kbd>Backspace</kbd> снять вердикт · <kbd>←</kbd> <kbd>→</kbd> фрагменты ·
-      <kbd>Пробел</kbd> пауза · <kbd>R</kbd> сначала
+      <kbd>Y</kbd> <kbd>N</kbd> <kbd>S</kbd> ответ и следующий момент ·
+      <kbd>0</kbd>–<kbd>9</kbd> сколько было на самом деле · <kbd>Backspace</kbd> снять ответ ·
+      <kbd>←</kbd> <kbd>→</kbd> моменты · <kbd>J</kbd> <kbd>L</kbd> −5 / +5 с ·
+      <kbd>Пробел</kbd> пауза · <kbd>R</kbd> момент сначала
     </div>
     <div id="list"></div>
   </aside>
@@ -131,8 +160,19 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const KEY = new URLSearchParams(location.search).get("r") || "";
+const Q = `r=${encodeURIComponent(KEY)}`;
 const COLORS = { confirmed: "#3fb67a", rejected: "#e5534b", spectating: "#4c8bf5", null: "#6b7280" };
-let session = null, globalScores = null, segScores = null, current = 0;
+const KIND_COLOR = { elimination: "#f5c542", assist: "#4fd1c5" };
+const WORDS = {
+  elimination: { one: "Килл", many: "киллов", short: "килл." },
+  assist: { one: "Ассист", many: "ассистов", short: "асс." },
+};
+const word = (k) => WORDS[k] ?? { one: k, many: k, short: k };
+
+let rec = null, moments = [], current = -1, scores = {}, miniScores = null;
 
 function fmt(t) {
   t = Math.max(0, t);
@@ -146,28 +186,28 @@ function toast(msg) {
 }
 async function api(method, url, body) {
   const res = await fetch(url, {
-    method, headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
+    method, headers: method === "GET" ? {} : { "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
-const cand = () => session.candidates[current];
-const detected = (c) => c.events.length;  // one event kind per review
-const WORDS = {
-  elimination: { one: "килл", many: "киллов", short: "килл." },
-  assist: { one: "ассист", many: "ассистов", short: "асс." },
-};
-const words = () => WORDS[session.settings.event] ?? { one: "событие", many: "событий", short: "соб." };
-function applyWords() {
-  const w = words();
-  document.querySelectorAll("[data-w]").forEach((el) => {
-    const key = el.dataset.w;
-    el.textContent = key === "many-cap" ? w.many[0].toUpperCase() + w.many.slice(1) : w[key];
-  });
+function duration() {
+  const fromScan = rec.sessions[Object.keys(rec.sessions)[0]]?.video.duration_s;
+  const played = $("video").duration;
+  return fromScan || rec.duration_s || (Number.isFinite(played) ? played : 0) || 1;
 }
-const kills = (c) => (c.kills ?? detected(c));
+const mom = () => moments[current];
+const detected = (m) => m.c.events.length;
+const count = (m) => (m.c.kills ?? detected(m));
+const allMissed = () => Object.entries(rec.sessions).flatMap(([kind, s]) =>
+  s.missed.map((x, i) => ({ kind, t: x.t, i })));
+
+function buildMoments() {
+  moments = Object.entries(rec.sessions).flatMap(([kind, s]) => s.candidates.map((c) => ({ kind, c })));
+  moments.sort((a, b) => a.c.start_s - b.c.start_s || a.kind.localeCompare(b.kind));
+}
 
 // ---- drawing ------------------------------------------------------------------------
 function fitCanvas(canvas) {
@@ -176,196 +216,268 @@ function fitCanvas(canvas) {
   const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return [ctx, r.width, r.height];
 }
-function drawScores(ctx, w, h, data, t0, t1) {
+function drawCurve(ctx, w, h, data, t0, t1, color) {
+  if (!data || !data.bins.length) return;
   const y = (v) => h - 6 - v * (h - 12);
-  for (const [v, dash] of [[data.candidate_threshold, [4, 4]], [data.working_threshold, []]]) {
-    ctx.strokeStyle = "#8b93a1"; ctx.setLineDash(dash); ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(0, y(v)); ctx.lineTo(w, y(v)); ctx.stroke();
-  }
-  ctx.setLineDash([]);
-  if (!data.bins.length) return;
-  ctx.strokeStyle = "#f5c542"; ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath();
   data.bins.forEach((v, i) => {
-    const t = data.start_s + (i + 0.5) * data.bin_s;
-    const x = ((t - t0) / (t1 - t0)) * w;
+    const x = ((data.start_s + (i + 0.5) * data.bin_s - t0) / (t1 - t0)) * w;
     i ? ctx.lineTo(x, y(v)) : ctx.moveTo(x, y(v));
   });
   ctx.stroke();
 }
+function drawThreshold(ctx, w, h, v, dash) {
+  const y = h - 6 - v * (h - 12);
+  ctx.strokeStyle = "#8b93a1"; ctx.setLineDash(dash); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.setLineDash([]);
+}
+function drawMarks(ctx, x, h) {
+  for (const m of allMissed()) {
+    ctx.fillStyle = KIND_COLOR[m.kind] || "#ff8a3d";
+    ctx.beginPath(); ctx.moveTo(x(m.t) - 6, 0); ctx.lineTo(x(m.t) + 6, 0); ctx.lineTo(x(m.t), 10);
+    ctx.fill();
+    ctx.fillStyle = "#ff8a3d"; ctx.fillRect(x(m.t) - 1, 0, 2, h);
+  }
+}
 function drawTimeline() {
   const [ctx, w, h] = fitCanvas($("timeline"));
-  const dur = session.video.duration_s;
-  const x = (t) => (t / dur) * w;
-  session.candidates.forEach((c, i) => {
-    ctx.fillStyle = COLORS[c.verdict] + (i === current ? "88" : "44");
-    ctx.fillRect(x(c.start_s), 0, Math.max(2, x(c.end_s) - x(c.start_s)), h);
+  const dur = duration(), x = (t) => (t / dur) * w;
+  moments.forEach((m, i) => {
+    ctx.fillStyle = COLORS[m.c.verdict] + (i === current ? "99" : "44");
+    const top = m.kind === "assist" ? h / 2 : 0;
+    ctx.fillRect(x(m.c.start_s), top, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), h / 2);
+    for (const e of m.c.events) {
+      ctx.fillStyle = e.dead ? "#4c8bf5" : KIND_COLOR[m.kind];
+      ctx.fillRect(x(e.t) - 1, top + h / 2 - 8, 2, 8);
+    }
     if (i === current) {
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
-      ctx.strokeRect(x(c.start_s), 1, Math.max(2, x(c.end_s) - x(c.start_s)), h - 2);
+      ctx.strokeRect(x(m.c.start_s), top + 1, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), h / 2 - 2);
     }
   });
-  if (globalScores) drawScores(ctx, w, h, globalScores, 0, dur);
-  ctx.fillStyle = "#ff8a3d";
-  for (const m of session.missed) {
-    ctx.beginPath(); ctx.moveTo(x(m.t) - 5, 0); ctx.lineTo(x(m.t) + 5, 0); ctx.lineTo(x(m.t), 9);
-    ctx.fill();
-  }
+  for (const [kind, data] of Object.entries(scores)) drawCurve(ctx, w, h, data, 0, dur, KIND_COLOR[kind] + "cc");
+  drawMarks(ctx, x, h);
+  const t = $("video").currentTime || 0;
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h);
   ctx.fillStyle = "#8b93a1"; ctx.font = "11px Segoe UI";
   const step = dur > 1800 ? 300 : dur > 600 ? 120 : 60;
-  for (let t = step; t < dur; t += step) ctx.fillText(fmt(t), x(t) + 3, h - 4);
+  for (let s = step; s < dur; s += step) ctx.fillText(fmt(s), x(s) + 3, h - 4);
+}
+function window_() {
+  const m = mom(); if (m) return [m.c.start_s, m.c.end_s];
+  const t = $("video").currentTime || 0; return [Math.max(0, t - 10), Math.min(duration(), t + 10)];
 }
 function drawMini() {
-  const c = cand(); if (!c) return;
   const [ctx, w, h] = fitCanvas($("mini"));
-  if (segScores) drawScores(ctx, w, h, segScores, c.start_s, c.end_s);
-  const x = (t) => ((t - c.start_s) / (c.end_s - c.start_s)) * w;
-  for (const e of c.events) {
-    ctx.fillStyle = COLORS[c.verdict]; ctx.fillRect(x(e.t) - 1, 0, 3, h);
+  const [t0, t1] = window_(), x = (t) => ((t - t0) / (t1 - t0)) * w;
+  const m = mom();
+  if (miniScores && m) {
+    drawThreshold(ctx, w, h, miniScores.candidate_threshold, [4, 4]);
+    drawThreshold(ctx, w, h, miniScores.working_threshold, []);
+    drawCurve(ctx, w, h, miniScores, t0, t1, KIND_COLOR[m.kind]);
+    for (const e of m.c.events) { ctx.fillStyle = COLORS[m.c.verdict]; ctx.fillRect(x(e.t) - 1, 0, 3, h); }
   }
   ctx.fillStyle = "#ff8a3d";
-  for (const m of session.missed) if (m.t >= c.start_s && m.t <= c.end_s) ctx.fillRect(x(m.t) - 1, 0, 3, h);
-  const t = c.start_s + $("video").currentTime;
-  ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h);
+  for (const mk of allMissed()) if (mk.t >= t0 && mk.t <= t1) ctx.fillRect(x(mk.t) - 1, 0, 3, h);
+  const t = $("video").currentTime || 0;
+  if (t >= t0 && t <= t1) { ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h); }
 }
 
-// ---- state ------------------------------------------------------------------------
+// ---- panel ------------------------------------------------------------------------
 function renderPanel() {
-  const c = cand();
-  const done = session.candidates.filter((x) => x.verdict).length, total = session.candidates.length;
+  const done = moments.filter((m) => m.c.verdict).length, total = moments.length;
   $("progress").innerHTML = `Проверено ${done} из ${total}<span class="bar"><i style="width:${total ? (100 * done) / total : 0}%"></i></span>`;
-  $("cand-title").textContent = `#${c.id} · ${fmt(c.start_s)} – ${fmt(c.end_s)}`;
-  $("cand-sub").textContent = `найдено ${words().many}: ${detected(c)} · пик score ${c.peak_score.toFixed(2)}`;
-  $("events").innerHTML = "";
-  for (const e of c.events) {
-    const chip = document.createElement("span");
-    chip.className = "chip"; chip.textContent = `${fmt(e.t)} · ${e.confidence.toFixed(2)}`;
-    chip.onclick = () => seek(e.t - 2);
-    $("events").append(chip);
+  const m = mom();
+  document.querySelectorAll(".verdicts button, #count-minus, #count-plus").forEach((b) => (b.disabled = !m));
+  if (m) {
+    const w = word(m.kind);
+    $("cand-title").innerHTML = `<span class="tag ${m.kind}">${esc(w.one)}</span> ${fmt(m.c.start_s)} – ${fmt(m.c.end_s)}`;
+    const dead = m.c.events.filter((e) => e.dead).length;
+    $("cand-sub").textContent = `найдено ${w.many}: ${detected(m)} · пик score ${m.c.peak_score.toFixed(2)}` +
+      (dead ? ` · ${dead} при полосе смерти (скорее всего не ваш)` : "");
+    $("events").innerHTML = "";
+    for (const e of m.c.events) {
+      const chip = document.createElement("span");
+      chip.className = "chip" + (e.dead ? " dead" : "");
+      chip.textContent = `${fmt(e.t)} · ${e.confidence.toFixed(2)}${e.dead ? " · не ваш?" : ""}`;
+      chip.onclick = () => seek(e.t - 2);
+      $("events").append(chip);
+    }
+    document.querySelectorAll(".verdicts button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.v === m.c.verdict));
+    $("count-label").textContent = `${w.many[0].toUpperCase() + w.many.slice(1)} на самом деле:`;
+    $("count").textContent = count(m);
+    $("count-note").textContent = m.c.kills !== null && m.c.kills !== detected(m) ? "исправлено" : "";
+  } else {
+    $("cand-title").textContent = "—"; $("cand-sub").textContent = ""; $("events").innerHTML = "";
   }
-  document.querySelectorAll(".verdicts button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.v === c.verdict));
-  $("kills").textContent = kills(c);
-  $("kills-note").textContent = c.kills !== null && c.kills !== detected(c) ? "исправлено" : "";
   $("missed").innerHTML = "";
-  session.missed.forEach((m, i) => {
-    if (m.t < c.start_s || m.t > c.end_s) return;
+  for (const mk of allMissed()) {
     const chip = document.createElement("span");
-    chip.className = "chip"; chip.title = "клик — удалить";
-    chip.textContent = `пропущен ${fmt(m.t)} ✕`;
-    chip.onclick = () => deleteMissed(i);
+    chip.className = "chip";
+    chip.innerHTML = `<span class="tag ${mk.kind}">${esc(word(mk.kind).short)}</span> ${fmt(mk.t)} <span title="удалить">✕</span>`;
+    chip.onclick = (ev) => (ev.target.title === "удалить" ? deleteMissed(mk.kind, mk.i) : seek(mk.t - 3));
     $("missed").append(chip);
-  });
+  }
+  for (const kind of ["elimination", "assist"]) $(`add-${kind}`).disabled = !rec.sessions[kind];
   $("list").innerHTML = "";
-  session.candidates.forEach((x, i) => {
+  moments.forEach((x, i) => {
     const row = document.createElement("div");
     if (i === current) row.className = "sel";
-    row.innerHTML = `<i style="background:${COLORS[x.verdict]}"></i><span>#${x.id}</span>` +
-      `<span>${fmt(x.start_s)}–${fmt(x.end_s)}</span><span class="muted">${kills(x)} ${words().short}</span>`;
+    const dead = x.c.events.some((e) => e.dead) ? `<span class="tag dead">не ваш?</span>` : "";
+    row.innerHTML = `<i style="background:${COLORS[x.c.verdict]}"></i>` +
+      `<span class="tag ${x.kind}">${esc(word(x.kind).short)} ${count(x)}</span>${dead}` +
+      `<span class="t">${fmt(x.c.start_s)}–${fmt(x.c.end_s)}</span>`;
     row.onclick = () => select(i);
     $("list").append(row);
   });
   drawTimeline(); drawMini();
 }
 async function select(i, autoplay = true) {
-  if (!session.candidates.length) return;
-  current = Math.max(0, Math.min(i, session.candidates.length - 1));
-  const c = cand();
-  $("video").src = `/segments/${encodeURIComponent(c.segment)}`;
-  if (autoplay) $("video").play().catch(() => {});
-  segScores = null; renderPanel();
+  if (!moments.length) return;
+  current = Math.max(0, Math.min(i, moments.length - 1));
+  const m = mom();
+  miniScores = null; renderPanel();
+  seek(m.c.start_s, autoplay);
+  $("list").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
   try {
-    segScores = await api("GET", `/api/scores?start=${c.start_s}&end=${c.end_s}&bins=400`);
+    miniScores = await api("GET", `/api/scores?${Q}&kind=${m.kind}&start=${m.c.start_s}&end=${m.c.end_s}&bins=400`);
     drawMini();
   } catch (e) { toast(e.message); }
-  $("list").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
 }
-function seek(t) {
-  const c = cand(); $("video").currentTime = Math.max(0, Math.min(t - c.start_s, c.end_s - c.start_s));
-  $("video").play().catch(() => {});
+function seek(t, play = true) {
+  const v = $("video");
+  v.currentTime = Math.max(0, Math.min(t, duration()));
+  if (play) v.play().catch(() => {});
 }
 async function update(body) {
-  const c = cand();
+  const m = mom(); if (!m) return false;
   try {
-    const saved = await api("POST", `/api/candidates/${c.id}`, body);
-    Object.assign(c, saved); renderPanel(); return true;
+    const saved = await api("POST", `/api/candidate?${Q}&kind=${m.kind}&id=${m.c.id}`, body);
+    Object.assign(m.c, saved); renderPanel(); return true;
   } catch (e) { toast(e.message); return false; }
 }
 async function setVerdict(v) {
   if (!(await update({ verdict: v }))) return;
-  const next = session.candidates.findIndex((x, i) => i > current && !x.verdict);
-  const first = session.candidates.findIndex((x) => !x.verdict);
+  const next = moments.findIndex((x, i) => i > current && !x.c.verdict);
+  const first = moments.findIndex((x) => !x.c.verdict);
   const target = next >= 0 ? next : first;
   if (target >= 0) setTimeout(() => select(target), 250);
-  else toast("Все фрагменты проверены");
+  else toast("Все моменты проверены");
 }
-async function markMissed() {
-  const t = cand().start_s + $("video").currentTime;
-  try { session.missed = await api("POST", "/api/missed", { t }); renderPanel(); }
-  catch (e) { toast(e.message); }
+async function addMissed(kind) {
+  if (!rec.sessions[kind]) return;
+  const t = $("video").currentTime;
+  try {
+    const list = await api("POST", `/api/missed?${Q}&kind=${kind}`, { t });
+    rec.sessions[kind].missed = list; renderPanel();
+  } catch (e) { toast(e.message); }
 }
-async function deleteMissed(i) {
-  try { session.missed = await api("DELETE", `/api/missed/${i}`); renderPanel(); }
-  catch (e) { toast(e.message); }
+async function deleteMissed(kind, i) {
+  try {
+    rec.sessions[kind].missed = await api("DELETE", `/api/missed?${Q}&kind=${kind}&i=${i}`);
+    renderPanel();
+  } catch (e) { toast(e.message); }
 }
 
 // ---- input ------------------------------------------------------------------------
 document.querySelectorAll(".verdicts button").forEach((b) => (b.onclick = () => setVerdict(b.dataset.v)));
-$("kills-minus").onclick = () => update({ kills: Math.max(0, kills(cand()) - 1) });
-$("kills-plus").onclick = () => update({ kills: kills(cand()) + 1 });
-$("mark-missed").onclick = markMissed;
-$("video").addEventListener("timeupdate", drawMini);
+$("count-minus").onclick = () => update({ kills: Math.max(0, count(mom()) - 1) });
+$("count-plus").onclick = () => update({ kills: count(mom()) + 1 });
+$("add-elimination").onclick = () => addMissed("elimination");
+$("add-assist").onclick = () => addMissed("assist");
+$("video").addEventListener("timeupdate", () => {
+  const v = $("video"), m = mom();
+  if (m && $("autopause").checked && !v.paused && v.currentTime >= m.c.end_s && v.currentTime < m.c.end_s + 1) v.pause();
+  $("clock").textContent = `${fmt(v.currentTime)} / ${fmt(duration())}`;
+  drawTimeline(); drawMini();
+});
 $("mini").addEventListener("click", (ev) => {
-  const c = cand(), r = $("mini").getBoundingClientRect();
-  seek(c.start_s + ((ev.clientX - r.left) / r.width) * (c.end_s - c.start_s));
+  const [t0, t1] = window_(), r = $("mini").getBoundingClientRect();
+  seek(t0 + ((ev.clientX - r.left) / r.width) * (t1 - t0));
 });
 $("timeline").addEventListener("click", (ev) => {
   const r = $("timeline").getBoundingClientRect();
-  const t = ((ev.clientX - r.left) / r.width) * session.video.duration_s;
-  let best = -1, bestDist = Infinity;
-  session.candidates.forEach((c, i) => {
-    const d = t < c.start_s ? c.start_s - t : t > c.end_s ? t - c.end_s : 0;
-    if (d < bestDist) { best = i; bestDist = d; }
-  });
-  if (best >= 0) select(best);
+  const t = ((ev.clientX - r.left) / r.width) * duration();
+  const lane = ev.clientY - r.top < r.height / 2 ? "elimination" : "assist";
+  const hit = moments.findIndex((m) => m.kind === lane && t >= m.c.start_s && t <= m.c.end_s);
+  if (hit >= 0 && hit !== current) { current = hit; renderPanel(); select(hit, false); }
+  seek(t);
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.ctrlKey || ev.altKey || ev.metaKey || !session?.candidates.length) return;
+  if (ev.ctrlKey || ev.altKey || ev.metaKey || !rec || ev.target.tagName === "INPUT") return;
   const v = $("video");
   const map = { KeyY: "confirmed", KeyN: "rejected", KeyS: "spectating" };
-  if (map[ev.code]) setVerdict(map[ev.code]);
-  else if (/^(Digit|Numpad)\d$/.test(ev.code)) update({ kills: Number(ev.code.slice(-1)) });
-  else if (ev.code === "KeyM") markMissed();
-  else if (ev.code === "Backspace") update({ verdict: null, kills: null });
+  if (map[ev.code] && mom()) setVerdict(map[ev.code]);
+  else if (/^(Digit|Numpad)\d$/.test(ev.code) && mom()) update({ kills: Number(ev.code.slice(-1)) });
+  else if (ev.code === "KeyM") addMissed("elimination");
+  else if (ev.code === "KeyA") addMissed("assist");
+  else if (ev.code === "Backspace" && mom()) update({ verdict: null, kills: null });
   else if (ev.code === "ArrowRight") select(current + 1);
   else if (ev.code === "ArrowLeft") select(current - 1);
+  else if (ev.code === "KeyJ") seek(v.currentTime - 5, !v.paused);
+  else if (ev.code === "KeyL") seek(v.currentTime + 5, !v.paused);
   else if (ev.code === "Space") v.paused ? v.play() : v.pause();
-  else if (ev.code === "KeyR") { v.currentTime = 0; v.play().catch(() => {}); }
+  else if (ev.code === "KeyR" && mom()) seek(mom().c.start_s);
   else return;
   ev.preventDefault();
 });
-window.addEventListener("resize", () => { if (session) { drawTimeline(); drawMini(); } });
+window.addEventListener("resize", () => { if (rec) { drawTimeline(); drawMini(); } });
 
 // ---- start ------------------------------------------------------------------------
-(async () => {
+function scanBar() {
+  const job = rec.job, bar = $("scanbar");
+  const running = job && (job.state === "queued" || job.state === "running");
+  const scanned = Object.keys(rec.sessions).length > 0;
+  if (scanned && !running && !(job && job.state === "error")) { bar.hidden = true; return running; }
+  bar.hidden = false;
+  if (rec.writing) {
+    bar.textContent = "Запись ещё идёт: смотреть можно, сканировать — когда OBS её допишет.";
+  } else if (running) {
+    const pct = Math.round((job.share || 0) * 100);
+    bar.innerHTML = `${job.state === "queued" ? "Скан в очереди…" : `Сканирую… ${pct}%`}` +
+      `<span class="bar"><i style="width:${pct}%"></i></span>` +
+      `<span class="muted">моменты появятся здесь сами</span>`;
+  } else {
+    const failed = job && job.state === "error" ? `Скан не удался: ${esc(job.error)}. ` : "";
+    bar.innerHTML = `${failed}${scanned ? "" : "Запись не отсканирована: смотреть можно, но моментов на таймлайне нет и разметки тоже."}` +
+      ` <button id="scan">${scanned ? "Сканировать заново" : "Сканировать"}</button>`;
+    $("scan").onclick = async () => {
+      try { await api("POST", `/api/scan?${Q}`); } catch (e) { toast(e.message); }
+      load();
+    };
+  }
+  return running;
+}
+async function load() {
   try {
-    session = await api("GET", "/api/session");
-    applyWords();
-    document.title = `Проверка ${words().many} — ${session.video.name}`;
-    $("video-name").textContent = `${session.video.name} · ${words().many}`;
-    $("video-meta").textContent = `${session.video.width}×${session.video.height} · ${fmt(session.video.duration_s)}`;
-    globalScores = await api("GET", "/api/scores?bins=1600");
-    $("thresholds").textContent = `пунктир — порог кандидатов ${globalScores.candidate_threshold}, ` +
-      `линия — рабочий порог ${globalScores.working_threshold}`;
-    if (!session.candidates.length) {
-      $("main").innerHTML = '<div class="empty">Кандидатов не найдено. Посмотрите на график score: ' +
-        "если пиков нет, шаблон или ROI не совпадают с видео.</div>";
-      $("progress").textContent = "";
-      drawTimeline(); return;
+    const hadMoments = moments.length > 0;
+    rec = await api("GET", `/api/rec?${Q}`);
+    document.title = `${rec.name} — Finals Clipper`;
+    $("video-name").textContent = rec.name;
+    $("video-meta").textContent = [rec.width && `${rec.width}×${rec.height}`, rec.duration_s && fmt(rec.duration_s),
+      rec.cut_off && "оборвана: перемотка не работает, почините на странице записей"].filter(Boolean).join(" · ");
+    if (!$("video").src) $("video").src = `/video?${Q}`;
+    const running = scanBar();
+    if (running) setTimeout(load, 2000);
+    buildMoments();
+    scores = {};
+    for (const kind of Object.keys(rec.sessions)) {
+      scores[kind] = await api("GET", `/api/scores?${Q}&kind=${kind}&bins=1600`);
     }
-    const firstOpen = session.candidates.findIndex((c) => !c.verdict);
-    select(firstOpen >= 0 ? firstOpen : 0, false);
+    if (!moments.length) {
+      current = -1; renderPanel();
+      if (Object.keys(rec.sessions).length) toast("Детектор не нашёл моментов. Отметьте пропущенные по ходу просмотра (M / A).");
+      return;
+    }
+    if (!hadMoments) {
+      const firstOpen = moments.findIndex((m) => !m.c.verdict);
+      select(firstOpen >= 0 ? firstOpen : 0, false);
+    } else renderPanel();
   } catch (e) { toast(e.message); }
-})();
+}
+$("video").addEventListener("loadedmetadata", () => { if (rec) renderPanel(); });
+load();
 </script>
 </body>
 </html>

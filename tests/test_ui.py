@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import threading
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -15,18 +16,21 @@ from test_process import make_popup, write_clip
 
 from finals_clipper.config import load_config
 from finals_clipper.game import GameState
+from finals_clipper.review.library import Library
+from finals_clipper.review.server import LibraryApp
 from finals_clipper.ui.live import LiveDetector, VideoFileSource
-from finals_clipper.ui.server import StatusApp, start_server
+from finals_clipper.ui.server import StatusApp
 from finals_clipper.ui.status import Level, check_clips, check_config, check_obs, recent_clips
+from finals_clipper.web import start_server
 
 POPUP_AT = (520, 300)  # top-left of the popup in a 1280x720 frame
 
 
-def no_game(name: str) -> GameState:
-    return GameState(name, (), None, foreground=False, foreground_process=None)
+def no_game(names: Sequence[str]) -> GameState:
+    return GameState(" / ".join(names), (), None, foreground=False, foreground_process=None)
 
 
-def write_config(root: Path, *, template: bool = True, resolution: str = "[2560, 1440]") -> Path:
+def write_config(root: Path, *, template: bool = True, resolution: str = "[1280, 720]") -> Path:
     (root / "templates").mkdir(exist_ok=True)
     if template:
         popup = make_popup("ELIMINATED")[10:60, 10:230]
@@ -52,6 +56,9 @@ cooldown_s = 1.0
 [clip]
 output_dir = "clips"
 
+[obs]
+port = 1  # nothing listens there: tests never reach a real OBS
+
 [obs.process]
 exe = "{(root / "obs64.exe").as_posix()}"
 """,
@@ -76,7 +83,7 @@ def test_check_config(tmp_path: Path) -> None:
     config, check = check_config(write_config(tmp_path))
     assert config is not None
     assert check.level is Level.OK
-    assert ("шаблоны сняты под", "2560×1440") in check.details
+    assert ("шаблоны сняты под", "1280×720") in check.details
 
     (tmp_path / "templates" / "elim.png").unlink()
     _, check = check_config(tmp_path / "config.toml")
@@ -90,13 +97,18 @@ def test_check_config(tmp_path: Path) -> None:
 def test_check_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = load_config(write_config(tmp_path))
     monkeypatch.delenv("OBS_WS_PASSWORD", raising=False)
-    assert check_obs(config.obs, probe_port=lambda h, p: True).level is Level.ERROR  # no exe
+    up, down = (lambda name: True), (lambda name: False)
+    assert check_obs(config.obs, probe_port=lambda h, p: True, is_running=up).level is Level.ERROR
 
     (tmp_path / "obs64.exe").write_bytes(b"")
-    assert check_obs(config.obs, probe_port=lambda h, p: False).level is Level.OFF
-    assert check_obs(config.obs, probe_port=lambda h, p: True).level is Level.WARN
+    stopped = check_obs(config.obs, probe_port=lambda h, p: False, is_running=down)
+    assert stopped.level is Level.OFF and stopped.summary.startswith("не запущен")
+    no_ws = check_obs(config.obs, probe_port=lambda h, p: False, is_running=up)
+    assert no_ws.level is Level.WARN and "WebSocket выключен" in no_ws.summary
+    assert ("процесс", "запущен") in no_ws.details
+    assert check_obs(config.obs, probe_port=lambda h, p: True, is_running=up).level is Level.WARN
     monkeypatch.setenv("OBS_WS_PASSWORD", "Zq7-secret")
-    ok = check_obs(config.obs, probe_port=lambda h, p: True)
+    ok = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up)
     assert ok.level is Level.OK
     assert "Zq7-secret" not in json.dumps(ok.payload())  # the password itself is never shown
 
@@ -146,6 +158,30 @@ def test_live_detector_finds_the_popup_and_renders_previews(tmp_path: Path) -> N
     assert (live.crop_jpeg(next(iter(config.detection))) or b"")[:2] == b"\xff\xd8"
 
 
+def test_live_detector_does_not_count_popups_while_dead(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
+
+    def dead_frame(popup: bool) -> np.ndarray:
+        img = frame(popup)
+        img[670:, :] = (75, 49, 207)  # the red "RESPAWN AVAILABLE IN" bar, top edge at 0.931
+        return img
+
+    # Own kill at 1.0 s; died at 1.8 s with its popup still up; a teammate's kill at 5.0 s.
+    popup = [10 <= i <= 25 or 50 <= i <= 65 for i in range(80)]
+    frames = [(i / 10, frame(popup[i]) if i < 18 else dead_frame(popup[i])) for i in range(80)]
+    events = [e for t, f in frames for e in live.process(t, f)]
+    assert [(round(e.t_s, 1), e.counted) for e in events] == [(1.0, True), (5.0, False)]
+
+    snap = live.snapshot()
+    assert snap["dead"] is True
+    assert [e["counted"] for e in snap["events"]] == [False, True]  # newest first
+    app = StatusApp(tmp_path / "config.toml", live, locate=no_game)
+    detector = {c["key"]: c for c in app.status_payload()["checks"]}["detector"]
+    assert ["игрок", "мёртв: новые события не засчитываются"] in detector["details"]
+    assert ["событий", "1 (ещё 1 не ваших)"] in detector["details"]
+
+
 def test_live_detector_thread_runs_to_the_end(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     live = LiveDetector(config, ListSource(popup_frames()))
@@ -156,28 +192,34 @@ def test_live_detector_thread_runs_to_the_end(tmp_path: Path) -> None:
     assert len(snap["events"]) == 1
 
 
-def test_status_flags_a_resolution_mismatch(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path))
+def test_live_detector_rescales_templates_to_the_frame(tmp_path: Path) -> None:
+    # Templates cut at 2560x1440, frames at 1280x720: the popup is half the template's size.
+    config = load_config(write_config(tmp_path, resolution="[2560, 1440]"))
     live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
-    live.process(0.0, frame(False))
-    checks = {
-        c["key"]: c
-        for c in StatusApp(tmp_path / "config.toml", live, locate=no_game).status_payload()[
-            "checks"
-        ]
-    }
-    assert checks["detector"]["level"] == "warn"  # frame 1280x720, templates for 2560x1440
-    assert list(checks) == ["game", "source", "detector", "obs", "clips", "config"]
-    assert (checks["game"]["level"], checks["game"]["summary"]) == ("off", "игра не запущена")
 
-    write_config(tmp_path, resolution="[1280, 720]")
+    def small_popup_frame(popup: bool) -> np.ndarray:
+        img = frame(False)
+        if popup:
+            half = cv2.resize(make_popup("ELIMINATED"), None, fx=0.5, fy=0.5)
+            x, y = POPUP_AT
+            img[y : y + half.shape[0], x : x + half.shape[1]] = half
+        return img
+
+    events = [e for i in range(40) for e in live.process(i / 10, small_popup_frame(10 <= i <= 25))]
+    assert [(e.kind.value, round(e.t_s, 1)) for e in events] == [("elimination", 1.0)]
+
     checks = {
         c["key"]: c
         for c in StatusApp(tmp_path / "config.toml", live, locate=no_game).status_payload()[
             "checks"
         ]
     }
-    assert checks["detector"]["level"] == "ok"
+    assert list(checks) == ["game", "source", "detector", "obs", "clips", "config"]
+    assert checks["detector"]["level"] == "ok"  # a known scale is not a problem
+    assert ["разрешение", "кадр 1280×720, шаблоны сняты под 2560×1440: масштаб ×0.5"] in checks[
+        "detector"
+    ]["details"]
+    assert (checks["game"]["level"], checks["game"]["summary"]) == ("off", "игра не запущена")
 
 
 # --- server --------------------------------------------------------------------------------
@@ -198,15 +240,17 @@ def test_server_serves_status_previews_and_only_real_clips(tmp_path: Path) -> No
     clip = write_clip(tmp_path / "clips" / "2026-12-11", "16-20-10_elim-x1_s10", 10, datetime.now())
     (tmp_path / "clips" / "secret.mp4").write_bytes(b"no sidecar")
     app = StatusApp(tmp_path / "config.toml", live, locate=no_game)
-    server = start_server(app)
+    server = start_server(LibraryApp(Library([], lambda: config)), app)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         status, ctype, body = get(port, "/")
-        assert status == 200 and b"Finals Clipper" in body
+        assert status == 200 and b"Finals Clipper" in body and "Состояние".encode() in body
+        assert get(port, "/records")[0] == 200
+        assert get(port, "/api/obs.jpg")[0] == 404  # OBS is not running in tests
         status, _, body = get(port, "/api/status")
         data = json.loads(body)
-        assert status == 200 and len(data["checks"]) == 6
+        assert status == 200 and len(data["checks"]) == 6 and data["obs_frame"] is False
         assert data["clips"][0]["path"] == "2026-12-11/16-20-10_elim-x1_s10.mp4"
         assert get(port, "/api/preview.jpg")[1] == "image/jpeg"
         assert get(port, "/api/roi/elimination.jpg")[0] == 200

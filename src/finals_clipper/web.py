@@ -1,0 +1,295 @@
+"""The app's local web server: the status page, the recordings dashboard and the recording page.
+
+Binds to 127.0.0.1 only and checks the Host header, so other machines and web pages
+(DNS rebinding) cannot reach it. Requests that change anything must be JSON from the page's
+own origin, which a form on another site cannot send.
+
+Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the recordings,
+`/rec?r=` one recording.
+"""
+
+from __future__ import annotations
+
+import json
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from finals_clipper.events import EventType
+from finals_clipper.media import MediaError
+from finals_clipper.review.server import CHUNK, MAX_BODY, VIDEO_TYPES, ApiError, parse_range
+from finals_clipper.ui.server import CLIP_TYPES, NotFoundError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from finals_clipper.review.server import LibraryApp
+    from finals_clipper.ui.server import StatusApp
+
+PAGES = {
+    "/": ("finals_clipper.ui", "page.html"),
+    "/records": ("finals_clipper.review", "library.html"),
+    "/rec": ("finals_clipper.review", "page.html"),
+}
+
+
+def make_handler(
+    app: LibraryApp, status: StatusApp | None, allowed_hosts: set[str]
+) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "FinalsClipper"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass  # keep the console clean; errors are reported in responses
+
+        # --- routing ------------------------------------------------------------------
+
+        def do_GET(self) -> None:
+            self._dispatch(self._get)
+
+        def do_POST(self) -> None:
+            self._dispatch(self._post, changes=True)
+
+        def do_DELETE(self) -> None:
+            self._dispatch(self._delete, changes=True)
+
+        def _dispatch(self, route: Any, *, changes: bool = False) -> None:
+            if self.headers.get("Host", "") not in allowed_hosts:
+                self._json({"error": "forbidden host"}, HTTPStatus.FORBIDDEN)
+                return
+            if changes and not self._same_origin():
+                self._json({"error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
+                return
+            url = urlsplit(self.path)
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            try:
+                route(url.path, query)
+            except ApiError as exc:
+                self._json({"error": str(exc)}, exc.status)
+            except NotFoundError:
+                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+                pass  # the browser cancelled a video request; normal while seeking
+
+        def _same_origin(self) -> bool:
+            """JSON only (a cross-site form cannot send it) and, if sent, our own Origin."""
+            kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            origin = self.headers.get("Origin")
+            if origin is not None and urlsplit(origin).netloc not in allowed_hosts:
+                return False
+            return kind == "application/json"
+
+        def _get(self, path: str, q: dict[str, str]) -> None:
+            if path in PAGES:
+                package, name = PAGES[path]
+                if path == "/" and status is None:
+                    package, name = PAGES["/records"]
+                page = resources.files(package).joinpath(name)
+                self._send(page.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/nav.js":
+                script = resources.files("finals_clipper.ui").joinpath("nav.js")
+                self._send(script.read_bytes(), "text/javascript; charset=utf-8")
+            elif path.startswith(
+                ("/api/status", "/api/preview", "/api/roi/", "/api/obs", "/clips/")
+            ):
+                self._status(path)
+            elif path == "/api/library":
+                self._json(app.library_payload())
+            elif path == "/api/rec":
+                self._json(app.recording_payload(self._arg(q, "r")))
+            elif path == "/api/scores":
+                review = app.review(self._arg(q, "r"), self._arg(q, "kind"))
+                try:
+                    bins = int(q.get("bins", "1200"))
+                    start = float(q["start"]) if "start" in q else None
+                    end = float(q["end"]) if "end" in q else None
+                except ValueError:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "bad scores query") from None
+                self._json(review.scores_payload(max(1, min(bins, 10000)), start, end))
+            elif path == "/thumb":
+                video = app.recording(self._arg(q, "r"))
+                try:
+                    thumb = app.library.thumbnail(video)
+                except MediaError:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "no preview") from None
+                self._send(thumb.read_bytes(), "image/jpeg", cache=True)
+            elif path == "/video":
+                video = app.recording(self._arg(q, "r"))
+                self._file(video, VIDEO_TYPES.get(video.suffix.lower(), "video/mp4"))
+            else:
+                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
+
+        def _status(self, path: str) -> None:
+            if status is None:
+                raise NotFoundError(path)
+            live = status.live
+            if path == "/api/status":
+                self._json(status.status_payload())
+            elif path == "/api/preview.jpg":
+                self._image(live.preview_jpeg() if live else None)
+            elif path == "/api/obs.jpg":
+                self._image(status.obs_frame())
+            elif path.startswith("/api/roi/") and path.endswith(".jpg"):
+                try:
+                    kind = EventType(path.removeprefix("/api/roi/").removesuffix(".jpg"))
+                except ValueError:
+                    raise NotFoundError(path) from None
+                self._image(live.crop_jpeg(kind) if live else None)
+            elif path.startswith("/clips/"):
+                clip = status.clip_file(unquote(path.removeprefix("/clips/")))
+                self._file(clip, CLIP_TYPES[clip.suffix])
+            else:
+                raise NotFoundError(path)
+
+        def _post(self, path: str, q: dict[str, str]) -> None:
+            body = self._body()
+            if path in ("/api/scan", "/api/repair"):
+                self._json(app.start(self._arg(q, "r"), path.removeprefix("/api/")))
+            elif path == "/api/candidate":
+                review = app.review(self._arg(q, "r"), self._arg(q, "kind"))
+                try:
+                    cid = int(self._arg(q, "id"))
+                except ValueError:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "bad candidate id") from None
+                self._json(review.set_verdict(cid, body))
+            elif path == "/api/missed":
+                review = app.review(self._arg(q, "r"), self._arg(q, "kind"))
+                self._json(review.add_missed(body))
+            else:
+                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
+
+        def _delete(self, path: str, q: dict[str, str]) -> None:
+            if path == "/api/missed":
+                review = app.review(self._arg(q, "r"), self._arg(q, "kind"))
+                try:
+                    index = int(self._arg(q, "i"))
+                except ValueError:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "bad index") from None
+                self._json(review.delete_missed(index))
+            else:
+                raise ApiError(HTTPStatus.NOT_FOUND, "not found")
+
+        # --- helpers ------------------------------------------------------------------
+
+        @staticmethod
+        def _arg(q: dict[str, str], name: str) -> str:
+            if name not in q:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"missing {name}")
+            return q[name]
+
+        def _body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body too large")
+            try:
+                data = json.loads(self.rfile.read(length) or b"{}")
+            except json.JSONDecodeError as exc:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"invalid JSON: {exc}") from None
+            if not isinstance(data, dict):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "expected a JSON object")
+            return data
+
+        def _json(self, data: object, status: HTTPStatus = HTTPStatus.OK) -> None:
+            self._send(json.dumps(data).encode(), "application/json", status)
+
+        def _image(self, data: bytes | None) -> None:
+            if data is None:
+                raise NotFoundError("image")
+            self._send(data, "image/jpeg")
+
+        def _send(
+            self,
+            payload: bytes,
+            content_type: str,
+            status: HTTPStatus = HTTPStatus.OK,
+            *,
+            cache: bool = False,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            # A preview's URL names the recording, not the frame: keep it a few minutes only.
+            self.send_header("Cache-Control", "private, max-age=300" if cache else "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _file(self, path: Path, content_type: str) -> None:
+            size = path.stat().st_size
+            try:
+                span = parse_range(self.headers.get("Range"), size)
+            except ValueError:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start, end = span if span else (0, size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if span else HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if span:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with path.open("rb") as fh:
+                fh.seek(start)
+                remaining = end - start + 1
+                while remaining > 0:
+                    chunk = fh.read(min(CHUNK, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+
+    return Handler
+
+
+def start_server(
+    app: LibraryApp, status: StatusApp | None = None, port: int = 0
+) -> ThreadingHTTPServer:
+    """Create the server on 127.0.0.1 (port 0 = any free port); call `serve_forever` on it."""
+    hosts: set[str] = set()  # filled in once the port is known; the handler reads it live
+
+    class _Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+    server = _Server(("127.0.0.1", port), make_handler(app, status, hosts))
+    real_port = server.server_address[1]
+    hosts.update({f"127.0.0.1:{real_port}", f"localhost:{real_port}"})
+    return server
+
+
+def serve(
+    app: LibraryApp,
+    status: StatusApp | None = None,
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+    open_path: str = "/",
+) -> None:
+    """Serve until Ctrl+C, running the live detector meanwhile; opens `open_path` in a browser."""
+    server = start_server(app, status, port)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    print(f"Finals Clipper: {base}/  (Ctrl+C to stop)", flush=True)
+    live = status.live if status else None
+    if live is not None:
+        live.start()
+    if open_browser:
+        webbrowser.open(base + open_path)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if live is not None:
+            live.stop()
+        if status is not None:
+            status.obs.close()
+        server.server_close()
+
+
+def recording_path(key: str) -> str:
+    return f"/rec?r={quote(key)}"

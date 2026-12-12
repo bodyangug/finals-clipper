@@ -14,14 +14,20 @@ import cv2
 import numpy as np
 import pytest
 
-from finals_clipper.config import Roi
+from finals_clipper.config import AppConfig, Roi
 from finals_clipper.events import EventType
-from finals_clipper.media import PixelRegion, extract_frame, read_roi_frames
+from finals_clipper.media import (
+    MediaError,
+    PixelRegion,
+    VideoInfo,
+    extract_frame,
+    read_roi_frames,
+)
+from finals_clipper.review.library import Library
 from finals_clipper.review.scan import ScanOptions, find_events, scan_video
-from finals_clipper.review.server import ReviewApp, parse_range, start_server
+from finals_clipper.review.server import LibraryApp, ReviewApp, parse_range
 from finals_clipper.review.store import (
     SCORES_FILE,
-    SEGMENTS_DIR,
     SESSION_FILE,
     Candidate,
     CandidateEvent,
@@ -36,6 +42,7 @@ from finals_clipper.review.store import (
     review_dir_for,
     save_scores,
 )
+from finals_clipper.web import start_server
 
 ELIM = EventType.ELIMINATION
 SEGMENT_BYTES = bytes(range(256)) * 40  # 10 KiB of predictable data
@@ -208,21 +215,44 @@ def test_parse_range() -> None:
             parse_range(bad, 100)
 
 
+FAR_FUTURE = 4e9  # a clock long after every test file was written: nothing is "recording"
+
+
+def fake_probe(path: Path, **_: object) -> VideoInfo:
+    return VideoInfo(width=1280, height=720, duration_s=60.0, fps=30.0, codec="h264")
+
+
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[tuple[int, Path]]:
-    review_dir = tmp_path / "match.review"
-    (review_dir / SEGMENTS_DIR).mkdir(parents=True)
-    make_session(tmp_path / "match.mkv").save(review_dir / SESSION_FILE)
+    folder = tmp_path / "video"
+    folder.mkdir()
+    video = folder / "match.mkv"
+    video.write_bytes(SEGMENT_BYTES)
+    (folder / "notes.txt").write_text("not a recording")
+    (tmp_path / "secret.mkv").write_bytes(b"outside the recordings folder")
+    review_dir = review_dir_for(video, ELIM)
+    review_dir.mkdir()
+    make_session(video).save(review_dir / SESSION_FILE)
     save_scores(review_dir / SCORES_FILE, np.linspace(0, 1, 1800, dtype=np.float32))
-    (review_dir / SEGMENTS_DIR / "001.mp4").write_bytes(SEGMENT_BYTES)
-    (review_dir / "secret.txt").write_text("not for the browser")
 
-    srv = start_server(ReviewApp(review_dir))
+    config = AppConfig.model_validate(
+        {
+            "clip": {"output_dir": str(tmp_path / "clips")},
+            "capture": {"roi": {"elimination": {"x": 0.4, "y": 0.5, "w": 0.2, "h": 0.1}}},
+            "detection": {"elimination": {"templates": ["t.png"], "threshold": 0.8}},
+        }
+    )
+    library = Library([folder], lambda: config, prober=fake_probe, clock=lambda: FAR_FUTURE)
+    srv = start_server(LibraryApp(library))
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     yield srv.server_address[1], review_dir
     srv.shutdown()
     srv.server_close()
+
+
+R = "r=0/match.mkv"
+JSON = {"Content-Type": "application/json"}
 
 
 def call(
@@ -233,8 +263,11 @@ def call(
     headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    if body is None and method in ("POST", "DELETE"):
+        body = {}
     data = json.dumps(body).encode() if body is not None else None
-    conn.request(method, path, body=data, headers=headers or {})
+    sent = ({**JSON} if data is not None else {}) | (headers or {})
+    conn.request(method, path, body=data, headers=sent)
     resp = conn.getresponse()
     result = resp.status, dict(resp.getheaders()), resp.read()
     conn.close()
@@ -247,43 +280,65 @@ def call_json(port: int, method: str, path: str, body: object | None = None) -> 
     return json.loads(payload)
 
 
-def test_page_and_session(server: tuple[int, Path]) -> None:
+def test_pages_and_library(server: tuple[int, Path]) -> None:
     port, _ = server
-    status, headers, page = call(port, "GET", "/")
-    assert status == 200 and headers["Content-Type"].startswith("text/html")
-    assert b"Finals Clipper" in page
-    session = call_json(port, "GET", "/api/session")
-    assert session["video"]["name"] == "match.mkv"
-    assert len(session["candidates"]) == 2
+    for path in ("/", "/records", "/rec?" + R):
+        status, headers, page = call(port, "GET", path)
+        assert status == 200 and headers["Content-Type"].startswith("text/html")
+        assert b"Finals Clipper" in page and b'src="/nav.js"' in page
+    assert call(port, "GET", "/")[2] == call(port, "GET", "/records")[2]  # no status part here
+    status, headers, script = call(port, "GET", "/nav.js")
+    assert status == 200 and headers["Content-Type"].startswith("text/javascript")
+    assert b"/records" in script
+    for path in ("/api/status", "/api/obs.jpg", "/api/preview.jpg", "/clips/a.mp4"):
+        assert call(port, "GET", path)[0] == 404
+    library = call_json(port, "GET", "/api/library")
+    [entry] = library["recordings"]  # notes.txt is not a recording
+    assert entry["key"] == "0/match.mkv" and entry["duration_s"] == 60.0
+    assert entry["kinds"]["elimination"]["candidates"] == 2
+    assert not entry["writing"] and not entry["cut_off"]
+
+
+def test_recording_payload(server: tuple[int, Path]) -> None:
+    port, _ = server
+    rec = call_json(port, "GET", "/api/rec?" + R)
+    assert rec["name"] == "match.mkv"
+    session = rec["sessions"]["elimination"]
+    assert session["video"]["name"] == "match.mkv" and len(session["candidates"]) == 2
+    assert call(port, "GET", "/api/rec?r=0/other.mkv")[0] == 404
+    assert call(port, "GET", "/api/rec")[0] == 400
 
 
 def test_scores_whole_video_and_range(server: tuple[int, Path]) -> None:
     port, _ = server
-    whole = call_json(port, "GET", "/api/scores?bins=100")
+    whole = call_json(port, "GET", f"/api/scores?{R}&kind=elimination&bins=100")
     assert len(whole["bins"]) == 100
     assert whole["bin_s"] == pytest.approx(0.6)
     assert whole["candidate_threshold"] == 0.6
-    part = call_json(port, "GET", "/api/scores?start=10&end=20&bins=10")
+    part = call_json(port, "GET", f"/api/scores?{R}&kind=elimination&start=10&end=20&bins=10")
     assert part["start_s"] == pytest.approx(10.0)
     assert len(part["bins"]) == 10
-    status, _, _ = call(port, "GET", "/api/scores?start=abc")
-    assert status == 400
+    assert call(port, "GET", f"/api/scores?{R}&kind=elimination&start=abc")[0] == 400
+    assert call(port, "GET", f"/api/scores?{R}&kind=assist")[0] == 404  # not scanned
+    assert call(port, "GET", f"/api/scores?{R}&kind=nonsense")[0] == 400
 
 
 def test_verdicts_are_saved_to_disk(server: tuple[int, Path]) -> None:
     port, review_dir = server
-    saved = call_json(port, "POST", "/api/candidates/1", {"verdict": "spectating"})
+    url = f"/api/candidate?{R}&kind=elimination&id="
+    saved = call_json(port, "POST", url + "1", {"verdict": "spectating"})
     assert saved["verdict"] == "spectating"
-    call_json(port, "POST", "/api/candidates/1", {"kills": 3})
+    call_json(port, "POST", url + "1", {"kills": 3})
     on_disk = ReviewSession.load(review_dir / SESSION_FILE).candidate(1)
     assert (on_disk.verdict, on_disk.kills) == (Verdict.SPECTATING, 3)
 
-    call_json(port, "POST", "/api/candidates/1", {"verdict": None, "kills": None})
+    call_json(port, "POST", url + "1", {"verdict": None, "kills": None})
     assert ReviewSession.load(review_dir / SESSION_FILE).candidate(1).verdict is None
 
-    assert call(port, "POST", "/api/candidates/1", {"verdict": "maybe"})[0] == 400
-    assert call(port, "POST", "/api/candidates/1", {"kills": -1})[0] == 400
-    assert call(port, "POST", "/api/candidates/42", {"verdict": "confirmed"})[0] == 404
+    assert call(port, "POST", url + "1", {"verdict": "maybe"})[0] == 400
+    assert call(port, "POST", url + "1", {"kills": -1})[0] == 400
+    assert call(port, "POST", url + "42", {"verdict": "confirmed"})[0] == 404
+    assert call(port, "POST", url + "x", {"verdict": "confirmed"})[0] == 400
 
 
 def test_missed_mark_takes_the_session_event_kind(tmp_path: Path) -> None:
@@ -300,50 +355,102 @@ def test_missed_mark_takes_the_session_event_kind(tmp_path: Path) -> None:
 
 def test_missed_marks(server: tuple[int, Path]) -> None:
     port, review_dir = server
-    call_json(port, "POST", "/api/missed", {"t": 30.5})
-    marks = call_json(port, "POST", "/api/missed", {"t": 12.0})
+    url = f"/api/missed?{R}&kind=elimination"
+    call_json(port, "POST", url, {"t": 30.5})
+    marks = call_json(port, "POST", url, {"t": 12.0})
     assert [m["t"] for m in marks] == [12.0, 30.5]
-    assert call(port, "POST", "/api/missed", {"t": 999})[0] == 400  # past the end
-    assert call(port, "POST", "/api/missed", {})[0] == 400
-    marks = call_json(port, "DELETE", "/api/missed/0")
+    assert call(port, "POST", url, {"t": 999})[0] == 400  # past the end
+    assert call(port, "POST", url, {})[0] == 400
+    marks = call_json(port, "DELETE", url + "&i=0")
     assert [m["t"] for m in marks] == [30.5]
-    assert call(port, "DELETE", "/api/missed/5")[0] == 404
+    assert call(port, "DELETE", url + "&i=5")[0] == 404
     assert len(ReviewSession.load(review_dir / SESSION_FILE).missed) == 1
 
 
-def test_segments_support_ranges(server: tuple[int, Path]) -> None:
+def test_recording_is_served_with_ranges(server: tuple[int, Path]) -> None:
     port, _ = server
-    status, headers, body = call(port, "GET", "/segments/001.mp4")
+    status, headers, body = call(port, "GET", "/video?" + R)
     assert status == 200 and body == SEGMENT_BYTES
-    assert headers["Accept-Ranges"] == "bytes"
-    status, headers, body = call(
-        port, "GET", "/segments/001.mp4", headers={"Range": "bytes=100-199"}
-    )
+    assert headers["Accept-Ranges"] == "bytes" and headers["Content-Type"] == "video/x-matroska"
+    status, headers, body = call(port, "GET", "/video?" + R, headers={"Range": "bytes=100-199"})
     assert status == 206 and body == SEGMENT_BYTES[100:200]
     assert headers["Content-Range"] == f"bytes 100-199/{len(SEGMENT_BYTES)}"
-    status, headers, _ = call(port, "GET", "/segments/001.mp4", headers={"Range": "bytes=99999-"})
+    status, headers, _ = call(port, "GET", "/video?" + R, headers={"Range": "bytes=99999-"})
     assert status == 416
 
 
-def test_only_known_segments_are_served(server: tuple[int, Path]) -> None:
+def test_only_listed_recordings_are_served(server: tuple[int, Path]) -> None:
     port, _ = server
-    assert call(port, "GET", "/segments/002.mp4")[0] == 404  # listed, but file missing
-    for path in ("/segments/../secret.txt", "/segments/..%2Fsecret.txt", "/segments/review.json"):
-        assert call(port, "GET", path)[0] == 404
+    for key in (
+        "0/notes.txt",
+        "0/../secret.mkv",
+        "0/..%2Fsecret.mkv",
+        "1/match.mkv",
+        "x/match.mkv",
+    ):
+        assert call(port, "GET", f"/video?r={key}")[0] == 404, key
     assert call(port, "GET", "/nope")[0] == 404
+
+
+def test_preview_frames(tmp_path: Path) -> None:
+    folder = tmp_path / "video"
+    folder.mkdir()
+    (folder / "match.mkv").write_bytes(b"x")
+    (folder / "bad.mkv").write_bytes(b"y")
+
+    def thumbnailer(path: Path, at: float, dest: Path) -> None:
+        if path.name == "bad.mkv":
+            raise MediaError("unreadable")
+        dest.write_bytes(b"\xff\xd8preview")
+
+    config = AppConfig.model_validate({"clip": {"output_dir": str(tmp_path / "clips")}})
+    library = Library(
+        [folder],
+        lambda: config,
+        prober=fake_probe,
+        clock=lambda: FAR_FUTURE,
+        cache_dir=tmp_path / "cache",
+        thumbnailer=thumbnailer,
+    )
+    srv = start_server(LibraryApp(library))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        status, headers, body = call(port, "GET", "/thumb?r=0/match.mkv")
+        assert status == 200 and body == b"\xff\xd8preview"
+        assert headers["Content-Type"] == "image/jpeg"
+        assert call(port, "GET", "/thumb?r=0/bad.mkv")[0] == 404
+        assert call(port, "GET", "/thumb?r=0/none.mkv")[0] == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_foreign_host_header_is_rejected(server: tuple[int, Path]) -> None:
     port, _ = server
-    status, _, _ = call(port, "GET", "/api/session", headers={"Host": "evil.example:80"})
+    status, _, _ = call(port, "GET", "/api/library", headers={"Host": "evil.example:80"})
     assert status == 403
+
+
+def test_changes_need_json_from_our_own_origin(server: tuple[int, Path]) -> None:
+    port, _ = server
+    url = f"/api/missed?{R}&kind=elimination"
+    form = {"Content-Type": "text/plain"}  # what a cross-site form can send without preflight
+    assert call(port, "POST", url, {"t": 1.0}, headers=form)[0] == 403
+    evil = {"Origin": "http://evil.example"}
+    assert call(port, "POST", url, {"t": 1.0}, headers=evil)[0] == 403
+    ours = {"Origin": f"http://127.0.0.1:{port}"}
+    assert call(port, "POST", url, {"t": 1.0}, headers=ours)[0] == 200
 
 
 def test_bad_json_body(server: tuple[int, Path]) -> None:
     port, _ = server
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     conn.request(
-        "POST", "/api/missed", body=b"{not json", headers={"Content-Type": "application/json"}
+        "POST",
+        f"/api/missed?{R}&kind=elimination",
+        body=b"{not json",
+        headers={"Content-Type": "application/json"},
     )
     assert conn.getresponse().status == 400
     conn.close()
@@ -417,7 +524,7 @@ def test_odd_roi_frames_match_the_decoded_frame(synthetic_video: tuple[Path, Pat
 
 
 @needs_ffmpeg
-def test_scan_finds_popups_and_cuts_segments(synthetic_video: tuple[Path, Path]) -> None:
+def test_scan_finds_popups(synthetic_video: tuple[Path, Path]) -> None:
     video, template = synthetic_video
     review_dir = review_dir_for(video)
     options = ScanOptions(
@@ -441,11 +548,7 @@ def test_scan_finds_popups_and_cuts_segments(synthetic_video: tuple[Path, Path])
     first = session.candidates[0]
     assert (first.start_s, first.end_s) == pytest.approx((1.0, 5.0), abs=0.1)
     assert first.peak_score > 0.9
-    assert {"scan", "cut"} <= set(stages)
-
-    for c in session.candidates:
-        segment = review_dir / SEGMENTS_DIR / c.segment
-        assert segment.stat().st_size > 1000
+    assert "scan" in set(stages)
     scores = load_scores(review_dir / SCORES_FILE)
     assert scores.size == pytest.approx(32 * 30, abs=2)
     assert float(scores[:60].max()) < 0.5  # before the first popup: background only

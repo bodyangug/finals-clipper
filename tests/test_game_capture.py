@@ -8,7 +8,14 @@ import numpy as np
 import pytest
 
 from finals_clipper.capture import Monitor, ScreenSource, choose_target
-from finals_clipper.game import GameState, Window, find_game, find_pids, pick_main_window
+from finals_clipper.game import (
+    GameState,
+    Window,
+    clean_title,
+    find_game,
+    find_processes,
+    pick_main_window,
+)
 from finals_clipper.ui.status import Level, check_game
 
 DISPLAY1, DISPLAY2 = "\\\\.\\DISPLAY1", "\\\\.\\DISPLAY2"
@@ -32,7 +39,8 @@ def window(
 
 def state(win: Window | None, *, running: bool = True, foreground: bool = True) -> GameState:
     pids = (42,) if running else ()
-    return GameState("Discovery.exe", pids, win, foreground, None if foreground else "chrome.exe")
+    focus = None if foreground else "chrome.exe"
+    return GameState("Discovery-d.exe", pids, win, foreground, focus)
 
 
 # --- windows -------------------------------------------------------------------------------
@@ -61,9 +69,16 @@ def test_pick_main_window_prefers_a_large_visible_one() -> None:
     assert pick_main_window([]) is None
 
 
-def test_find_pids_ignores_case() -> None:
-    procs = [(1, "explorer.exe"), (7, "discovery.EXE"), (9, "Discovery.exe")]
-    assert find_pids("Discovery.exe", procs) == [7, 9]
+NAMES = ("Discovery-d.exe", "Discovery.exe")
+
+
+def test_find_processes_takes_any_name_ignoring_case() -> None:
+    procs = [(1, "explorer.exe"), (9, "discovery.EXE"), (7, "Discovery-d.exe")]
+    assert find_processes(NAMES, procs) == [(7, "Discovery-d.exe"), (9, "discovery.EXE")]
+
+
+def test_clean_title_drops_zero_width_padding() -> None:
+    assert clean_title("​​TH​E﻿ ​FIN﻿ALS") == "THE FINALS"
 
 
 class FakeApi:
@@ -85,12 +100,16 @@ class FakeApi:
 
 def test_find_game_reports_window_and_focus() -> None:
     api: Any = FakeApi({5: window(hwnd=5)}, focused=5)
-    found = find_game("Discovery.exe", pids_of=lambda name: [42], api=api)
+    # The launcher may still be alive next to the game: the window decides which one it is.
+    running = [(3, "Discovery.exe"), (42, "Discovery-d.exe")]
+    found = find_game(NAMES, processes_of=lambda names: running, api=api)
     assert found.running and found.foreground
     assert found.window is not None and found.window.hwnd == 5
+    assert found.process_name == "Discovery-d.exe"
 
-    gone = find_game("Discovery.exe", pids_of=lambda name: [], api=api)
+    gone = find_game(NAMES, processes_of=lambda names: [], api=api)
     assert not gone.running and gone.window is None and not gone.foreground
+    assert gone.process_name == "Discovery-d.exe / Discovery.exe"
 
 
 # --- the game card -------------------------------------------------------------------------
@@ -108,7 +127,8 @@ def test_check_game_levels() -> None:
     assert ("в фокусе", "нет, в фокусе chrome.exe") in ok.details
 
     small = check_game(state(window((0, 0, 1920, 1080))), res)
-    assert small.level is Level.WARN and "перекалибровка" in small.summary
+    assert small.level is Level.OK  # templates are rescaled to the image
+    assert ("шаблоны", "сняты под 2560×1440, масштабируются ×0.75") in small.details
     assert check_game(state(window((0, 0, 1920, 1080))), None).level is Level.OK
 
 
@@ -164,7 +184,7 @@ def test_screen_source_switches_monitor_when_the_game_moves(
     now = [0.0]
     states = iter([state(None, running=False), state(window((-1000, 0, -40, 540), MON2, DISPLAY2))])
     source = ScreenSource(
-        "Discovery.exe",
+        NAMES,
         fps=10,
         relocate_every_s=0.25,
         locate=lambda name: next(states, state(window((-1000, 0, -40, 540), MON2, DISPLAY2))),

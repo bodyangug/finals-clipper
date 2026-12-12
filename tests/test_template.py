@@ -6,7 +6,12 @@ import cv2
 import numpy as np
 import pytest
 
-from finals_clipper.detectors.template import TemplateDetector, TemplateError, read_gray
+from finals_clipper.detectors.template import (
+    TemplateDetector,
+    TemplateError,
+    read_gray,
+    size_factor,
+)
 
 
 def popup(size: tuple[int, int] = (60, 200)) -> np.ndarray:
@@ -71,3 +76,29 @@ def test_read_gray_handles_unicode_paths(tmp_path: Path) -> None:
     assert detector.score(scene(True)) > 0.95
     with pytest.raises(TemplateError):
         read_gray(tmp_path / "missing.png")
+
+
+def test_scales_find_a_smaller_popup() -> None:
+    small = cv2.resize(popup(), None, fx=0.9, fy=0.9, interpolation=cv2.INTER_AREA)
+    frame = np.random.default_rng(1).integers(0, 120, size=(200, 400), dtype=np.uint8)
+    frame[70 : 70 + small.shape[0], 100 : 100 + small.shape[1]] = small
+    assert TemplateDetector([popup()]).score(frame) < 0.8  # same template, wrong size
+    detector = TemplateDetector([popup()], scales=[0.9, 1.0])
+    assert detector.score(frame) > 0.95
+    assert detector.scales == (0.9, 1.0)
+    assert detector.max_size == (200, 60)  # the largest variant
+
+
+def test_rejects_bad_scales() -> None:
+    with pytest.raises(TemplateError, match="positive"):
+        TemplateDetector([popup()], scales=[])
+    with pytest.raises(TemplateError, match="positive"):
+        TemplateDetector([popup()], scales=[0.0])
+    with pytest.raises(TemplateError, match="only"):
+        TemplateDetector([popup()], scales=[0.05])  # 10x3 px: too small to mean anything
+
+
+def test_size_factor_follows_the_screen_height() -> None:
+    assert size_factor(1080, (2560, 1440)) == 0.75
+    assert size_factor(1440, (2560, 1440)) == 1.0
+    assert size_factor(1080, None) == 1.0

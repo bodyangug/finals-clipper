@@ -1,4 +1,4 @@
-"""HTTP server for the status page, on 127.0.0.1 only.
+"""State behind the status page (served by `web.py`).
 
 Read-only: it reports checks, serves previews and plays existing clips. Nothing on the page
 starts, stops or deletes anything.
@@ -6,21 +6,15 @@ starts, stops or deletes anything.
 
 from __future__ import annotations
 
-import json
 import threading
 import time
-import webbrowser
 from dataclasses import asdict
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote, urlsplit
 
-from finals_clipper.events import EventType
+from finals_clipper.config import GameConfig
 from finals_clipper.game import GameState, find_game
+from finals_clipper.obs import ObsMonitor
 from finals_clipper.process import ClipSidecar
-from finals_clipper.review.server import CHUNK, parse_range
 from finals_clipper.ui.status import (
     Check,
     Level,
@@ -31,7 +25,7 @@ from finals_clipper.ui.status import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from finals_clipper.config import AppConfig
@@ -68,12 +62,16 @@ class StatusApp:
         live: LiveDetector | None = None,
         *,
         output_dir: Path | None = None,
-        locate: Callable[[str], GameState] = find_game,
+        locate: Callable[[Sequence[str]], GameState] = find_game,
+        obs: ObsMonitor | None = None,
+        obs_probe: Callable[..., Check] = check_obs,
     ) -> None:
+        self._obs_probe = obs_probe
         self.config_path = config_path
         self.live = live
         self._output_override = output_dir
         self._locate = locate
+        self.obs = obs if obs is not None else ObsMonitor()
         self._config = _Cached(3.0, lambda: check_config(config_path))
         self._obs = _Cached(3.0, self._check_obs)
         self._clips = _Cached(5.0, self._check_clips)
@@ -94,7 +92,18 @@ class StatusApp:
         config = self.config
         if config is None:
             return Check("obs", "OBS", Level.OFF, "нет конфига")
-        return check_obs(config.obs)
+        game = self._game.get()
+        return self._obs_probe(
+            config.obs,
+            query=lambda: self.obs.read(config.obs),
+            game_running=game.level is not Level.OFF,
+            game_fullscreen=any(k == "изображение" and "в окне" not in v for k, v in game.details),
+        )
+
+    def obs_frame(self) -> bytes | None:
+        """The last picture of OBS's game capture, or None if it has none."""
+        state = self.obs.last
+        return state.frame if state else None
 
     def _check_clips(self) -> tuple[Check, list[Any]]:
         out = self.output_dir()
@@ -118,13 +127,14 @@ class StatusApp:
             "checks": [c.payload() for c in checks],
             "live": live,
             "clips": [asdict(c) for c in clips],
+            "obs_frame": self.obs_frame() is not None,
         }
 
     def _check_game(self) -> Check:
         config = self.config
-        name = config.game.process_name if config else "Discovery.exe"
+        names = config.game.process_names if config else GameConfig().process_names
         try:
-            state = self._locate(name)
+            state = self._locate(names)
         except OSError as exc:
             return Check("game", "Игра", Level.ERROR, f"не удалось проверить: {exc}")
         return check_game(state, config.capture.template_resolution if config else None)
@@ -168,17 +178,23 @@ class StatusApp:
                 )
         size, res = live["frame_size"], config.capture.template_resolution
         if size and res and tuple(size) != tuple(res):
-            if level is Level.OK:
-                level = Level.WARN
             details.append(
-                ("разрешение", f"кадр {size[0]}×{size[1]}, а шаблоны сняты под {res[0]}×{res[1]}")
+                (
+                    "разрешение",
+                    f"кадр {size[0]}×{size[1]}, шаблоны сняты под {res[0]}×{res[1]}: "
+                    f"масштаб ×{size[1] / res[1]:.3g}",
+                )
             )
-        events = live["events"]
-        details.append(("событий", str(len(events))))
+        if live["gate"]:
+            state = "мёртв: новые события не засчитываются" if live["dead"] else "жив"
+            details.append(("игрок", state))
+        events = [e for e in live["events"] if e["counted"]]
+        skipped = len(live["events"]) - len(events)
+        details.append(
+            ("событий", f"{len(events)}" + (f" (ещё {skipped} не ваших)" if skipped else ""))
+        )
         if level is Level.ERROR:
             summary = "шаблоны не подходят к кадру"
-        elif level is Level.WARN:
-            summary = "разрешение не совпадает с шаблонами: нужна перекалибровка"
         elif events:
             summary = f"работает, последнее: {events[0]['kind']} {events[0]['confidence']:.2f}"
         else:
@@ -201,114 +217,3 @@ class StatusApp:
         if sidecar.clip != path.name:
             raise NotFoundError(relative)
         return path
-
-
-def make_handler(app: StatusApp, allowed_hosts: set[str]) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "FinalsClipperStatus"
-
-        def log_message(self, format: str, *args: Any) -> None:
-            pass
-
-        def do_GET(self) -> None:
-            if self.headers.get("Host", "") not in allowed_hosts:
-                self._send(b'{"error":"forbidden host"}', "application/json", HTTPStatus.FORBIDDEN)
-                return
-            path = urlsplit(self.path).path
-            try:
-                self._get(path)
-            except NotFoundError:
-                self._send(b'{"error":"not found"}', "application/json", HTTPStatus.NOT_FOUND)
-            except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
-                pass
-
-        def _get(self, path: str) -> None:
-            if path == "/":
-                page = resources.files("finals_clipper.ui").joinpath("page.html")
-                self._send(page.read_bytes(), "text/html; charset=utf-8")
-            elif path == "/api/status":
-                self._send(json.dumps(app.status_payload()).encode(), "application/json")
-            elif path == "/api/preview.jpg":
-                self._image(app.live.preview_jpeg() if app.live else None)
-            elif path.startswith("/api/roi/") and path.endswith(".jpg"):
-                try:
-                    kind = EventType(path.removeprefix("/api/roi/").removesuffix(".jpg"))
-                except ValueError:
-                    raise NotFoundError(path) from None
-                self._image(app.live.crop_jpeg(kind) if app.live else None)
-            elif path.startswith("/clips/"):
-                self._file(app.clip_file(unquote(path.removeprefix("/clips/"))))
-            else:
-                raise NotFoundError(path)
-
-        def _image(self, data: bytes | None) -> None:
-            if data is None:
-                raise NotFoundError("image")
-            self._send(data, "image/jpeg")
-
-        def _send(
-            self, payload: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK
-        ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def _file(self, path: Path) -> None:
-            size = path.stat().st_size
-            try:
-                span = parse_range(self.headers.get("Range"), size)
-            except ValueError:
-                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            start, end = span if span else (0, size - 1)
-            self.send_response(HTTPStatus.PARTIAL_CONTENT if span else HTTPStatus.OK)
-            self.send_header("Content-Type", CLIP_TYPES[path.suffix])
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(end - start + 1))
-            if span:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            with path.open("rb") as fh:
-                fh.seek(start)
-                remaining = end - start + 1
-                while remaining > 0 and (chunk := fh.read(min(CHUNK, remaining))):
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-
-    return Handler
-
-
-def start_server(app: StatusApp, port: int = 0) -> ThreadingHTTPServer:
-    hosts: set[str] = set()
-
-    class _Server(ThreadingHTTPServer):
-        daemon_threads = True
-
-    server = _Server(("127.0.0.1", port), make_handler(app, hosts))
-    real_port = server.server_address[1]
-    hosts.update({f"127.0.0.1:{real_port}", f"localhost:{real_port}"})
-    return server
-
-
-def serve(app: StatusApp, port: int = 0, open_browser: bool = True) -> None:
-    server = start_server(app, port)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"status page: {url}  (Ctrl+C to stop)", flush=True)
-    if app.live is not None:
-        app.live.start()
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if app.live is not None:
-            app.live.stop()
-        server.server_close()

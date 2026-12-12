@@ -1,22 +1,20 @@
-"""Scan a recording: score every frame, find candidate events, cut review segments."""
+"""Scan a recording: score every frame and find the candidate events to review."""
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from finals_clipper.detectors.template import TemplateDetector
+from finals_clipper.detectors.template import TemplateDetector, size_factor
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, GameEvent, Timestamp
-from finals_clipper.media import PixelRegion, probe, read_roi_frames, render_preview
+from finals_clipper.media import PixelRegion, probe, read_roi_frames
 from finals_clipper.planner import PlannedClip, Window, plan_clips
 from finals_clipper.review.store import (
     SCORES_FILE,
-    SEGMENTS_DIR,
     SESSION_FILE,
     Candidate,
     CandidateEvent,
@@ -34,7 +32,7 @@ if TYPE_CHECKING:
 
     from finals_clipper.config import AppConfig, Roi
     from finals_clipper.detectors.base import FrameScorer
-    from finals_clipper.media import GrayFrame
+    from finals_clipper.media import GrayFrame, VideoInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +49,8 @@ class ScanOptions:
     pre_roll_s: float = 8.0
     post_roll_s: float = 4.0
     hwaccel: str | None = None
+    scales: tuple[float, ...] = (1.0,)
+    template_resolution: tuple[int, int] | None = None
 
     @classmethod
     def from_config(
@@ -96,6 +96,8 @@ class ScanOptions:
             pre_roll_s=pre_roll_s,
             post_roll_s=post_roll_s,
             hwaccel=hwaccel,
+            scales=tuple(rule.scales) if rule else (1.0,),
+            template_resolution=config.capture.template_resolution,
         )
 
 
@@ -162,7 +164,6 @@ def to_candidates(clips: Iterable[PlannedClip]) -> list[Candidate]:
                     for e in clip.events
                 ],
                 peak_score=max(e.confidence for e in clip.events),
-                segment=f"{i:03d}.mp4",
             )
         )
     return candidates
@@ -174,20 +175,34 @@ def scan_video(
     options: ScanOptions,
     progress: Callable[[str, float, float], None] | None = None,
 ) -> ReviewSession:
-    """Full pipeline. Writes `scores.npy`, `segments/*.mp4` and `review.json` into `out_dir`."""
+    """Score one event kind with `options` (ROI and templates may differ from the config).
+
+    Writes `scores.npy` and `review.json` into `out_dir`. `scan_recording` in
+    `review.library` scans every configured kind in one pass instead.
+    """
     report = progress or (lambda stage, done, total: None)
     info = probe(video)
-    left, top, right, bottom = options.roi.to_pixels(info.width, info.height)
-    region = PixelRegion(left, top, right, bottom)
-    detector = TemplateDetector.from_files(list(options.templates))
+    region = PixelRegion(*options.roi.to_pixels(info.width, info.height))
+    factor = size_factor(info.height, options.template_resolution)
+    detector = TemplateDetector.from_files(
+        list(options.templates), [s * factor for s in options.scales]
+    )
     detector.check_fits(region.width, region.height)
-
     frames = read_roi_frames(video, region, fps=options.fps, hwaccel=options.hwaccel)
     scores = score_frames(frames, detector, lambda t: report("scan", t, info.duration_s))
+    session = build_session(video, info, scores, options)
+    write_session(out_dir, session, scores)
+    return session
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    save_scores(out_dir / SCORES_FILE, scores)
 
+def build_session(
+    video: Path,
+    info: VideoInfo,
+    scores: NDArray[np.float32],
+    options: ScanOptions,
+    dead_at: Callable[[float], bool] | None = None,
+) -> ReviewSession:
+    """Candidates from a score track; `dead_at(t)` flags popups that appeared while dead."""
     wall_start = datetime.fromtimestamp(video.stat().st_mtime) - timedelta(seconds=info.duration_s)
     rule = EventRule(options.candidate_threshold, options.consecutive_frames, options.cooldown_s)
     events = find_events(scores, options.fps, rule, options.event, wall_start)
@@ -198,15 +213,11 @@ def scan_video(
         bounds=(0.0, info.duration_s),
     )
     candidates = to_candidates(clips)
-
-    segments = out_dir / SEGMENTS_DIR
-    if segments.exists():
-        shutil.rmtree(segments)
-    for n, (candidate, clip) in enumerate(zip(candidates, clips, strict=True), start=1):
-        render_preview(video, segments / candidate.segment, clip.start_s, clip.end_s)
-        report("cut", n, len(candidates))
-
-    session = ReviewSession(
+    if dead_at is not None:
+        for c in candidates:
+            for e in c.events:
+                e.dead = dead_at(e.t)
+    return ReviewSession(
         created_at=datetime.now(),
         video=VideoMeta(
             path=str(video.resolve()),
@@ -219,7 +230,7 @@ def scan_video(
         settings=ScanSettings(
             event=options.event,
             roi=options.roi,
-            region_px=(left, top, right, bottom),
+            region_px=options.roi.to_pixels(info.width, info.height),
             templates=[str(p) for p in options.templates],
             candidate_threshold=options.candidate_threshold,
             working_threshold=options.working_threshold,
@@ -232,5 +243,9 @@ def scan_video(
         ),
         candidates=candidates,
     )
+
+
+def write_session(out_dir: Path, session: ReviewSession, scores: NDArray[np.float32]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_scores(out_dir / SCORES_FILE, scores)
     session.save(out_dir / SESSION_FILE)
-    return session

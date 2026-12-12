@@ -7,6 +7,7 @@ only ever sees the small ROI in grayscale. All commands are built as argument li
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
 
 GrayFrame = NDArray[np.uint8]
@@ -56,6 +57,9 @@ class VideoInfo:
     duration_s: float
     fps: float
     codec: str
+    # No duration in the header: the recording was cut off mid-write (OBS killed). Players
+    # cannot seek in such a file until it is remuxed.
+    cut_off: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +95,14 @@ class PixelRegion:
         )
 
 
-def probe(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> VideoInfo:
+def probe(
+    path: Path, *, ffprobe: str | None = None, run: Runner = _run, measure_cut_off: bool = True
+) -> VideoInfo:
+    """Size, length, frame rate and codec of the first video stream.
+
+    A cut-off recording has no length in its header; with `measure_cut_off` it is read
+    from the last frame (~10 s per 10 GB), otherwise it is reported as 0.
+    """
     exe = ffprobe or find_tool("ffprobe")
     args = [
         exe, "-v", "error", "-select_streams", "v:0",
@@ -105,15 +116,35 @@ def probe(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> Vide
         data = json.loads(result.stdout)
         stream = data["streams"][0]
         rate = Fraction(stream["avg_frame_rate"])
-        return VideoInfo(
-            width=int(stream["width"]),
-            height=int(stream["height"]),
-            duration_s=float(data["format"]["duration"]),
-            fps=float(rate) if rate > 0 else 0.0,
-            codec=str(stream["codec_name"]),
-        )
+        width, height = int(stream["width"]), int(stream["height"])
+        fps = float(rate) if rate > 0 else 0.0
+        codec = str(stream["codec_name"])
     except (KeyError, IndexError, ValueError, ZeroDivisionError) as exc:
         raise MediaError(f"{path} has no readable video stream") from exc
+    duration = data.get("format", {}).get("duration")
+    if duration not in (None, "N/A"):
+        return VideoInfo(width, height, float(duration), fps, codec)
+    # A recording cut off mid-write (OBS killed or crashed) has no duration in its header;
+    # mkv keeps everything up to that moment readable.
+    measured = last_frame_time(path, ffprobe=exe, run=run) if measure_cut_off else 0.0
+    return VideoInfo(width, height, measured, fps, codec, cut_off=True)
+
+
+def last_frame_time(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> float:
+    """Time of the last video packet, read packet by packet (no decoding: ~10 s per 10 GB)."""
+    exe = ffprobe or find_tool("ffprobe")
+    args = [
+        exe, "-v", "quiet", "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path),
+    ]  # fmt: skip
+    result = run(args, capture_output=True, check=False)
+    times = []
+    for line in result.stdout.decode("ascii", "replace").split():
+        with contextlib.suppress(ValueError):
+            times.append(float(line.strip(",")))
+    if not times:
+        raise MediaError(f"{path} has no readable video frames: {_stderr(result)}")
+    return max(times)
 
 
 def read_roi_frames(
@@ -201,6 +232,89 @@ def extract_frame(
     if image is None:
         raise MediaError(f"ffmpeg returned an unreadable frame from {path}")
     return np.asarray(image, dtype=np.uint8)
+
+
+def read_region_at(
+    path: Path,
+    at_s: float,
+    region: PixelRegion,
+    *,
+    ffmpeg: str | None = None,
+    run: Runner = _run,
+) -> BgrImage:
+    """One frame at `at_s` seconds, cropped to `region`, as BGR.
+
+    Cheaper than `extract_frame` when only a small part is needed: no PNG round trip.
+    """
+    exe = ffmpeg or find_tool("ffmpeg")
+    outer = region.even()
+    dx, dy = region.left - outer.left, region.top - outer.top
+    args = [
+        exe, "-v", "error", "-nostdin", "-ss", f"{max(0.0, at_s):.3f}", "-i", str(path),
+        "-an", "-sn", "-dn", "-frames:v", "1",
+        "-vf", f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]  # fmt: skip
+    result = run(args, capture_output=True, check=False)
+    size = outer.width * outer.height * 3
+    if result.returncode != 0 or len(result.stdout) < size:
+        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
+    full = np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(outer.height, outer.width, 3)
+    return np.ascontiguousarray(full[dy : dy + region.height, dx : dx + region.width])
+
+
+def render_thumbnail(
+    path: Path,
+    at_s: float,
+    dest: Path,
+    *,
+    width: int = 480,
+    ffmpeg: str | None = None,
+    run: Runner = _run,
+) -> None:
+    """A small JPEG of the frame at `at_s` seconds."""
+    exe = ffmpeg or find_tool("ffmpeg")
+    args = [
+        exe, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, at_s):.3f}", "-i", str(path),
+        "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(dest),
+    ]  # fmt: skip
+    result = run(args, capture_output=True, check=False)
+    if result.returncode != 0 or not dest.is_file():
+        dest.unlink(missing_ok=True)
+        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
+
+
+def remux(
+    src: Path,
+    dest: Path,
+    *,
+    duration_s: float = 0.0,
+    progress: Callable[[float], None] | None = None,
+    ffmpeg: str | None = None,
+) -> None:
+    """Copy every stream into a new file without re-encoding (writes a fresh index).
+
+    `progress` gets the seconds written so far (with `duration_s` known, the caller can
+    show a share). Raises MediaError and removes `dest` if ffmpeg fails.
+    """
+    exe = ffmpeg or find_tool("ffmpeg")
+    args = [
+        exe, "-v", "error", "-nostdin", "-y", "-i", str(src),
+        "-map", "0", "-c", "copy", "-progress", "pipe:1", "-nostats", str(dest),
+    ]  # fmt: skip
+    with tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err_file)
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            key, _, value = raw.decode("ascii", "replace").strip().partition("=")
+            if key == "out_time_us" and progress is not None and value.isdigit():
+                progress(min(int(value) / 1e6, duration_s or float("inf")))
+        code = proc.wait()
+        if code != 0:
+            err_file.seek(0)
+            lines = err_file.read().decode("utf-8", "replace").strip().splitlines()
+            dest.unlink(missing_ok=True)
+            raise MediaError(f"ffmpeg could not remux {src}: {lines[-1] if lines else code}")
 
 
 def copy_cut_args(ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float) -> list[str]:

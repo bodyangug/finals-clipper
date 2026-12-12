@@ -42,7 +42,7 @@ def write(tmp_path: Path, text: str) -> Path:
 
 def test_repository_config_is_valid() -> None:
     config = load_config(REPO_CONFIG)
-    assert config.game.process_name == "Discovery.exe"
+    assert config.game.process_names == ("Discovery-d.exe", "Discovery.exe")
     assert EventType.ELIMINATION in config.detection
     assert config.obs.process.profile == "FinalsClipper"
 
@@ -138,7 +138,7 @@ def test_obs_password_comes_from_environment(monkeypatch: pytest.MonkeyPatch) ->
 def test_config_is_immutable(tmp_path: Path) -> None:
     config = load_config(write(tmp_path, MINIMAL))
     with pytest.raises(ValidationError):
-        config.game.process_name = "other.exe"  # type: ignore[misc]
+        config.game.process_names = ("other.exe",)  # type: ignore[misc]
 
 
 def test_validate_from_plain_dict() -> None:

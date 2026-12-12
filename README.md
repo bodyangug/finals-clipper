@@ -10,6 +10,21 @@ See [docs/plan.md](docs/plan.md) for the design and the phases.
 Requirements: Python 3.12 (via pyenv), [uv](https://docs.astral.sh/uv/), ffmpeg and ffprobe
 on PATH.
 
+## Setting up OBS
+
+Start OBS once, add a Game Capture of the game, enable the WebSocket server with a password
+and put that password into the user environment variable `OBS_WS_PASSWORD`. Then exit OBS
+(File → Exit) and run:
+
+```
+uv run python tools/setup_obs.py [--rec-path D:/video] [--dry-run]
+```
+
+It copies the current profile and scene collection to `FinalsClipper` and sets: advanced
+output, mkv, NVENC H.264 CQP 20 with a keyframe every second (clips are cut on keyframes),
+no auto-remux, Replay Buffer 90 s / 1500 MB, game capture by exe, minimise to the tray. The
+files it changes are backed up first; it never reads the WebSocket password.
+
 ## Reviewing a recording
 
 Two events are detected so far: **elimination** (the `ELIMINATED <name>` popup) and
@@ -26,22 +41,34 @@ recording; for another resolution or HUD scale cut new ones:
    moves with the length of the name), then the word itself. Paste the printed ROI and
    template path into `config.toml`.
 
-2. Scan the recording for one event kind and review what was found:
+2. Open the recordings dashboard:
 
    ```powershell
-   uv run finals-clipper review "D:\Recordings\match.mkv" --event assist --hwaccel cuda
+   uv run finals-clipper review
+   uv run finals-clipper review "D:\Recordings\match.mkv"   # straight to one recording
    ```
 
-   The page opens in the browser: the score graph of the whole match with the candidates
-   on it, and the video of the current candidate. Keys: **Y** the count is right,
-   **N** it is wrong (set the real count with **0–9**; 0 = nothing there), **S** spectating
-   a teammate while dead, **M** an event the tool missed at the current moment,
-   **←/→** previous/next, **Backspace** clear.
+   It shows the videos in `[review] recordings_dirs` (`D:/video` and `recordings`) as tiles
+   with a preview frame (the surest kill once scanned, cached in `.cache/`): length, size,
+   how far each is reviewed, and whether OBS is still writing it. **Scan** runs the
+   detector over a recording in the background, one pass for every event kind, at a
+   *lower* threshold than clipping uses (`uncertain_low`), so near misses show up too.
+   Events whose popup appeared while the death bar was up are flagged "не ваш?".
+   **Repair** (only for a recording OBS did not finish, e.g. it was killed) remuxes the file
+   without re-encoding so the browser can seek in it; the original moves to `broken/`
+   next to it, for you to delete.
+
+   **Open** plays the whole recording with its moments on a timeline (kills on top, assists
+   below, with both score graphs). Keys: **Y** the count is right, **N** it is wrong (set the
+   real count with **0–9**; 0 = nothing there), **S** not yours (spectating a teammate while
+   dead), **M** / **A** a kill / an assist the tool missed at the current moment, anywhere in
+   the recording, **←/→** previous/next moment, **J/L** −5/+5 s, **Backspace** clear.
 
    Answers are saved to `match.<event>.review/review.json` next to the video as you go.
-   Running the command again resumes. `--rescan` scans again (after a config change),
-   backs up the old answers and carries them over to every new fragment that holds the
-   same events; only the rest is left to review.
+   **Rescan** (after a config change) backs up the old answers and carries them over to
+   every new moment that holds the same events; only the rest is left to review.
+   `review <video> --event assist --roi ... --template ...` still scans one kind with
+   overridden settings, for trying out a new template.
 
 3. Check the detector settings against the answers:
 
@@ -70,28 +97,44 @@ the clip and in the recording. A stream copy starts on a keyframe, so a clip may
 little before its planned start (at most the OBS keyframe interval, 1 s). Running the
 command again skips the clips already cut.
 
+Popups that appear while you are dead are not yours: on the death screen (killcam,
+spectating a teammate, team wiped) the game shows the teammate you watch the same
+ELIMINATED / ASSIST popups. The red bar across the bottom of the screen means you are dead
+(told apart from a red floor by its straight top edge across the whole width), and an event whose popup appears while it is up is skipped; the command lists
+those as "not yours". A kill made just before dying is kept: what counts is when its popup
+appears. Turn it off with `player_state.gate_while_dead = false`.
+
 The score is `scoring.points` per event plus `scoring.multikill_bonus` for the number of
 eliminations. `uv run finals-clipper prune` deletes clips scoring below `keep_min_score`
 once they are `keep_low_days` old (`--dry-run` lists them first).
 
-## Status page
+## The app: status and recordings
 
 ```powershell
 uv run finals-clipper ui
 uv run finals-clipper ui --video "D:\Recordings\match.mkv" --start 6:20   # rehearse on a recording
 ```
 
-A local page (127.0.0.1 only, read-only) with a traffic light per part:
+One local app (127.0.0.1 only) with two sections in its top bar: **Состояние** (this page)
+and **Записи** (the recordings dashboard, see above; `finals-clipper review` opens the same
+app there). On the recording pages the top bar keeps the game, OBS and detector lights in
+view. The status page is read-only, with a traffic light per part:
 
-- **Game**: is `Discovery.exe` running, its window, image size, fullscreen or windowed,
-  which monitor, whether it has focus; warns when the size differs from
-  `capture.template_resolution` (the templates need recalibrating then).
+- **Game**: is the game running (`Discovery-d.exe`; `Discovery.exe` is only its launcher), its window, image size, fullscreen or windowed,
+  which monitor, whether it has focus, and how much the templates are scaled when the
+  size differs from `capture.template_resolution`.
 - **Capture**: the screen as the player sees it (DXGI Desktop Duplication, like OBS's
   display capture). It follows the game: its monitor, cut to the window's drawing area, so
   the search regions fit even in windowed mode; without the game, the primary monitor.
 - **Detector**: the frame with the search regions, each event's score against its
-  threshold over the last minute, the crop it looks at, and the events it fires.
-- **OBS**, **clips** (with a player), **config**.
+  threshold over the last minute, the crop it looks at, and the events it fires. It shows
+  whether you are alive or dead; events that appear while you are dead are struck out.
+- **OBS**: installed, running, WebSocket reachable, and, over the WebSocket (protocol v5,
+  password from `OBS_WS_PASSWORD`, never shown), its scene, whether it is recording and
+  whether its game capture has a picture, i.e. **whether OBS captures the game**. A small
+  frame of that capture is shown under the detector. Read-only: the page never starts or
+  stops anything in OBS.
+- **Clips** (with a player), **config**.
 
 The preview of your screen stays on this machine: the page only listens on 127.0.0.1 and
 nothing is saved. `--video` feeds the detector from a recording at real speed instead.
