@@ -231,6 +231,8 @@ def test_library_cuts_a_reviewed_recording_and_lists_its_clips(
         (5.0, {"elimination": 1}),
         (55.0, {"elimination": 1}),
     ]
+    [tile] = lib.listing()
+    assert tile["clips"] == 2  # the other recording's clip is not counted
     file = clips[0]["file"]
     assert lib.clip_file(recording, file) == out / file
     sidecar = Path(file).with_suffix(".json").as_posix()

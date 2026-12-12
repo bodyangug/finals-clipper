@@ -19,11 +19,18 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.media import MediaError, probe, read_region_at, remux, render_thumbnail
-from finals_clipper.process import clips_from, recording_start, score_tracks
+from finals_clipper.process import (
+    clips_from,
+    read_sidecars,
+    recording_start,
+    same_path,
+    score_tracks,
+)
 from finals_clipper.review.cut import cut_reviewed, load_reviewed
 from finals_clipper.review.scan import ScanOptions, build_session, write_session
 from finals_clipper.review.store import (
@@ -35,7 +42,6 @@ from finals_clipper.review.store import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     from finals_clipper.config import AppConfig
     from finals_clipper.events import EventType
@@ -361,8 +367,27 @@ class Library:
                 return self.clip_dir() / file
         raise KeyError(file)
 
+    def clip_counts(self) -> dict[str, int]:
+        """Clips per recording, keyed like `clips_from` compares paths; one pass over the folder."""
+        counts: dict[str, int] = {}
+        try:
+            out = self.clip_dir()
+        except Exception:  # a broken config: no clip folder to look in
+            return counts
+        for path, sidecar in read_sidecars(out):
+            if path.with_name(sidecar.clip).is_file():
+                key = same_path(Path(sidecar.source))
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
     def listing(self) -> list[dict[str, Any]]:
-        return [self.entry(folder, path) for folder, path in self.recordings()]
+        clips = self.clip_counts()
+        entries = []
+        for folder, path in self.recordings():
+            entry = self.entry(folder, path)
+            entry["clips"] = clips.get(same_path(path), 0)
+            entries.append(entry)
+        return entries
 
     # --- jobs -------------------------------------------------------------------------
 

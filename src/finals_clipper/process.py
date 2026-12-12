@@ -376,15 +376,16 @@ def read_sidecars(output_dir: Path) -> Iterable[tuple[Path, ClipSidecar]]:
 
 def clips_from(output_dir: Path, video: Path) -> list[tuple[Path, ClipSidecar]]:
     """`(sidecar path, sidecar)` of every clip in the folder cut from this recording."""
-    target = _same_path(video)
+    target = same_path(video)
     return [
         (path, sidecar)
         for path, sidecar in read_sidecars(output_dir)
-        if _same_path(Path(sidecar.source)) == target and path.with_name(sidecar.clip).is_file()
+        if same_path(Path(sidecar.source)) == target and path.with_name(sidecar.clip).is_file()
     ]
 
 
-def _same_path(path: Path) -> str:
+def same_path(path: Path) -> str:
+    """A path in the form two paths of the same file compare equal in (case, separators)."""
     return os.path.normcase(path.resolve())
 
 

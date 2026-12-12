@@ -45,10 +45,6 @@ class NotReviewedError(ValueError):
     """The recording is not scanned, or some of its moments have no answer yet."""
 
 
-def answered(candidate: Candidate) -> bool:
-    return candidate.verdict is not None or candidate.kills is not None
-
-
 def load_reviewed(video: Path, config: AppConfig) -> dict[EventType, ReviewSession]:
     """Every scanned kind's review of the recording; NotReviewedError unless all answered."""
     sessions: dict[EventType, ReviewSession] = {}
@@ -58,7 +54,7 @@ def load_reviewed(video: Path, config: AppConfig) -> dict[EventType, ReviewSessi
             sessions[kind] = ReviewSession.load(file)
     if not sessions:
         raise NotReviewedError("the recording is not scanned yet")
-    open_ = sum(1 for s in sessions.values() for c in s.candidates if not answered(c))
+    open_ = sum(1 for s in sessions.values() for c in s.candidates if not c.answered)
     if open_:
         raise NotReviewedError(f"{open_} moment(s) are not reviewed yet")
     return sessions

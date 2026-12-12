@@ -50,6 +50,7 @@
   .badge.bad { color: var(--bad); }
   .badge.rec { color: #ff7b72; }
   .badge.dead { color: #8fb4ff; }
+  .badge.clips { color: var(--accent, #f5c542); }
   .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
   .actions .open { margin-left: auto; }
   button, a.btn { font: inherit; color: var(--text); background: #262a32;
@@ -84,7 +85,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const KINDS = { elimination: "киллы", assist: "ассисты" };
-const STAGES = { scan: "скан", measure: "измеряю длину", repair: "починка", done: "готово" };
+const STAGES = { scan: "скан", measure: "измеряю длину", repair: "починка", cut: "нарезка", wait: "нарезка", done: "готово" };
+const ACTIONS = { scan: "скан", repair: "починка", clips: "нарезка" };
 
 function fmt(t) {
   t = Math.max(0, Math.round(t));
@@ -138,8 +140,9 @@ function flags(r) {
     out.push(`<span class="badge warn">${j.state === "queued" ? "в очереди" : esc(STAGES[j.stage] || j.stage || "…")}` +
       `${j.state === "running" && j.share ? " " + Math.round(j.share * 100) + "%" : ""}</span>`);
   } else if (j && j.state === "error") {
-    out.push(`<span class="badge bad" title="${esc(j.error)}">${j.action === "repair" ? "починка" : "скан"}: ошибка</span>`);
+    out.push(`<span class="badge bad" title="${esc(j.error)}">${ACTIONS[j.action] || j.action}: ошибка</span>`);
   }
+  if (r.clips) out.push(`<span class="badge clips" title="клипов из этой записи">✂ ${r.clips}</span>`);
   return out.join("");
 }
 function actions(r) {

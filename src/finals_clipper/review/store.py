@@ -61,6 +61,11 @@ class Candidate(_Model):
     kills: int | None = Field(default=None, ge=0, description="corrected count, if different")
 
     @property
+    def answered(self) -> bool:
+        """Reviewed: a verdict, or a corrected count alone (which says it all)."""
+        return self.verdict is not None or self.kills is not None
+
+    @property
     def detected_count(self) -> int:
         """Events the tool found; a review session holds one event kind."""
         return len(self.events)
@@ -107,7 +112,7 @@ class ReviewSession(_Model):
 
     @property
     def reviewed_count(self) -> int:
-        return sum(1 for c in self.candidates if c.verdict is not None)
+        return sum(1 for c in self.candidates if c.answered)
 
     def candidate(self, candidate_id: int) -> Candidate:
         for c in self.candidates:

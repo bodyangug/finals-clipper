@@ -96,6 +96,8 @@ def test_session_roundtrip_and_counts(tmp_path: Path) -> None:
     loaded = ReviewSession.load(path)
     assert loaded == session
     assert loaded.reviewed_count == 1
+    loaded.candidates[1].kills = 0  # a count alone is an answer too
+    assert loaded.reviewed_count == 2 and loaded.candidates[1].answered
     assert loaded.candidate(1).detected_count == 1
     with pytest.raises(KeyError):
         loaded.candidate(99)
