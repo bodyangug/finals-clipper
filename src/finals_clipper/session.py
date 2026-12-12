@@ -30,14 +30,17 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.game import find_processes
-from finals_clipper.obs import ObsAuthError, ObsClient, ObsError
+from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
 from finals_clipper.process import GB, process_recording, prune
 from finals_clipper.review.library import VIDEO_SUFFIXES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import numpy as np
 
     from finals_clipper.config import AppConfig, ObsConfig
     from finals_clipper.process import ProcessResult
@@ -81,6 +84,10 @@ class GameWatcher:
             return None
         self.running, self._since = seen, None
         return "started" if seen else "exited"
+
+    def reset(self) -> None:
+        """Forget what was seen: the next `started` needs a fresh `start_after_s`."""
+        self.running, self._since = False, None
 
 
 def game_probe(names: tuple[str, ...]) -> Callable[[], bool]:
@@ -143,8 +150,8 @@ class SessionRecorder:
                     raise
                 self._sleep(1.0)
 
-    def start(self) -> None:
-        """Make sure OBS runs and records; ObsError / ObsLaunchError if it cannot."""
+    def prepare(self) -> ObsClient:
+        """Make sure OBS runs and answers; ObsError / ObsLaunchError if it cannot."""
         launched = self.launcher.ensure_running() if self.config.process.manage else False
         client = self._connect(self.config.process.startup_timeout_s if launched else 5.0)
         try:
@@ -152,6 +159,15 @@ class SessionRecorder:
             self.record_dir = Path(folder) if folder else None
         except ObsError:
             self.record_dir = None
+        return client
+
+    def frame(self, width: int) -> np.ndarray | None:
+        """The game as OBS captures it; None while OBS has no picture of it. ObsError if gone."""
+        return game_frame(self._connect(0.0), width)
+
+    def start(self) -> None:
+        """Make sure OBS runs and records; ObsError / ObsLaunchError if it cannot."""
+        client = self.prepare()
         if client.request("GetRecordStatus").get("outputActive"):
             self.foreign = not self.recording
             if self.foreign:
@@ -370,7 +386,8 @@ def _session_payload(s: ProcessedSession) -> dict[str, Any]:
 
 @dataclass(slots=True)
 class _State:
-    phase: str = "idle"  # idle | starting | recording | error
+    phase: str = "idle"  # idle | starting | waiting (for a match) | recording | error
+    view: str = ""  # what the last look at the game showed (match mode)
     error: str | None = None
     retry_at: float | None = None
     close_at: float | None = None
@@ -388,6 +405,7 @@ class SessionRunner:
         watcher: GameWatcher,
         recorder: SessionRecorder,
         processor: SessionProcessor,
+        hud: MatchHud | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
@@ -396,6 +414,13 @@ class SessionRunner:
         self.watcher = watcher
         self.recorder = recorder
         self.processor = processor
+        # With a HUD detector, record matches only: OBS waits from game start, and the
+        # recording follows the match HUD (`session.match_only`).
+        self.hud = hud
+        s = config.session
+        self.match = GameWatcher(
+            self._in_match, start_after_s=s.match_start_s, stop_after_s=s.match_end_s, clock=clock
+        )
         self._clock, self._wall = clock, wall
         self._free = free_bytes
         # Called before OBS is closed: other connections to OBS must let go first (an open
@@ -418,6 +443,7 @@ class SessionRunner:
             ),
             recorder=SessionRecorder(config.obs, ObsLauncher(config.obs.process)),
             processor=SessionProcessor(lambda: config, output_dir=output_dir),
+            hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
         )
 
     # --- thread -------------------------------------------------------------------------
@@ -466,13 +492,16 @@ class SessionRunner:
         elif change == "exited":
             self._note("игра закрыта")
             self._finish_recording()
+            self.match.reset()
             with self._lock:
-                st.phase, st.error, st.retry_at = "idle", None, None
+                st.phase, st.error, st.retry_at, st.view = "idle", None, None, ""
             if self.recorder.launcher.owns():
                 st.close_at = now + self.config.obs.process.close_delay_s
         elif self.watcher.running:
             if st.retry_at is not None and now >= st.retry_at:
                 self._begin()
+            elif self.hud is not None and st.phase in ("waiting", "recording"):
+                self._follow_match()
             elif self.recorder.recording and now - st.checked_at >= HEALTH_S:
                 self._check_health()
         elif st.close_at is not None and now >= st.close_at:
@@ -486,6 +515,59 @@ class SessionRunner:
     def _begin(self) -> None:
         with self._lock:
             self._state.phase = "starting"
+        if self.hud is not None:
+            self._wait_for_match()
+            return
+        self._record()
+
+    def _wait_for_match(self) -> None:
+        try:
+            self.recorder.prepare()
+        except (ObsError, ObsLaunchError) as exc:
+            self._failed(f"OBS не готов: {exc}")
+            return
+        self.match.reset()
+        with self._lock:
+            self._state.phase = "waiting"
+            self._state.error, self._state.retry_at = None, None
+
+    def _in_match(self) -> bool:
+        assert self.hud is not None
+        frame = self.recorder.frame(self.hud.frame_width)
+        seen = frame is not None and self.hud.in_match(frame)
+        view = "в матче" if seen else ("не в матче" if frame is not None else "OBS не видит игру")
+        with self._lock:
+            self._state.view = view
+        return seen
+
+    def _follow_match(self) -> None:
+        try:
+            change = self.match.poll()
+        except ObsError as exc:
+            if self.recorder.recording:
+                self._check_health()  # processes what was recorded, then starts over
+            else:
+                self.recorder.drop()
+                self._failed(f"OBS не отвечает: {exc}")
+            return
+        if change == "started":
+            self._note("матч начался")
+            self._record()
+        elif change == "exited":
+            self._note("матч закончился")
+            self._finish_recording()
+            with self._lock:
+                self._state.phase = "waiting"
+        elif self.recorder.recording and self._clock() - self._state.checked_at >= HEALTH_S:
+            self._check_health()
+
+    def _failed(self, problem: str) -> None:
+        log.warning("%s", problem)
+        with self._lock:
+            self._state.phase, self._state.error = "error", problem
+            self._state.retry_at = self._clock() + RETRY_S
+
+    def _record(self) -> None:
         try:
             self.recorder.start()
         except (ObsError, ObsLaunchError) as exc:
@@ -559,6 +641,8 @@ class SessionRunner:
                     else None
                 ),
                 "foreign": self.recorder.foreign,
+                "match_only": self.hud is not None,
+                "view": st.view,
                 "obs_ours": self.recorder.launcher.launched is not None,
                 "closing_in_s": (
                     max(0.0, st.close_at - self._clock()) if st.close_at is not None else None

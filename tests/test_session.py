@@ -14,6 +14,7 @@ import psutil
 import pytest
 
 from finals_clipper.config import AppConfig, ObsProcessConfig
+from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.obs import ObsClient, ObsError, ObsMonitor
 from finals_clipper.obs_launcher import (
     OBS_SWITCHES,
@@ -358,8 +359,17 @@ def test_processor_reports_a_failure_and_goes_on(tmp_path: Path) -> None:
 # --- the loop ------------------------------------------------------------------------------
 
 
+class FakeHud:
+    """The match detector: a frame is the string the test put on screen."""
+
+    frame_width = 1280
+
+    def in_match(self, frame: Any) -> bool:
+        return bool(frame == "match")
+
+
 def make_runner(
-    tmp_path: Path,
+    tmp_path: Path, *, hud: bool = False, **session: Any
 ) -> tuple[SessionRunner, Clock, list[bool], FakeObs, list[int], list[Path]]:
     clock = Clock()
     rec_dir = tmp_path / "video"
@@ -372,10 +382,11 @@ def make_runner(
     processor = SessionProcessor(lambda: config_with(tmp_path), settle=lambda p: None)
     processor.submit = submitted.append  # type: ignore[method-assign,assignment]
     runner = SessionRunner(
-        config_with(tmp_path),
+        config_with(tmp_path, **session),
         watcher=watcher,
         recorder=recorder,
         processor=processor,
+        hud=cast("MatchHud", FakeHud()) if hud else None,
         clock=clock,
         free_bytes=lambda p: 500 * 10**9,
     )
@@ -406,6 +417,83 @@ def test_a_game_session_is_recorded_processed_and_obs_closed(tmp_path: Path) -> 
     runner.step()
     assert running == [] and runner.snapshot()["closing_in_s"] is None
     assert any("OBS закрыт" in line for line in runner.snapshot()["log"])
+
+
+def test_only_matches_are_recorded(tmp_path: Path) -> None:
+    runner, clock, game, obs, running, submitted = make_runner(
+        tmp_path, hud=True, match_start_s=2, match_end_s=30
+    )
+    screen: list[Any] = [None]
+    runner.recorder.frame = lambda width: screen[0]  # type: ignore[method-assign]
+
+    game[0] = True
+    runner.step()  # the game is up: OBS starts, but nothing is recorded in the menus
+    snap = runner.snapshot()
+    assert snap["phase"] == "waiting" and running == [4242] and not obs.on()
+    runner.step()
+    assert runner.snapshot()["view"] == "OBS не видит игру"
+    screen[0] = "menu"
+    clock.t += 5
+    runner.step()
+    assert runner.snapshot()["view"] == "не в матче" and not obs.on()
+
+    screen[0] = "match"
+    runner.step()
+    assert not obs.on()  # seen once: not yet
+    clock.t += 2
+    runner.step()
+    first = obs.file
+    assert obs.on() and runner.snapshot()["phase"] == "recording"
+    assert check_session(runner.config, runner.snapshot()).summary.startswith("пишет матч")
+
+    screen[0] = "menu"  # a break between rounds is not the end of the match
+    runner.step()
+    clock.t += 29
+    runner.step()
+    assert obs.on()
+    screen[0] = "match"
+    runner.step()
+    screen[0] = "menu"
+    clock.t += 1
+    runner.step()
+    clock.t += 30
+    runner.step()  # the HUD is gone for 30 s: the match is over
+    assert not obs.on() and submitted == [first] and runner.snapshot()["phase"] == "waiting"
+    assert check_session(runner.config, runner.snapshot()).summary == "ждёт матч"
+
+    screen[0] = "match"  # the next match is a new recording
+    runner.step()
+    clock.t += 2
+    runner.step()
+    assert obs.on() and obs.file != first
+    game[0] = False  # leaving the game mid-match ends its recording too
+    runner.step()
+    clock.t += 10
+    runner.step()
+    assert not obs.on() and submitted == [first, obs.file]
+    assert runner.snapshot()["phase"] == "idle"
+
+
+def test_obs_dying_while_waiting_for_a_match_is_retried(tmp_path: Path) -> None:
+    runner, clock, game, obs, _, _ = make_runner(tmp_path, hud=True, match_start_s=0)
+
+    def frame(width: int) -> Any:
+        obs.request("GetVersion")  # fails while OBS is gone
+        return "match"
+
+    runner.recorder.frame = frame  # type: ignore[method-assign]
+    game[0] = True
+    runner.step()
+    obs.alive = False
+    runner.step()
+    assert runner.snapshot()["phase"] == "error" and "OBS" in (runner.snapshot()["error"] or "")
+    obs.alive = True
+    clock.t += 30
+    runner.step()  # retry: OBS is back, waiting again
+    assert runner.snapshot()["phase"] == "waiting"
+    runner.step()
+    runner.step()
+    assert obs.on()
 
 
 def test_a_game_started_again_keeps_obs(tmp_path: Path) -> None:

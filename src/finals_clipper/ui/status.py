@@ -262,7 +262,12 @@ def recent_clips(output_dir: Path, limit: int = 12) -> list[ClipInfo]:
     return [info for _, info in found[:limit]]
 
 
-PHASES = {"idle": "ждёт игру", "starting": "запускаю OBS и запись…", "recording": "пишет сессию"}
+PHASES = {
+    "idle": "ждёт игру",
+    "starting": "запускаю OBS…",
+    "waiting": "ждёт матч",
+    "recording": "пишет сессию",
+}
 
 
 def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> Check:
@@ -281,10 +286,13 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     s = config.session
     after = "режет клипы" if s.process else "ничего не режет"
     after += ", запись удаляет" if s.delete_source else ", запись оставляет"
-    details: list[tuple[str, str]] = [
-        ("запись", f"через {s.start_after_s:g} с после запуска игры, до её выхода"),
-        ("после игры", after),
-    ]
+    if s.match_only:
+        when = f"только матчи: с появления HUD матча до {s.match_end_s:g} с без него"
+    else:
+        when = f"через {s.start_after_s:g} с после запуска игры, до её выхода"
+    details: list[tuple[str, str]] = [("запись", when), ("после записи", after)]
+    if snapshot.get("view"):
+        details.append(("сейчас", snapshot["view"]))
     proc = snapshot["processing"]
     busy = proc["busy"]
     if busy:
@@ -316,7 +324,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     if phase == "recording" and snapshot["foreign"]:
         summary = "OBS уже писал до игры: эту запись клиппер не трогает"
     elif phase == "recording" and snapshot["recording_s"] is not None:
-        summary = f"пишет сессию {_clock(snapshot['recording_s'])}"
+        what = "матч" if snapshot.get("match_only") else "сессию"
+        summary = f"пишет {what} {_clock(snapshot['recording_s'])}"
     elif busy:
         summary = f"режет клипы из {busy['recording']}"
     else:

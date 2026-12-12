@@ -159,12 +159,19 @@ Turn it on in `config.toml` (`[session] enabled = true`), then keep the app runn
 
 1. The game starts (seen for `start_after_s`): if OBS is not running, the clipper starts it
    minimised to the tray, with the `FinalsClipper` profile and scenes, detached from any
-   console, and starts recording. An OBS you opened yourself is used as it is, and a
-   recording you started yourself is left to you.
-2. The game exits (gone for `stop_after_s`, so the launcher hand-off does not count): the
-   recording stops and its clips are cut on a background thread, like `process` does, then
-   `prune` runs. The recording is kept (`delete_source = false`) so it can be reviewed.
-3. `obs.process.close_delay_s` later the clipper closes the OBS it started, the way its
+   console. An OBS you opened yourself is used as it is, and a recording you started
+   yourself is left to you.
+2. Only matches are recorded (`match_only = true`): every 2 s the clipper takes a screenshot
+   of OBS's game capture and looks for the loadout key labels (Q 1 2 3 4) at the bottom
+   right, which are on screen for the whole match, dead or alive, and nowhere in the menus,
+   lobby, round countdown, bracket or summary. Recording starts once they have been seen for
+   `match_start_s` and stops once they have been gone for `match_end_s` (90 s: longer than a
+   death or a break between rounds). With `match_only = false` the whole game is recorded.
+3. A match ends, or the game exits (gone for `stop_after_s`, so the launcher hand-off does
+   not count): the recording stops and its clips are cut on a background thread, like
+   `process` does, then `prune` runs. The recording is kept (`delete_source = false`) so it
+   can be reviewed.
+4. `obs.process.close_delay_s` later the clipper closes the OBS it started, the way its
    close button would. A game started again before that keeps OBS.
 
 If OBS stops writing mid-game (it crashed), what it wrote is processed and recording starts

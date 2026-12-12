@@ -246,16 +246,43 @@ def _blank_reason(image: np.ndarray | None) -> str:
     return "кадр источника чёрный"
 
 
-def read_state(client: ObsClient, *, preview_width: int = 320) -> ObsState:
-    version = client.request("GetVersion").get("obsVersion", "?")
-    record = client.request("GetRecordStatus")
-    record_dir = client.request("GetRecordDirectory").get("recordDirectory", "")
+def find_game_capture(client: ObsClient) -> tuple[str, dict[str, Any] | None]:
+    """`(program scene, its game capture item)`: the shown one first; None if it has none."""
     scene_data = client.request("GetCurrentProgramScene")
     scene = scene_data.get("sceneName") or scene_data.get("currentProgramSceneName") or ""
     items = client.request("GetSceneItemList", {"sceneName": scene}).get("sceneItems", [])
     captures = [i for i in items if i.get("inputKind") == GAME_CAPTURE]
     shown = [i for i in captures if i.get("sceneItemEnabled")]
-    item = (shown or captures or [None])[0]
+    return scene, (shown or captures or [None])[0]
+
+
+def hooked(item: dict[str, Any]) -> bool:
+    """An unhooked game capture is 0x0; asking for its screenshot only makes OBS log errors."""
+    transform = item.get("sceneItemTransform") or {}
+    return bool(transform.get("sourceWidth", 1) > 0 and transform.get("sourceHeight", 1) > 0)
+
+
+def game_frame(client: ObsClient, width: int) -> np.ndarray | None:
+    """The game as OBS captures it, BGR(A), `width` px wide; None while OBS has no picture."""
+    _, item = find_game_capture(client)
+    if item is None or not hooked(item):
+        return None
+    try:
+        shot = client.request(
+            "GetSourceScreenshot",
+            {"sourceName": item.get("sourceName"), "imageFormat": "png", "imageWidth": width},
+        )
+    except ObsRequestError:
+        return None
+    image = decode_image(shot.get("imageData", ""))
+    return image if image is not None and has_picture(image) else None
+
+
+def read_state(client: ObsClient, *, preview_width: int = 320) -> ObsState:
+    version = client.request("GetVersion").get("obsVersion", "?")
+    record = client.request("GetRecordStatus")
+    record_dir = client.request("GetRecordDirectory").get("recordDirectory", "")
+    scene, item = find_game_capture(client)
     source = item.get("sourceName") if item else None
     capturing, frame, target, problem = False, None, "", ""
     if source:
@@ -264,8 +291,7 @@ def read_state(client: ObsClient, *, preview_width: int = 320) -> ObsState:
             target = capture_target(settings.get("inputSettings", {}))
         except ObsRequestError:
             target = ""
-        transform = (item or {}).get("sceneItemTransform") or {}
-        if transform.get("sourceWidth", 1) <= 0 or transform.get("sourceHeight", 1) <= 0:
+        if item is not None and not hooked(item):
             # Unhooked: the source is 0x0. Asking for its screenshot only makes OBS log an
             # error ("Failed to create staging surface") on every poll.
             problem = "источник 0×0: OBS не подцепился к игре"

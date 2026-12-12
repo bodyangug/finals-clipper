@@ -232,6 +232,15 @@ class SessionConfig(_Model):
     delete_source: bool = False
     min_free_gb: Annotated[float, Field(ge=0.0)] = 20.0  # warn below this on the record drive
     log_file: Path = Path("logs/session.log")
+    # Record matches only, not the menus: OBS runs from game start, looks at the game every
+    # couple of seconds and records while the match HUD is on screen. A match starts once the
+    # HUD has been seen for match_start_s and ends once it has been gone for match_end_s
+    # (longer than a break between tournament rounds, so a tournament is one recording).
+    match_only: bool = True
+    match_start_s: Seconds = 2.0
+    match_end_s: Seconds = 90.0
+    match_template: Path = Path("templates/match_hud.png")
+    match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
 
 
 class AppConfig(_Model):
@@ -290,7 +299,12 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
             "cache_dir": resolve(config.review.cache_dir),
         }
     )
-    session = config.session.model_copy(update={"log_file": resolve(config.session.log_file)})
+    session = config.session.model_copy(
+        update={
+            "log_file": resolve(config.session.log_file),
+            "match_template": resolve(config.session.match_template),
+        }
+    )
     return config.model_copy(
         update={"detection": detection, "clip": clip, "review": review, "session": session}
     )
