@@ -62,7 +62,8 @@ dead_bar_min_red = 0.5     # death screens: 0.89-0.94 of the bar
 [clip]
 pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])
 post_roll_s = 4             # and after it
-max_extension_s = 10        # events within 10 s of a clip's first event join that clip
+max_extension_s = 10        # live mode only: events within 10 s of a clip's first event join it
+merge_gap_s = 15            # recordings: an event < 15 s after the previous one joins its clip
 output_dir = "D:/Clips/TheFinals"
 # Placeholders: {date} {time} {event} {count} {events} {score}. No extension: cut clips
 # are .mp4 (.mkv if the codec does not fit mp4), replays keep the extension OBS wrote.

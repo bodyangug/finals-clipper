@@ -185,6 +185,7 @@ def plan(events: Sequence[GameEvent], config: AppConfig, duration_s: float) -> l
         windows=windows,
         bounds=(0.0, duration_s),
         merge_overlaps=True,
+        merge_gap_s=clip.merge_gap_s,
     )
 
 

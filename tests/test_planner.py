@@ -30,6 +30,17 @@ def test_events_after_max_extension_start_a_new_clip(make_event: MakeEvent) -> N
     assert [len(c.events) for c in clips] == [2, 1]
 
 
+def test_merge_gap_chains_events_by_the_previous_one(make_event: MakeEvent) -> None:
+    # 0, 10, 24: each less than 15 s after the one before, so one clip with three kills.
+    chain = [make_event(t) for t in (100, 110, 124, 139, 160)]
+    clips = plan_clips(chain, max_extension_s=10, default_window=WIN, merge_gap_s=15)
+    assert [len(c.events) for c in clips] == [3, 1, 1]  # 139 is exactly 15 s later: new clip
+    first, last = chain[0].at.mono, chain[2].at.mono
+    assert (clips[0].start_s, clips[0].end_s) == (first - WIN.pre_roll_s, last + WIN.post_roll_s)
+    with pytest.raises(ValueError, match="negative"):
+        plan_clips(chain, max_extension_s=10, default_window=WIN, merge_gap_s=-1)
+
+
 def test_merge_overlaps_chains_clips_that_share_video(make_event: MakeEvent) -> None:
     # 111 is too late for the first clip (max extension 10 s), but its pre-roll starts at
     # 103, inside the first clip (..104). 125 starts at 117, after 115: a gap, as is 140.

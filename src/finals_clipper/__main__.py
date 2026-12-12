@@ -483,7 +483,7 @@ def summary(config: AppConfig) -> str:
     keep = config.scoring
     lines += [
         f"clips:     {clip.output_dir} (pre-roll {clip.pre_roll_s} s, post-roll "
-        f"{clip.post_roll_s} s, max extension {clip.max_extension_s} s)",
+        f"{clip.post_roll_s} s, one clip while events are < {clip.merge_gap_s} s apart)",
         f"scoring:   keep clips below {keep.keep_min_score:g} for {keep.keep_low_days:g} days",
         f"obs:       ws://{config.obs.host}:{config.obs.port}, password "
         f"{'set' if config.obs.password() else 'NOT set'} (env {config.obs.password_env})",

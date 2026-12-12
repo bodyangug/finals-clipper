@@ -117,7 +117,10 @@ class ClipConfig(_Model):
     post_roll_s: Seconds = 4.0
     # Per event type, overriding pre_roll_s / post_roll_s above.
     window: dict[EventType, ClipWindow] = Field(default_factory=dict)
-    max_extension_s: Seconds = 10.0
+    max_extension_s: Seconds = 10.0  # live mode (replay buffer): events after the first one
+    # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
+    # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
+    merge_gap_s: Seconds = 15.0
     output_dir: Path
     # Without extension: the clip keeps the extension of the file OBS wrote (.mp4, .mkv, ...).
     filename: str = "{time}_{event}-x{count}"

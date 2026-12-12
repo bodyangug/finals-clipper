@@ -65,26 +65,34 @@ def plan_clips(
     windows: Mapping[EventType, Window] | None = None,
     bounds: tuple[float, float] | None = None,
     merge_overlaps: bool = False,
+    merge_gap_s: float | None = None,
 ) -> list[PlannedClip]:
     """Merge events into clips and compute each clip's `[start, end]`.
 
     * An event joins the current clip if it happens at most `max_extension_s` after the
       clip's first event (a multikill becomes one clip); otherwise it starts a new clip.
+    * With `merge_gap_s`, a chain instead: an event joins the clip if it comes less than
+      `merge_gap_s` after the clip's previous event, however long the clip gets. Kills at
+      0, 10 and 24 s with a 15 s gap are one clip.
     * A clip spans from the earliest `event - pre_roll` to the latest `event + post_roll`,
       using each event type's window, clamped to `bounds` (usually `(0, video duration)`).
     * With `merge_overlaps`, clips that overlap or touch become one, however long: cutting
       a finished recording has no buffer to fit, and two clips would repeat the same video.
       The live mode keeps the `max_extension_s` limit, which its replay buffer needs.
     """
-    if max_extension_s < 0:
-        raise ValueError("max_extension_s must not be negative")
+    if max_extension_s < 0 or (merge_gap_s is not None and merge_gap_s < 0):
+        raise ValueError("max_extension_s and merge_gap_s must not be negative")
     if bounds is not None and bounds[1] <= bounds[0]:
         raise ValueError(f"bad bounds {bounds}")
     per_kind = windows or {}
 
     groups: list[list[GameEvent]] = []
     for event in sorted(events, key=lambda e: e.at.mono):
-        if groups and event.at.mono <= groups[-1][0].at.mono + max_extension_s:
+        if groups and (
+            event.at.mono - groups[-1][-1].at.mono < merge_gap_s
+            if merge_gap_s is not None
+            else event.at.mono <= groups[-1][0].at.mono + max_extension_s
+        ):
             groups[-1].append(event)
         else:
             groups.append([event])

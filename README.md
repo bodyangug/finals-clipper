@@ -96,8 +96,9 @@ uv run finals-clipper process "D:\Recordings\2026-12-11 16-20-05.mkv"
 uv run finals-clipper process "D:\Recordings\match.mkv" --dry-run   # list, cut nothing
 ```
 
-One pass over the video finds every configured event type; events within
-`max_extension_s` of each other become one clip (a multikill is one clip), and clips whose
+One pass over the video finds every configured event type; an event less than
+`clip.merge_gap_s` (15 s) after the previous one joins its clip, so a chain of kills 10 s and
+then 14 s apart is one clip with three kills, and clips whose
 windows overlap are merged too, so no video ends up in two files. Each clip is
 cut without re-encoding into `clip.output_dir/<date>/`, named by `clip.filename`
 (`16-20-10_elim-x2_s30.mp4`), with a `.json` next to it: score, events and their times in
