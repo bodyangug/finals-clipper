@@ -191,6 +191,26 @@ def test_cut_by_answers_and_never_twice(recording: Path, tmp_path: Path) -> None
     assert len(list(out.rglob("*.mp4"))) + len(list(out.rglob("*.mkv"))) == 3
 
 
+def test_a_clip_whose_start_moved_replaces_the_old_one(recording: Path, tmp_path: Path) -> None:
+    out = tmp_path / "clips"
+    config = two_kinds_config(out)
+    kills = [moment([(50.0, 0.9, False)], Verdict.CONFIRMED)]
+    far = moment([(100.0, 0.9, False)], Verdict.CONFIRMED)
+    write(recording, ELIM, [*kills, far], [])
+    write(recording, ASSIST, [], [])
+    cut_reviewed(recording, config, now=lambda: WHEN, cutter=fake_cutter)
+    assert clip_names(out) == ["22-00-50_elim-x1.mp4", "22-01-40_elim-x1.mp4"]
+
+    # A missed kill 4 s earlier moves the clip's start; the far clip is left as it was.
+    write(recording, ELIM, [*kills, far], missed=[46.0])
+    moved = cut_reviewed(recording, config, now=lambda: WHEN, cutter=fake_cutter)
+    assert [r.planned.counts for r in moved] == [{ELIM: 2}, {ELIM: 1}]
+    assert moved[0].replaced is not None and not moved[0].replaced.exists()
+    assert moved[1].skipped
+    assert clip_names(out) == ["22-00-46_elim-x2.mp4", "22-01-40_elim-x1.mp4"]
+    assert len(list(read_sidecars(out))) == 2
+
+
 def test_library_cuts_a_reviewed_recording_and_lists_its_clips(
     recording: Path, tmp_path: Path
 ) -> None:

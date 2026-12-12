@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from dataclasses import replace as with_changes
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -249,7 +250,9 @@ def cut_planned(
 
     With `replace`, such a clip is kept only if it holds the same events and score; otherwise
     the new clip is cut and the old one (with its sidecar) deleted once the new one is there.
-    The reviewed cut uses it: corrected counts must reach the clip's name and score.
+    An earlier clip of this recording that no planned clip starts at but that overlaps one
+    (the answers moved the clip's start) is deleted too. The reviewed cut uses it: corrected
+    counts must reach the clip's name and score, and one moment must not end up in two clips.
     """
     report = progress or (lambda stage, done, total: None)
     done = (
@@ -281,6 +284,26 @@ def cut_planned(
                 old[0].unlink(missing_ok=True)
             results.append(ClipResult(clip, score, path, sidecar, replaced=replaced))
         report("cut", n, len(planned))
+    if replace and not dry_run:
+        used = {round(clip.start_s, 1) for clip in planned}
+        for key, (sidecar_path, sidecar) in done.items():
+            if key in used:
+                continue
+            i = next(
+                (
+                    i
+                    for i, r in enumerate(results)
+                    if r.planned.start_s < sidecar.source_end_s
+                    and sidecar.source_start_s < r.planned.end_s
+                ),
+                None,
+            )
+            if i is None:
+                continue  # a moment the answers dropped: not this function's call
+            stale = sidecar_path.with_name(sidecar.clip)
+            stale.unlink(missing_ok=True)
+            sidecar_path.unlink(missing_ok=True)
+            results[i] = with_changes(results[i], replaced=stale)
     return results
 
 
