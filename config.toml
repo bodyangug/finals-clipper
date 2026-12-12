@@ -33,7 +33,10 @@ scales = [0.9125, 1.0]
 threshold = 0.82
 uncertain_low = 0.70        # 0.70..0.82 -> confirm with OCR
 consecutive_frames = 2
-cooldown_s = 4.0            # the popup stays ~3.5 s and its score dips while it animates
+# The popup stays up to ~3.6 s and its score dips while it animates, so one popup must not
+# count twice. But a second kill's popup follows the first one as soon as it is gone (~3.7-3.9 s
+# later) or even replaces it (~3.2 s): 4.0 lost such kills. 3.4 already splits one popup in two.
+cooldown_s = 3.6
 ocr_keywords = ["ELIMINATED"]
 
 [detection.assist]
@@ -42,7 +45,7 @@ scales = [0.9125, 1.0]
 threshold = 0.82
 uncertain_low = 0.70
 consecutive_frames = 2
-cooldown_s = 4.0
+cooldown_s = 3.6
 ocr_keywords = ["ASSIST"]
 
 [player_state]
