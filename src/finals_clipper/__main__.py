@@ -104,7 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ses.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
 
-    pr = sub.add_parser("prune", help="delete old low-scoring clips (scoring.keep_*)")
+    pr = sub.add_parser(
+        "prune", help="delete old low-scoring clips and keep the folder in size (scoring.keep_*)"
+    )
     pr.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
     pr.add_argument("--dry-run", action="store_true", help="list what would be deleted")
 
@@ -400,7 +402,7 @@ def cmd_session(args: argparse.Namespace) -> int:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    from finals_clipper.process import prune
+    from finals_clipper.process import GB, prune
 
     config = load_config(args.config)
     out: Path = (args.out.resolve() if args.out else None) or config.clip.output_dir
@@ -409,13 +411,15 @@ def cmd_prune(args: argparse.Namespace) -> int:
         out,
         keep_min_score=keep.keep_min_score,
         keep_low_days=keep.keep_low_days,
+        max_total_bytes=round(keep.keep_max_gb * GB),
         now=datetime.now(),
         dry_run=args.dry_run,
     )
     verb = "would delete" if args.dry_run else "deleted"
+    limit = f", or over {keep.keep_max_gb:g} GB in all" if keep.keep_max_gb else ""
     print(
         f"{verb} {len(removed)} clips scoring below {keep.keep_min_score:g} "
-        f"older than {keep.keep_low_days:g} days"
+        f"older than {keep.keep_low_days:g} days{limit}"
     )
     for path in removed:
         print(f"  {path}")

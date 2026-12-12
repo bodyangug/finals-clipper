@@ -156,6 +156,9 @@ class ScoringConfig(_Model):
     # keep_min_score = 0 keeps everything.
     keep_min_score: Annotated[float, Field(ge=0.0)] = 20.0
     keep_low_days: Annotated[float, Field(gt=0.0)] = 7.0
+    # All clips together may take at most this many GB; over it, the lowest-scoring (then the
+    # oldest) go first. 0 = no limit.
+    keep_max_gb: Annotated[float, Field(ge=0.0)] = 0.0
 
 
 class ObsProcessConfig(_Model):

@@ -146,6 +146,35 @@ def test_prune_deletes_only_old_low_scoring_clips(tmp_path: Path) -> None:
     assert prune(tmp_path, keep_min_score=0, keep_low_days=7, now=now + timedelta(days=99)) == []
 
 
+def test_prune_keeps_the_folder_under_its_size_limit(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 20, 12, 0)
+    day = tmp_path / "2026-12-11"
+    best = write_clip(day, "best", 90, now - timedelta(days=30))
+    old_mid = write_clip(day, "old_mid", 40, now - timedelta(days=5))
+    new_mid = write_clip(day, "new_mid", 40, now - timedelta(days=1))
+    low = write_clip(day, "low", 10, now - timedelta(days=1))
+    for clip in (best, old_mid, new_mid, low):
+        clip.write_bytes(b"x" * 100)
+
+    def run(limit: int, *, dry_run: bool = False) -> list[Path]:
+        return prune(
+            tmp_path,
+            keep_min_score=20,
+            keep_low_days=7,
+            now=now,
+            max_total_bytes=limit,
+            dry_run=dry_run,
+        )
+
+    assert run(400) == []  # fits exactly
+    assert run(250, dry_run=True) == [low, old_mid]  # lowest score first, then the oldest
+    assert all(c.exists() for c in (best, old_mid, new_mid, low))
+    assert run(250) == [low, old_mid]
+    assert not old_mid.exists() and not old_mid.with_suffix(".json").exists()
+    assert run(0) == []  # no limit
+    assert run(1) == [new_mid, best]  # the limit wins over the score in the end
+
+
 # --- end to end on a synthetic recording ---------------------------------------------------
 
 needs_ffmpeg = pytest.mark.skipif(

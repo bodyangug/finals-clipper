@@ -420,29 +420,53 @@ def existing_clips(output_dir: Path, video: Path) -> dict[float, Path]:
     }
 
 
+GB = 1024**3
+
+
 def prune(
     output_dir: Path,
     *,
     keep_min_score: float,
     keep_low_days: float,
     now: datetime,
+    max_total_bytes: int = 0,
     dry_run: bool = False,
 ) -> list[Path]:
     """Delete clips scoring below `keep_min_score` that are older than `keep_low_days`.
 
+    Then, if the clips left take more than `max_total_bytes` (0: no limit), delete the
+    lowest-scoring ones, the oldest first among equals, until they fit.
+
     Only clips this tool cut are touched: a clip is deleted together with its sidecar,
-    and only when the sidecar names it.
+    and only when the sidecar names it. Their sizes are the clip files' only.
     """
-    removed: list[Path] = []
-    if keep_min_score <= 0:
-        return removed
     cutoff = now - timedelta(days=keep_low_days)
+    removed: list[Path] = []
+    left: list[tuple[Path, ClipSidecar, int]] = []
     for path, sidecar in read_sidecars(output_dir):
-        if sidecar.score >= keep_min_score or sidecar.created_at > cutoff:
-            continue
         clip = path.with_name(sidecar.clip)
+        if keep_min_score > 0 and sidecar.score < keep_min_score and sidecar.created_at <= cutoff:
+            removed.append(clip)
+            if not dry_run:
+                clip.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
+        elif max_total_bytes > 0:
+            left.append((path, sidecar, _size(clip)))
+    total = sum(size for _, _, size in left)
+    for path, sidecar, size in sorted(left, key=lambda c: (c[1].score, c[1].created_at)):
+        if total <= max_total_bytes:
+            break
+        clip = path.with_name(sidecar.clip)
+        removed.append(clip)
+        total -= size
         if not dry_run:
             clip.unlink(missing_ok=True)
             path.unlink(missing_ok=True)
-        removed.append(clip)
     return removed
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0

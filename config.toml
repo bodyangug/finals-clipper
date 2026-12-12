@@ -74,6 +74,7 @@ points = { elimination = 10, assist = 4 }
 multikill_bonus = [0, 10, 25, 50]   # extra for 1, 2, 3, 4+ eliminations in one clip
 keep_min_score = 20         # clips below this are deleted keep_low_days after cutting
 keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps everything
+keep_max_gb = 0             # all clips together at most this big: the lowest-scoring go first; 0 = no limit
 
 [obs]
 host = "localhost"

@@ -114,7 +114,9 @@ appears. Turn it off with `player_state.gate_while_dead = false`.
 
 The score is `scoring.points` per event plus `scoring.multikill_bonus` for the number of
 eliminations. `uv run finals-clipper prune` deletes clips scoring below `keep_min_score`
-once they are `keep_low_days` old (`--dry-run` lists them first).
+once they are `keep_low_days` old (`--dry-run` lists them first). With `keep_max_gb` set,
+it also keeps all clips together under that size, deleting the lowest-scoring (and among
+those the oldest) first. Session mode runs the same prune after every game.
 
 ## The app: status and recordings
 

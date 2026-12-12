@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 from finals_clipper.game import find_processes
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
-from finals_clipper.process import process_recording, prune
+from finals_clipper.process import GB, process_recording, prune
 from finals_clipper.review.library import VIDEO_SUFFIXES
 
 if TYPE_CHECKING:
@@ -333,6 +333,7 @@ class SessionProcessor:
                 out,
                 keep_min_score=config.scoring.keep_min_score,
                 keep_low_days=config.scoring.keep_low_days,
+                max_total_bytes=round(config.scoring.keep_max_gb * GB),
                 now=self._now(),
             )
         )
