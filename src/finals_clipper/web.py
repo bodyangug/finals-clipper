@@ -58,10 +58,10 @@ def make_handler(
 
         def _dispatch(self, route: Any, *, changes: bool = False) -> None:
             if self.headers.get("Host", "") not in allowed_hosts:
-                self._json({"error": "forbidden host"}, HTTPStatus.FORBIDDEN)
+                self._refuse("forbidden host")
                 return
             if changes and not self._same_origin():
-                self._json({"error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
+                self._refuse("forbidden origin")
                 return
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -73,6 +73,16 @@ def make_handler(
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
                 pass  # the browser cancelled a video request; normal while seeking
+
+        def _refuse(self, reason: str) -> None:
+            """403, after reading the body: a socket closed with unread data is reset on
+            Windows, and the client would see a broken connection instead of the answer."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if 0 < length <= MAX_BODY:
+                self.rfile.read(length)
+            else:
+                self.close_connection = True
+            self._json({"error": reason}, HTTPStatus.FORBIDDEN)
 
         def _same_origin(self) -> bool:
             """JSON only (a cross-site form cannot send it) and, if sent, our own Origin."""
