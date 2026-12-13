@@ -13,8 +13,11 @@ import cv2
 import numpy as np
 import pytest
 from test_process import make_popup, write_clip
+from test_score_row import YELLOW, row_template, scene
 
 from finals_clipper.config import load_config
+from finals_clipper.detectors.score_row import ScoreRow
+from finals_clipper.events import EventType, GameEvent
 from finals_clipper.game import GameState
 from finals_clipper.review.library import Library
 from finals_clipper.review.server import LibraryApp
@@ -24,6 +27,7 @@ from finals_clipper.ui.server import StatusApp
 from finals_clipper.ui.status import Level, check_clips, check_config, check_obs, recent_clips
 from finals_clipper.web import start_server
 
+ELIM = EventType.ELIMINATION
 POPUP_AT = (520, 300)  # top-left of the popup in a 1280x720 frame
 
 
@@ -183,6 +187,29 @@ def test_live_detector_does_not_count_popups_while_dead(tmp_path: Path) -> None:
     detector = {c["key"]: c for c in app.status_payload()["checks"]}["detector"]
     assert ["игрок", "мёртв: новые события не засчитываются"] in detector["details"]
     assert ["событий", "1 (ещё 1 не ваших)"] in detector["details"]
+
+
+def test_an_own_assist_after_death_is_kept_by_its_score_row(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    row = ScoreRow({ELIM: row_template("ELIMINATION")}, 0.65, (2560, 1440))
+    live = LiveDetector(config, ListSource([]), preview_every_s=0.0, score_row=row)
+    own: list[GameEvent] = []
+    live.add_listener(own.append)
+
+    def dead_frame(popup: bool, scored: bool) -> np.ndarray:
+        img = frame(popup)
+        img[670:, :] = (75, 49, 207)  # dead the whole time
+        if scored:  # the yellow "ELIMINATION | +250" under the popup: the player's own
+            img[290:376, 490:790] = scene(720, "ELIMINATION", YELLOW)[:, :300]
+        return img
+
+    # Popups at 1.0 s (with the row after it) and 4.0 s (without: a teammate's).
+    frames = [
+        (i / 10, dead_frame(10 <= i <= 12 or 40 <= i <= 42, 14 <= i <= 19)) for i in range(70)
+    ]
+    decided = [(round(e.t_s, 1), e.counted) for t, f in frames for e in live.process(t, f)]
+    assert decided == [(1.0, True), (4.0, False)]
+    assert [(e.kind, round(e.at.mono, 1)) for e in own] == [(ELIM, 1.0)]
 
 
 def test_live_detector_thread_runs_to_the_end(tmp_path: Path) -> None:

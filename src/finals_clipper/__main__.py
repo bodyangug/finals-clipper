@@ -257,7 +257,10 @@ def run_app(
     live = None
     library_config: Callable[[], AppConfig]
     if config is not None:
-        live = LiveDetector(config, source or ScreenSource(config.game.process_names, fps=10.0))
+        # Live mode clips from this detector: it needs the frame rate the rules are tuned to.
+        live_mode = config.session.enabled and session and config.session.mode == "live"
+        fps = float(config.capture.fps) if live_mode else 10.0
+        live = LiveDetector(config, source or ScreenSource(config.game.process_names, fps=fps))
         folders = config.review.recordings_dirs if dirs is None else dirs
         library = Library(
             [d.resolve() for d in folders],
@@ -280,6 +283,8 @@ def run_app(
 
         setup_logging(config.session.log_file)
         runner = SessionRunner.from_config(config, output_dir=out)
+        if runner.clipper is not None and live is not None:
+            live.add_listener(runner.clipper.on_event)
         # Old recordings from earlier sessions: a scan of the folders, off the start-up path.
         threading.Thread(
             target=clean_up_recordings,

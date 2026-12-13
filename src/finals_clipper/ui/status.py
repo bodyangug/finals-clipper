@@ -284,6 +284,7 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             [("что делает", "пишет игру в OBS, после выхода режет из записи клипы")],
         )
     s = config.session
+    live = snapshot.get("live")
     after = "режет клипы" if s.process else "ничего не режет"
     if s.process and not s.process_during_game:
         after += " (после выхода из игры)"
@@ -296,6 +297,21 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     else:
         when = f"через {s.start_after_s:g} с после запуска игры, до её выхода"
     details: list[tuple[str, str]] = [("запись", when), ("после записи", after)]
+    if live is not None:
+        details = [
+            ("матчи", when.replace("только матчи: ", "")),
+            (
+                "живой режим",
+                "буфер повтора OBS, клип сохраняется через несколько секунд после событий"
+                + (" — пробный: только журнал, без клипов" if live["dry_run"] else ""),
+            ),
+        ]
+        if live["waiting"]:
+            details.append(("ждут сохранения", str(live["waiting"])))
+        for saved in reversed(live["saved"]):
+            text = saved["error"] and f"ошибка: {saved['error']}"
+            text = text or (", ".join(saved["clips"]) or "пробный: не сохранён")
+            details.append((f"{saved['at']} событий {saved['events']}", text))
     if snapshot.get("view"):
         details.append(("сейчас", snapshot["view"]))
     proc = snapshot["processing"]
@@ -331,6 +347,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         return Check("session", title, Level.WARN, snapshot["error"] or "ошибка", details)
     if phase == "recording" and snapshot["foreign"]:
         summary = "OBS уже писал до игры: эту запись клиппер не трогает"
+    elif phase == "recording" and live is not None:
+        summary = f"матч идёт, буфер включён; клипов: {live['clips']}"
     elif phase == "recording" and snapshot["recording_s"] is not None:
         what = "матч" if snapshot.get("match_only") else "сессию"
         summary = f"пишет {what} {_clock(snapshot['recording_s'])}"

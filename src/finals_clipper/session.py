@@ -34,7 +34,8 @@ from typing import TYPE_CHECKING, Any
 from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.game import find_processes
-from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, game_frame
+from finals_clipper.live_clip import LiveClipper
+from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, ObsRequestError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
 from finals_clipper.process import GB, process_recording, prune
 from finals_clipper.review.library import save_scan
@@ -115,13 +116,19 @@ def newest_recording(folder: Path, since: float) -> Path | None:
 
 
 class SessionRecorder:
-    """Starts and stops the session recording in OBS, launching OBS first if needed."""
+    """Starts and stops the session recording in OBS, launching OBS first if needed.
+
+    With `replay=True` (live mode) it runs OBS's replay buffer instead of a recording, and
+    `save_replay` writes the buffer to a file. Thread-safe: the live clipper saves from its
+    own thread while the session loop looks at the game.
+    """
 
     def __init__(
         self,
         config: ObsConfig,
         launcher: ObsLauncher,
         *,
+        replay: bool = False,
         client: Callable[[ObsConfig], ObsClient] | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
@@ -134,6 +141,13 @@ class SessionRecorder:
         )
         self._clock, self._wall, self._sleep = clock, wall, sleep
         self._client: ObsClient | None = None
+        self.replay = replay
+        self._status, self._start, self._stop = (
+            ("GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer")
+            if replay
+            else ("GetRecordStatus", "StartRecord", "StopRecord")
+        )
+        self._lock = threading.RLock()
         self.recording = False  # a recording this recorder started is running
         self.started_at: float | None = None  # wall time it started
         self.record_dir: Path | None = None
@@ -141,6 +155,10 @@ class SessionRecorder:
 
     def _connect(self, wait_s: float) -> ObsClient:
         """A client with a working connection, retrying while OBS starts up."""
+        with self._lock:
+            return self._connect_locked(wait_s)
+
+    def _connect_locked(self, wait_s: float) -> ObsClient:
         if self._client is None:
             self._client = self._make_client(self.config)
         deadline = self._clock() + wait_s
@@ -155,6 +173,10 @@ class SessionRecorder:
 
     def prepare(self) -> ObsClient:
         """Make sure OBS runs and answers; ObsError / ObsLaunchError if it cannot."""
+        with self._lock:
+            return self._prepare()
+
+    def _prepare(self) -> ObsClient:
         launched = self.launcher.ensure_running() if self.config.process.manage else False
         client = self._connect(self.config.process.startup_timeout_s if launched else 5.0)
         try:
@@ -166,52 +188,90 @@ class SessionRecorder:
 
     def frame(self, width: int) -> np.ndarray | None:
         """The game as OBS captures it; None while OBS has no picture of it. ObsError if gone."""
-        return game_frame(self._connect(0.0), width)
+        with self._lock:
+            return game_frame(self._connect(0.0), width)
 
     def start(self) -> None:
-        """Make sure OBS runs and records; ObsError / ObsLaunchError if it cannot."""
-        client = self.prepare()
-        if client.request("GetRecordStatus").get("outputActive"):
-            self.foreign = not self.recording
-            if self.foreign:
-                log.info("OBS is already recording: that recording is left to the user")
-            return
-        started = self._wall()  # before the request: OBS creates the file while answering
-        client.request("StartRecord")
-        self.recording, self.foreign = True, False
-        self.started_at = started
-        log.info("recording started")
+        """Make sure OBS runs and records (or buffers); ObsError / ObsLaunchError if not."""
+        with self._lock:
+            client = self._prepare()
+            what = "replay buffer" if self.replay else "recording"
+            if client.request(self._status).get("outputActive"):
+                self.foreign = not self.recording
+                if self.foreign:
+                    log.info("OBS's %s already runs: it is left to the user", what)
+                return
+            started = self._wall()  # before the request: OBS creates the file while answering
+            client.request(self._start)
+            self.recording, self.foreign = True, False
+            self.started_at = started
+            log.info("%s started", what)
 
     def is_recording(self) -> bool:
-        client = self._connect(0.0)
-        return bool(client.request("GetRecordStatus").get("outputActive"))
+        with self._lock:
+            client = self._connect(0.0)
+            return bool(client.request(self._status).get("outputActive"))
 
     def stop(self) -> Path | None:
-        """Stop the recording this recorder started; returns the file (None: nothing of ours)."""
-        if not self.recording:
-            self.foreign = False
-            return None
-        self.recording = False
-        try:
-            path = self._connect(5.0).request("StopRecord").get("outputPath")
-        except ObsError as exc:
-            log.warning("could not stop the recording (%s); looking for its file", exc)
-            path = None
-        found = Path(path) if path else self.lost_recording()
-        log.info("recording stopped: %s", found)
-        return found
+        """Stop the recording this recorder started; returns the file (None: nothing of ours,
+        or the replay buffer, which leaves no file of its own)."""
+        with self._lock:
+            if not self.recording:
+                self.foreign = False
+                return None
+            self.recording = False
+            try:
+                path = self._connect(5.0).request(self._stop).get("outputPath")
+            except ObsError as exc:
+                log.warning("could not stop the %s (%s)", self._stop, exc)
+                path = None
+            if self.replay:
+                log.info("replay buffer stopped")
+                return None
+            found = Path(path) if path else self.lost_recording()
+            log.info("recording stopped: %s", found)
+            return found
 
     def lost_recording(self) -> Path | None:
         """The file of a recording OBS stopped writing on its own (e.g. it crashed)."""
-        if self.record_dir is None or self.started_at is None:
+        if self.replay or self.record_dir is None or self.started_at is None:
             return None
         return newest_recording(self.record_dir, self.started_at - 2.0)
 
+    def save_replay(self, timeout_s: float = 20.0) -> Path:
+        """Write the replay buffer to a file and return it once written. ObsError if not."""
+        with self._lock:
+            client = self._connect(5.0)
+            before = self._last_replay(client)
+            client.request("SaveReplayBuffer")
+        deadline = self._clock() + timeout_s
+        while True:
+            self._sleep(0.25)
+            with self._lock:
+                path = self._last_replay(self._connect(5.0))
+            if path is not None and path != before:
+                saved = Path(path)
+                wait_until_written(
+                    saved, settle_s=0.5, timeout_s=timeout_s, sleep=self._sleep, clock=self._clock
+                )
+                return saved
+            if self._clock() >= deadline:
+                raise ObsError("OBS did not save the replay buffer")
+
+    @staticmethod
+    def _last_replay(client: ObsClient) -> str | None:
+        try:
+            path = client.request("GetLastReplayBufferReplay").get("savedReplayPath")
+        except ObsRequestError:  # none saved yet in this OBS run
+            return None
+        return str(path) if path else None
+
     def drop(self) -> None:
         """Forget the connection (OBS went away)."""
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
 
 
 # --- processing ----------------------------------------------------------------------------
@@ -455,6 +515,7 @@ class SessionRunner:
         processor: SessionProcessor,
         hud: MatchHud | None = None,
         dead: Callable[[Any], bool] | None = None,
+        clipper: LiveClipper | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
@@ -470,6 +531,9 @@ class SessionRunner:
         # team wiped (up to 80 s). It never starts one: the red tournament bracket looks
         # like the bar now and then.
         self.dead = dead
+        # Live mode: the recorder runs the replay buffer, and this saves clips from it while
+        # a match is on (armed when the buffer starts, flushed before it stops).
+        self.clipper = clipper
         s = config.session
         self.match = GameWatcher(
             self._in_match, start_after_s=s.match_start_s, stop_after_s=s.match_end_s, clock=clock
@@ -487,6 +551,8 @@ class SessionRunner:
     @classmethod
     def from_config(cls, config: AppConfig, *, output_dir: Path | None = None) -> SessionRunner:
         s = config.session
+        live = s.mode == "live"
+        recorder = SessionRecorder(config.obs, ObsLauncher(config.obs.process), replay=live)
         watcher = GameWatcher(
             game_probe(config.game.process_names),
             start_after_s=s.start_after_s,
@@ -495,7 +561,7 @@ class SessionRunner:
         return cls(
             config,
             watcher=watcher,
-            recorder=SessionRecorder(config.obs, ObsLauncher(config.obs.process)),
+            recorder=recorder,
             processor=SessionProcessor(
                 lambda: config,
                 output_dir=output_dir,
@@ -503,6 +569,11 @@ class SessionRunner:
             ),
             hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
             dead=DeathBar.from_config(config.player_state).is_dead,
+            clipper=(
+                LiveClipper(config, recorder, output_dir=output_dir, dry_run=s.dry_run)
+                if live
+                else None
+            ),
         )
 
     # --- thread -------------------------------------------------------------------------
@@ -521,6 +592,8 @@ class SessionRunner:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10)
+        if self.clipper is not None:
+            self.clipper.disarm()  # what waits is saved while the buffer still runs
         if self.recorder.recording:
             try:
                 path = self.recorder.stop()
@@ -653,7 +726,9 @@ class SessionRunner:
             self._state.error, self._state.retry_at = None, None
             self._state.checked_at = self._clock()
         if self.recorder.recording:
-            self._note("запись началась")
+            if self.clipper is not None:
+                self.clipper.arm()
+            self._note("буфер повтора включён" if self.recorder.replay else "запись началась")
         self._check_space()
 
     def _check_health(self) -> None:
@@ -666,6 +741,8 @@ class SessionRunner:
             problem = f"OBS не отвечает: {exc}"
         log.warning("%s; the recording so far is processed, recording starts again", problem)
         self._note(problem)
+        if self.clipper is not None:
+            self.clipper.disarm(flush=False)  # the buffer is gone with it
         lost = self.recorder.lost_recording()
         self.recorder.recording = False
         self.recorder.drop()
@@ -676,6 +753,8 @@ class SessionRunner:
             self._state.retry_at = self._clock()  # start again on the next step
 
     def _finish_recording(self) -> None:
+        if self.clipper is not None:
+            self.clipper.disarm()  # save what waits while the buffer still runs
         path = self.recorder.stop()
         if path is None:
             return
@@ -721,6 +800,7 @@ class SessionRunner:
                 "log": list(st.log),
             }
         data["processing"] = self.processor.snapshot()
+        data["live"] = self.clipper.snapshot() if self.clipper is not None else None
         return data
 
 

@@ -19,10 +19,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 import cv2
 import numpy as np
 
-from finals_clipper.detectors.player_state import DeathBar, split_by_life
+from finals_clipper.detectors.player_state import DeathBar
+from finals_clipper.detectors.score_row import SAMPLES_S, ScoreRow
 from finals_clipper.detectors.template import TemplateDetector, TemplateError, detector_for
 from finals_clipper.engine import EventEngine, EventRule
-from finals_clipper.events import EventType, Timestamp
+from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.media import MediaError, PixelRegion, find_tool, probe
 
 if TYPE_CHECKING:
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
     BgrFrame = NDArray[np.uint8]
 
 PREVIEW_WIDTH = 960
+# An event seen while dead waits this long after its popup for the yellow score row that
+# says it is the player's own (an assist credited after death); then it is a teammate's.
+ROW_WAIT_S = SAMPLES_S[-1] + 0.2
 
 
 class FrameSource(Protocol):
@@ -116,6 +120,16 @@ class _Track:
     crop_jpeg: bytes | None = None
 
 
+@dataclass(slots=True)
+class _Held:
+    """An event waiting for its verdict: own, or a spectated teammate's."""
+
+    event: GameEvent
+    dead: bool  # the death bar was up on its first frame
+    until: float  # source time by which the score row must have shown
+    own: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class LiveEvent:
     kind: EventType
@@ -136,12 +150,14 @@ class LiveDetector:
         history_s: float = 60.0,
         preview_every_s: float = 0.4,
         clock: Callable[[], float] = time.monotonic,
+        score_row: ScoreRow | None = None,
+        wall: Callable[[], datetime] = datetime.now,
     ) -> None:
         self._config = config
         self._source = source
         self._history_s = history_s
         self._preview_every = preview_every_s
-        self._clock = clock
+        self._clock, self._wall = clock, wall
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -162,6 +178,11 @@ class LiveDetector:
         self._events: deque[LiveEvent] = deque(maxlen=50)
         gate = config.player_state.gate_while_dead
         self._bar = DeathBar.from_config(config.player_state) if gate else None
+        self._row = score_row  # loaded on the first event seen while dead, if not given
+        self._row_error: str | None = None
+        self._held: deque[_Held] = deque()
+        # Called with each of the player's own events, in order, once decided (the clipper).
+        self._listeners: list[Callable[[GameEvent], None]] = []
         self._dead = False
         self._dead_log: deque[tuple[float, bool]] = deque(maxlen=120)  # (t, dead), last seconds
         self._frame_size: tuple[int, int] | None = None
@@ -214,7 +235,12 @@ class LiveDetector:
 
     # --- per frame -------------------------------------------------------------------------
 
+    def add_listener(self, listener: Callable[[GameEvent], None]) -> None:
+        """`listener(event)` gets every own event once decided, on the detector's thread."""
+        self._listeners.append(listener)
+
     def process(self, t: float, frame: BgrFrame) -> list[LiveEvent]:
+        """One frame; returns the events decided on it (own or not), oldest first."""
         height, width = frame.shape[:2]
         if self._frame_size != (width, height):
             self._layout(width, height)
@@ -228,11 +254,12 @@ class LiveDetector:
             scores[kind] = track.detector.score(gray[r.top : r.bottom, r.left : r.right])
         dead = self._bar.is_dead(frame) if self._bar is not None else False
         self._dead_log.append((t, dead))
-        fired = self._engine.feed(Timestamp(mono=t, wall=datetime.now()), scores)
-        kept, _ = split_by_life(fired, self._dead_at)
-        events = [
-            LiveEvent(e.kind, e.at.mono, e.at.wall, e.confidence, counted=e in kept) for e in fired
-        ]
+        for e in self._engine.feed(Timestamp(mono=t, wall=self._wall()), scores):
+            was_dead = self._dead_at(e.at.mono)
+            waits = was_dead and self._row_for(e.kind) is not None
+            self._held.append(_Held(e, was_dead, e.at.mono + ROW_WAIT_S if waits else e.at.mono))
+        self._look_for_rows(t, frame)
+        events = self._release(t)
 
         now = self._clock()
         with self._lock:
@@ -247,10 +274,51 @@ class LiveDetector:
                 while track.history and track.history[0][0] < t - self._history_s:
                     track.history.popleft()
             self._events.extend(events)
+        for decided in events:
+            if decided.counted:
+                own = GameEvent(
+                    kind=decided.kind,
+                    at=Timestamp(decided.t_s, decided.wall),
+                    confidence=decided.confidence,
+                )
+                for listener in self._listeners:
+                    listener(own)
         if now - self._last_preview >= self._preview_every:
             self._last_preview = now
             self._render(frame)
         return events
+
+    def _row_for(self, kind: EventType) -> ScoreRow | None:
+        """The score-row detector if it can tell this kind's own events; loaded once."""
+        if self._row is None and self._row_error is None:
+            try:
+                self._row = ScoreRow.from_config(self._config)
+            except (ValueError, OSError) as exc:
+                self._row_error = str(exc)
+        return self._row if self._row is not None and self._row.knows(kind) else None
+
+    def _look_for_rows(self, t: float, frame: BgrFrame) -> None:
+        """Held events seen while dead: does this frame show their score row?"""
+        for held in self._held:
+            e = held.event
+            if not held.dead or held.own or not (e.at.mono + SAMPLES_S[0] <= t <= held.until):
+                continue
+            row, r = self._row_for(e.kind), self._tracks[e.kind].region
+            if row is None or r is None:
+                continue
+            crop = frame[r.top : r.bottom, r.left : r.right]
+            if row.score(crop, e.kind, frame.shape[0]) >= row.threshold:
+                held.own = True
+
+    def _release(self, t: float) -> list[LiveEvent]:
+        """Events whose verdict is in, in the order they fired (a held one holds the rest)."""
+        out: list[LiveEvent] = []
+        while self._held and (self._held[0].own or t >= self._held[0].until):
+            held = self._held.popleft()
+            e = held.event
+            counted = not held.dead or held.own
+            out.append(LiveEvent(e.kind, e.at.mono, e.at.wall, e.confidence, counted=counted))
+        return out
 
     def _layout(self, width: int, height: int) -> None:
         self._frame_size = (width, height)

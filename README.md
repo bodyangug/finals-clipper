@@ -195,6 +195,21 @@ a hidden OBS cannot show: the clipper then does not start it and the status page
 open OBS once yourself. Messages go to `logs/session.log`. Needs `OBS_WS_PASSWORD` in the
 environment the app starts in.
 
+### Live mode: clips from the replay buffer, no recording
+
+With `[session] mode = "live"` nothing is recorded. While a match is on (the same HUD and
+death-bar rule), OBS keeps its replay buffer (the last 90 s, set in the `FinalsClipper`
+profile) and the app watches the screen at `capture.fps` with the same detector, the same
+death-bar gate and the same score-row check for own events seen while dead (it waits ~1.5 s
+for the row). An own event starts a clip; events within `max_extension_s` of its first event
+join it, and once `post_roll_s` has passed after the last one the buffer is saved, the clip
+window is cut out of the saved file without re-encoding (same name, score and sidecar as
+clips cut from recordings) and the saved buffer is deleted. When the match ends, what still
+waits is saved at once. If a saved buffer cannot be cut it is kept whole. `dry_run = true`
+only logs the clips it would save. The status page's **Session** card shows the buffer and
+the clips saved. Without recordings there is nothing to review: use `mode = "record"` for
+that.
+
 ### Room for recordings
 
 A recording takes ~1 GB a minute at 1440p. Once it has served, it goes (`[storage]`): a

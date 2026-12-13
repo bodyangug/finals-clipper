@@ -15,7 +15,7 @@ import pytest
 
 from finals_clipper.config import AppConfig, ObsProcessConfig
 from finals_clipper.detectors.match_hud import MatchHud
-from finals_clipper.obs import ObsClient, ObsError, ObsMonitor
+from finals_clipper.obs import ObsClient, ObsError, ObsMonitor, ObsRequestError
 from finals_clipper.obs_launcher import (
     OBS_SWITCHES,
     ObsLauncher,
@@ -213,6 +213,9 @@ class FakeObs:
         self.alive = True
         self.calls: list[str] = []
         self.file: Path | None = None
+        self.replaying = False
+        self.replays: list[Path] = []
+        self.saves_files = True  # False: OBS takes the save request and writes nothing
 
     def request(self, kind: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.alive:
@@ -232,6 +235,23 @@ class FakeObs:
         if kind == "StopRecord":
             self.active = False
             return {"outputPath": str(self.file)}
+        if kind == "GetReplayBufferStatus":
+            return {"outputActive": self.replaying}
+        if kind in ("StartReplayBuffer", "StopReplayBuffer"):
+            self.replaying = kind == "StartReplayBuffer"
+            return {}
+        if kind == "SaveReplayBuffer":
+            assert self.replaying, "OBS refuses to save a buffer that does not run"
+            if not self.saves_files:
+                return {}
+            replay = self.record_dir / f"Replay {len(self.replays) + 1}.mkv"
+            replay.write_bytes(b"replay")
+            self.replays.append(replay)
+            return {}
+        if kind == "GetLastReplayBufferReplay":
+            if not self.replays:
+                raise ObsRequestError(kind, 604, "no replay saved yet")
+            return {"savedReplayPath": str(self.replays[-1])}
         raise AssertionError(kind)
 
     def close(self) -> None:
@@ -241,20 +261,40 @@ class FakeObs:
         """Recording right now (a call, so mypy does not narrow it between steps)."""
         return self.active
 
+    def buffering(self) -> bool:
+        return self.replaying
 
-def make_recorder(tmp_path: Path, clock: Clock, obs: FakeObs) -> tuple[SessionRecorder, list[int]]:
+
+def make_recorder(
+    tmp_path: Path, clock: Clock, obs: FakeObs, *, replay: bool = False
+) -> tuple[SessionRecorder, list[int]]:
     launcher, running, _, _ = make_launcher(tmp_path, clock)
     config = AppConfig.model_validate({"clip": {"output_dir": str(tmp_path / "clips")}}).obs
     config = config.model_copy(update={"process": launcher.config})
     recorder = SessionRecorder(
         config,
         launcher,
+        replay=replay,
         client=lambda c: cast("ObsClient", obs),
         clock=clock,
         wall=lambda: time.time(),
         sleep=clock.sleep,
     )
     return recorder, running
+
+
+def test_recorder_runs_and_saves_the_replay_buffer(tmp_path: Path) -> None:
+    clock, obs = Clock(), FakeObs(tmp_path)
+    recorder, _ = make_recorder(tmp_path, clock, obs, replay=True)
+    recorder.start()
+    assert obs.buffering() and recorder.recording and not obs.on()  # no recording
+    first = recorder.save_replay()
+    second = recorder.save_replay()
+    assert (first.name, second.name) == ("Replay 1.mkv", "Replay 2.mkv")
+    obs.saves_files = False  # OBS answers, but no new file ever shows up
+    with pytest.raises(ObsError, match="did not save"):
+        recorder.save_replay(timeout_s=2)
+    assert recorder.stop() is None and not obs.buffering()  # the buffer leaves no file
 
 
 def test_recorder_starts_obs_and_records_then_returns_the_file(tmp_path: Path) -> None:
@@ -426,13 +466,13 @@ class FakeHud:
 
 
 def make_runner(
-    tmp_path: Path, *, hud: bool = False, **session: Any
+    tmp_path: Path, *, hud: bool = False, clipper: Any = None, **session: Any
 ) -> tuple[SessionRunner, Clock, list[bool], FakeObs, list[int], list[Path]]:
     clock = Clock()
     rec_dir = tmp_path / "video"
     rec_dir.mkdir()
     obs = FakeObs(rec_dir)
-    recorder, running = make_recorder(tmp_path, clock, obs)
+    recorder, running = make_recorder(tmp_path, clock, obs, replay=clipper is not None)
     game = [False]
     watcher = GameWatcher(lambda: game[0], start_after_s=0, stop_after_s=10, clock=clock)
     submitted: list[Path] = []
@@ -445,6 +485,7 @@ def make_runner(
         processor=processor,
         hud=cast("MatchHud", FakeHud()) if hud else None,
         dead=lambda frame: frame == "dead",
+        clipper=clipper,
         clock=clock,
         free_bytes=lambda p: 500 * 10**9,
     )
@@ -541,6 +582,48 @@ def test_only_matches_are_recorded(tmp_path: Path) -> None:
     runner.step()
     assert not obs.on() and submitted == [first, obs.file]
     assert runner.snapshot()["phase"] == "idle"
+
+
+class StubClipper:
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    def arm(self) -> None:
+        self.calls.append("arm")
+
+    def disarm(self, *, flush: bool = True) -> None:
+        self.calls.append(("disarm", flush))
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"armed": True, "dry_run": False, "waiting": 0, "saved": [], "clips": 3}
+
+
+def test_live_mode_keeps_the_replay_buffer_during_a_match(tmp_path: Path) -> None:
+    clipper = StubClipper()
+    runner, clock, game, obs, _, submitted = make_runner(
+        tmp_path, hud=True, clipper=clipper, mode="live", match_start_s=2, match_end_s=30
+    )
+    screen: list[Any] = ["menu"]
+    runner.recorder.frame = lambda width: screen[0]  # type: ignore[method-assign]
+    game[0] = True
+    runner.step()
+    assert not obs.buffering() and clipper.calls == []  # menus: no buffer
+
+    screen[0] = "match"
+    runner.step()
+    clock.t += 2
+    runner.step()
+    assert obs.buffering() and not obs.on() and clipper.calls == ["arm"]
+    card = check_session(runner.config, runner.snapshot())
+    assert card.summary == "матч идёт, буфер включён; клипов: 3"
+
+    screen[0] = "menu"
+    runner.step()
+    clock.t += 30
+    runner.step()  # the match is over: what waits is saved, then the buffer stops
+    assert clipper.calls == ["arm", ("disarm", True)] and not obs.buffering()
+    assert submitted == []  # nothing recorded, nothing to process
+    assert obs.calls.index("StopReplayBuffer") > 0
 
 
 def test_obs_dying_while_waiting_for_a_match_is_retried(tmp_path: Path) -> None:

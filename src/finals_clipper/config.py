@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -257,10 +257,21 @@ class SessionConfig(_Model):
     # recording. A match starts once the HUD has been seen for match_start_s and ends once
     # neither has been seen for match_end_s: each tournament round is its own recording.
     match_only: bool = True
+    # "record": OBS records each match, clips are cut from the recording after the game.
+    # "live": OBS keeps its replay buffer during a match, and each clip is saved from it
+    # moments after its events; no recording (needs match_only and the replay buffer on).
+    mode: Literal["record", "live"] = "record"
+    dry_run: bool = False  # live mode: log the clips it would save, save none
     match_start_s: Seconds = 2.0
     match_end_s: Seconds = 30.0
     match_template: Path = Path("templates/match_hud.png")
     match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
+
+    @model_validator(mode="after")
+    def _live_needs_matches(self) -> Self:
+        if self.mode == "live" and not self.match_only:
+            raise ValueError("session.mode = 'live' needs match_only = true")
+        return self
 
 
 class StorageConfig(_Model):
