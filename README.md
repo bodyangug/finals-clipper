@@ -195,6 +195,19 @@ a hidden OBS cannot show: the clipper then does not start it and the status page
 open OBS once yourself. Messages go to `logs/session.log`. Needs `OBS_WS_PASSWORD` in the
 environment the app starts in.
 
+### Room for recordings
+
+A recording takes ~1 GB a minute at 1440p. Once it has served, it goes (`[storage]`): a
+recording that is scanned (session mode scans it while cutting) but has no answers in its
+review is deleted `keep_days` (7) after it was made, together with its scan. With `max_gb`
+set, the oldest such recordings also go while all recordings together are bigger than that.
+Reviewed recordings are labelled data and unscanned ones may still need their clips, so
+neither is ever deleted on its own; nor is one changed within the last hour. The clean-up
+runs after each session's cutting, when the app starts, and with `finals-clipper prune`
+(`--dry-run` lists first). On the recordings page a tile shows the day its recording goes
+(answer one moment to keep it), the summary shows the space recordings take and what is
+left, and a recording's page has **Удалить запись** (its review stays if it has answers).
+
 ## Development
 
 ```powershell

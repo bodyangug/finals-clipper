@@ -191,6 +191,8 @@ def make_handler(
                 self._json(review.delete_missed(index))
             elif path == "/api/clip":
                 self._json(app.delete_clip(self._arg(q, "c")))
+            elif path == "/api/rec":
+                self._json(app.delete_recording(self._arg(q, "r")))
             else:
                 raise ApiError(HTTPStatus.NOT_FOUND, "not found")
 

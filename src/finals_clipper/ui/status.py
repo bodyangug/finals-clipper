@@ -317,6 +317,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
                 text += f", уже были {done['kept']}"
             if done["deleted"]:
                 text += ", запись удалена"
+            if done.get("old_recordings"):
+                text += f", удалено старых записей: {done['old_recordings']}"
         details.append((f"{when} {done['recording']}", text))
     if snapshot["closing_in_s"] is not None:
         details.append(("OBS", f"закроется через {_clock(snapshot['closing_in_s'])}"))

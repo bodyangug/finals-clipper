@@ -273,10 +273,20 @@ def run_app(
         library = Library([], library_config)
     runner = None
     if config is not None and config.session.enabled and session:
-        from finals_clipper.session import SessionRunner, setup_logging
+        import threading
+        from datetime import datetime
+
+        from finals_clipper.session import SessionRunner, clean_up_recordings, setup_logging
 
         setup_logging(config.session.log_file)
         runner = SessionRunner.from_config(config, output_dir=out)
+        # Old recordings from earlier sessions: a scan of the folders, off the start-up path.
+        threading.Thread(
+            target=clean_up_recordings,
+            args=(config, datetime.now()),
+            name="clean-up",
+            daemon=True,
+        ).start()
     status = StatusApp(config_path, live, output_dir=out, session=runner)
     if runner is not None:
         runner.before_obs_close = lambda: status.obs.hold(30.0)
@@ -423,6 +433,24 @@ def cmd_prune(args: argparse.Namespace) -> int:
     )
     for path in removed:
         print(f"  {path}")
+
+    from finals_clipper.storage import GB as GIB
+    from finals_clipper.storage import prune_recordings
+
+    st = config.storage
+    gone = prune_recordings(
+        config.review.recordings_dirs,
+        list(config.detection),
+        keep_days=st.keep_days,
+        max_gb=st.max_gb,
+        dry_run=args.dry_run,
+    )
+    rule = f"scanned, not reviewed, older than {st.keep_days:g} days" if st.keep_days else ""
+    if st.max_gb:
+        rule += f"{', or ' if rule else ''}over {st.max_gb:g} GB in all"
+    print(f"{verb} {len(gone)} recordings ({rule or 'storage rules off'})")
+    for r in gone:
+        print(f"  {r.path}  {r.size / GIB:.1f} GB")
     return 0
 
 

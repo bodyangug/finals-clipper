@@ -192,10 +192,26 @@ class LibraryApp:
             return app
 
     def library_payload(self) -> dict[str, Any]:
+        try:
+            disk = self.library.disk()
+        except Exception as exc:  # a missing config: the page says so elsewhere
+            disk = {"error": str(exc)}
         return {
             "dirs": [str(d) for d in self.library.dirs],
             "recordings": self.library.listing(),
+            "disk": disk,
         }
+
+    def delete_recording(self, key: str) -> dict[str, Any]:
+        path = self.recording(key)
+        try:
+            return self.library.delete_recording(path)
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+        except OSError as exc:  # open in a player, say
+            raise ApiError(
+                HTTPStatus.CONFLICT, f"не удалось удалить: {exc.strerror or exc}"
+            ) from None
 
     def recording_payload(self, key: str) -> dict[str, Any]:
         path = self.recording(key)

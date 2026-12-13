@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +42,7 @@ from finals_clipper.review.store import (
     carry_over,
     review_dir_for,
 )
+from finals_clipper.storage import VIDEO_SUFFIXES, delete_recording, review_state
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -54,7 +55,6 @@ if TYPE_CHECKING:
     from finals_clipper.media import VideoInfo
     from finals_clipper.process import ClipResult
 
-VIDEO_SUFFIXES = (".mkv", ".mp4")  # what OBS writes and the browser plays
 WRITING_S = 20.0  # a file changed this recently is still being recorded
 BROKEN_DIR = "broken"  # where a repair moves the cut-off original
 ACTIONS = ("scan", "repair", "clips")
@@ -294,9 +294,19 @@ class Library:
             "cut_off": bool(info and info.cut_off),
             "writing": self.clock() - st.st_mtime < WRITING_S,
             "error": error,
-            "kinds": self.review_summary(path),
+            "kinds": (kinds := self.review_summary(path)),
             "job": self.job(path),
+            "delete_at": self._delete_at(st.st_mtime, kinds),
         }
+
+    def _delete_at(self, mtime: float, kinds: dict[str, Any]) -> str | None:
+        """When old-recording clean-up deletes it (`storage.py`): scanned and not reviewed."""
+        days = self.config().storage.keep_days
+        reviewed = any("error" in s or s.get("reviewed") or s.get("missed") for s in kinds.values())
+        if days <= 0 or not kinds or reviewed:
+            return None
+        when = datetime.fromtimestamp(mtime) + timedelta(days=days)
+        return when.isoformat(timespec="minutes")
 
     def review_summary(self, path: Path) -> dict[str, Any]:
         summary: dict[str, Any] = {}
@@ -459,6 +469,45 @@ class Library:
                 key = same_path(Path(sidecar.source))
                 counts[key] = counts.get(key, 0) + 1
         return counts
+
+    def delete_recording(self, path: Path) -> dict[str, Any]:
+        """Delete a recording by hand. Its review is kept if it has answers (labelled data).
+
+        ValueError while it is being written or a job works on it.
+        """
+        if self.clock() - path.stat().st_mtime < WRITING_S:
+            raise ValueError("запись ещё идёт")
+        job = self.job(path)
+        if job is not None and job["state"] in ("queued", "running"):
+            raise ValueError("над записью сейчас идёт работа: дождитесь её конца")
+        kinds = list(self.config().detection)
+        _, reviewed = review_state(path, kinds)
+        delete_recording(path, kinds, keep_reviews=reviewed)
+        with self._lock:
+            self._probes.pop(path, None)
+        return {"deleted": path.name, "review_kept": reviewed}
+
+    def disk(self) -> dict[str, Any]:
+        """Space the recordings take, and what is left on their drives."""
+        total = 0
+        free: dict[str, int] = {}
+        for folder in self.dirs:
+            if not folder.is_dir():
+                continue
+            total += sum(
+                p.stat().st_size
+                for p in folder.iterdir()
+                if p.suffix.lower() in VIDEO_SUFFIXES and p.is_file()
+            )
+            drive = folder.anchor or str(folder)
+            free[drive] = shutil.disk_usage(folder).free
+        st = self.config().storage
+        return {
+            "recordings_size": total,
+            "free": free,
+            "keep_days": st.keep_days,
+            "max_gb": st.max_gb,
+        }
 
     def listing(self) -> list[dict[str, Any]]:
         clips = self.clip_counts()

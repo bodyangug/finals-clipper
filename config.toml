@@ -150,3 +150,12 @@ match_start_s = 2
 match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)
 match_template = "templates/match_hud.png"
 match_threshold = 0.6
+
+[storage]
+# A session recording takes ~1 GB a minute at 1440p. Once scanned (session mode scans it while
+# cutting its clips), a recording with no answers in its review is deleted keep_days after it
+# was made, together with its scan. Reviewed recordings (labelled data) and unscanned ones are
+# never deleted: delete those by hand on the recording's page. Runs after each session's
+# cutting, when the app starts, and with `finals-clipper prune`.
+keep_days = 7               # 0: never by age
+max_gb = 0                  # all recordings together at most this big: oldest deletable go first; 0: no limit

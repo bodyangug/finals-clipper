@@ -263,6 +263,17 @@ class SessionConfig(_Model):
     match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
 
 
+class StorageConfig(_Model):
+    """Old session recordings are deleted once they have served (see `storage.py`).
+
+    Only recordings that are scanned and not reviewed: a reviewed one is labelled data, an
+    unscanned one may still need its clips cut.
+    """
+
+    keep_days: Annotated[float, Field(ge=0.0)] = 7.0  # 0: never by age
+    max_gb: Annotated[float, Field(ge=0.0)] = 0.0  # all recordings at most this big; 0: no limit
+
+
 class AppConfig(_Model):
     game: GameConfig = Field(default_factory=GameConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
@@ -273,6 +284,7 @@ class AppConfig(_Model):
     obs: ObsConfig = Field(default_factory=ObsConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     session: SessionConfig = Field(default_factory=SessionConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
 
     @model_validator(mode="after")
     def _every_detected_event_has_roi(self) -> Self:

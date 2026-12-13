@@ -37,7 +37,8 @@ from finals_clipper.game import find_processes
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
 from finals_clipper.process import GB, process_recording, prune
-from finals_clipper.review.library import VIDEO_SUFFIXES, save_scan
+from finals_clipper.review.library import save_scan
+from finals_clipper.storage import VIDEO_SUFFIXES, Recording, prune_recordings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -225,6 +226,7 @@ class ProcessedSession:
     events: int = 0
     pruned: int = 0
     deleted: bool = False
+    old_recordings: int = 0  # older session recordings deleted (`storage.py`)
     error: str | None = None
 
 
@@ -384,16 +386,33 @@ class SessionProcessor:
         if config.session.delete_source:
             path.unlink(missing_ok=True)
             done.deleted = True
+        done.old_recordings = len(clean_up_recordings(config, self._now()))
         log.info(
-            "%s: %d events, %d clips cut, %d already there, %d old clips pruned%s",
+            "%s: %d events, %d clips cut, %d already there, %d old clips pruned%s%s",
             path.name,
             done.events,
             done.clips,
             done.kept,
             done.pruned,
             ", recording deleted" if done.deleted else "",
+            f", {done.old_recordings} old recordings deleted" if done.old_recordings else "",
         )
         return done
+
+
+def clean_up_recordings(config: AppConfig, now: datetime) -> list[Recording]:
+    """Delete the old recordings `storage` says to; logged one by one."""
+    st = config.storage
+    gone = prune_recordings(
+        config.review.recordings_dirs,
+        list(config.detection),
+        keep_days=st.keep_days,
+        max_gb=st.max_gb,
+        now=now,
+    )
+    for r in gone:
+        log.info("old recording deleted: %s (%.1f GB)", r.path, r.size / GB)
+    return gone
 
 
 def _session_payload(s: ProcessedSession) -> dict[str, Any]:
@@ -404,6 +423,7 @@ def _session_payload(s: ProcessedSession) -> dict[str, Any]:
         "kept": s.kept,
         "events": s.events,
         "pruned": s.pruned,
+        "old_recordings": s.old_recordings,
         "deleted": s.deleted,
         "error": s.error,
     }

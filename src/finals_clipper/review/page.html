@@ -113,6 +113,7 @@
   <h1 id="video-name">…</h1>
   <span class="muted" id="video-meta"></span>
   <span id="progress"></span>
+  <button id="delete-rec" title="Удалить файл записи. Разметка, если она есть, останется.">Удалить запись</button>
 </header>
 
 <div id="scanbar" hidden></div>
@@ -567,6 +568,16 @@ function scanBar() {
   }
   return running;
 }
+$("delete-rec").onclick = async () => {
+  if (!rec) return;
+  const answered = Object.values(rec.sessions || {}).some((s) =>
+    (s.candidates || []).some((c) => c.verdict || c.kills != null) || (s.missed || []).length);
+  const size = rec.size ? ` (${(rec.size / 1e9).toFixed(1)} ГБ)` : "";
+  const note = answered ? "Разметка останется: она нужна для оценки детектора." : "Скан удалится вместе с записью.";
+  if (!confirm(`Удалить запись ${rec.name}${size} насовсем? Клипы из неё останутся. ${note}`)) return;
+  try { await api("DELETE", `/api/rec?${Q}`); } catch (e) { toast(e.message); return; }
+  location.href = "/records";
+};
 async function load() {
   try {
     const hadMoments = moments.length > 0;

@@ -51,6 +51,7 @@
   .badge.rec { color: #ff7b72; }
   .badge.dead { color: #8fb4ff; }
   .badge.clips { color: var(--accent, #f5c542); }
+  .badge.expire { color: var(--muted); }
   .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
   .actions .open { margin-left: auto; }
   button, a.btn { font: inherit; color: var(--text); background: #262a32;
@@ -139,6 +140,15 @@ const FILTERS = [
 let filter = FILTERS.some(([k]) => k === new URLSearchParams(location.search).get("filter"))
   ? new URLSearchParams(location.search).get("filter") : "all";
 let rows = [];
+let disk = {};
+const DAY_MS = 86400e3;
+function expiry(r) {
+  if (!r.delete_at) return "";
+  const when = new Date(r.delete_at), days = Math.ceil((when - Date.now()) / DAY_MS);
+  const date = when.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  const left = days <= 0 ? "при следующей очистке" : date;
+  return `<span class="badge expire" title="Отсканирована и не размечена: удалится ${esc(date)}, через ${disk.keep_days} дн. после записи. Ответьте хоть на один момент, и запись останется.">🗑 ${esc(left)}</span>`;
+}
 const cuttable = () => rows.filter((r) => reviewed(r) && !running(r) && !r.writing && !r.error);
 function toolbar() {
   const chips = FILTERS.map(([key, label, test]) =>
@@ -147,7 +157,15 @@ function toolbar() {
   $("toolbar").innerHTML = chips +
     `<button id="cut-all" ${n ? "" : "disabled"} title="Поставить в очередь нарезку всех размеченных записей. Уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.">✂ Нарезать размеченные (${n})</button>`;
   const clips = rows.reduce((s, r) => s + (r.clips || 0), 0);
-  $("summary").textContent = `${rows.length} записей · размечено ${rows.filter(reviewed).length} · клипов ${clips}`;
+  const free = Object.values(disk.free || {});
+  const space = disk.recordings_size === undefined ? "" :
+    ` · записи ${gb(disk.recordings_size)}` + (free.length ? ` · свободно ${gb(Math.min(...free))}` : "");
+  $("summary").textContent = `${rows.length} записей · размечено ${rows.filter(reviewed).length} · клипов ${clips}${space}`;
+  $("summary").title = disk.keep_days
+    ? `Отсканированные записи без разметки удаляются через ${disk.keep_days} дн. после записи` +
+      (disk.max_gb ? `, и самые старые из них — когда все записи больше ${disk.max_gb} ГБ` : "") +
+      ". Размеченные и неотсканированные не удаляются ([storage] в config.toml)."
+    : "Записи сами не удаляются ([storage] keep_days = 0)";
 }
 const scannedAt = (r) => Object.values(r.kinds).map((k) => k.scanned_at || "").join("|");
 
@@ -177,6 +195,8 @@ function flags(r) {
     out.push(`<span class="badge bad" title="${esc(j.error)}">${ACTIONS[j.action] || j.action}: ошибка</span>`);
   }
   if (r.clips) out.push(`<span class="badge clips" title="клипов из этой записи">✂ ${r.clips}</span>`);
+  const exp = expiry(r);
+  if (exp) out.push(exp);
   return out.join("");
 }
 function actions(r) {
@@ -227,6 +247,7 @@ async function refresh() {
     const data = await api("GET", "/api/library");
     $("dirs").textContent = data.dirs.join(" · ");
     rows = data.recordings;
+    disk = data.disk || {};
     busy = rows.some(running);
     toolbar();
     const test = FILTERS.find(([k]) => k === filter)[2];

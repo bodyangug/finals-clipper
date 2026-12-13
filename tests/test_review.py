@@ -488,6 +488,8 @@ def test_clip_list_and_files(server: tuple[int, Path]) -> None:
         assert call(port, "GET", f"/clipfile?c={quote(name)}")[0] == 404
     assert call(port, "GET", "/clipfile")[0] == 400
     assert call(port, "DELETE", "/api/clip?c=x.mp4")[0] == 404
+    assert call(port, "DELETE", "/api/rec?r=0/none.mkv")[0] == 404
+    assert call(port, "DELETE", "/api/rec?r=9/x.mkv")[0] == 404
 
 
 def test_bad_json_body(server: tuple[int, Path]) -> None:
