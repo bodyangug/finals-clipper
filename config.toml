@@ -131,10 +131,11 @@ scan_threads = 8            # frames matched at once: ~6x real time instead of ~
 # Session mode: while the app runs (finals-clipper ui, or finals-clipper session without the
 # page), OBS records every game: started hidden when the game starts, recording stopped when
 # it exits, clips cut from the recording right after, OBS closed close_delay_s later.
-enabled = false
+enabled = true
 start_after_s = 3           # the game must run this long before recording starts
 stop_after_s = 15           # and be gone this long before it stops
 process = true              # cut clips from the recording after the game
+process_during_game = false # true: cut each match right away, while the next one is played
 delete_source = false       # keep the recording: it can still be reviewed in the dashboard
 min_free_gb = 20            # warn when the recording drive has less free space
 log_file = "logs/session.log"

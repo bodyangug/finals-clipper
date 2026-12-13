@@ -244,6 +244,9 @@ class SessionConfig(_Model):
     start_after_s: Seconds = 3.0  # the game must be seen this long before recording starts
     stop_after_s: Seconds = 15.0  # and gone this long before it stops (launcher hand-off)
     process: bool = True  # cut clips from the recording once the game has exited
+    # Cut a match's clips while the game still runs (the next match). Off: the scan takes
+    # the GPU and 8 cores, so it waits until the game has exited.
+    process_during_game: bool = False
     # Delete the session recording after its clips are cut. Off while recordings are still
     # being reviewed: they are the labelled dataset.
     delete_source: bool = False

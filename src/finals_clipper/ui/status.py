@@ -285,6 +285,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         )
     s = config.session
     after = "режет клипы" if s.process else "ничего не режет"
+    if s.process and not s.process_during_game:
+        after += " (после выхода из игры)"
     after += ", запись удаляет" if s.delete_source else ", запись оставляет"
     if s.match_only:
         when = f"только матчи: с появления HUD матча до {s.match_end_s:g} с без него"
@@ -300,7 +302,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             ("нарезка", f"{busy['recording']}: {busy['stage']} {round(100 * busy['share'])}%")
         )
     if proc["queued"]:
-        details.append(("в очереди", ", ".join(proc["queued"])))
+        label = "после выхода из игры" if proc.get("waiting_for_game") else "в очереди"
+        details.append((label, ", ".join(proc["queued"])))
     for done in reversed(proc["history"]):
         when = done["finished_at"][11:16]
         if done["error"]:

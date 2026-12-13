@@ -356,6 +356,37 @@ def test_processor_reports_a_failure_and_goes_on(tmp_path: Path) -> None:
     assert failed["error"] == "no frames" and failed["recording"] == "a.mkv"
 
 
+def test_processor_waits_for_the_game_to_exit(tmp_path: Path) -> None:
+    game = [True]
+    cut: list[Path] = []
+
+    def process(path: Path, config: AppConfig, **kw: Any) -> ProcessResult:
+        cut.append(path)
+        return cast("ProcessResult", fake_process(0)(path, config, **kw))
+
+    proc = SessionProcessor(
+        lambda: config_with(tmp_path),
+        process=process,
+        settle=lambda p: None,
+        now=lambda: WHEN,
+        hold=lambda: game[0],
+        hold_poll_s=0.01,
+    )
+    proc.submit(tmp_path / "match.mkv")
+    deadline = time.monotonic() + 5
+    while not proc.snapshot()["waiting_for_game"] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    snap = proc.snapshot()
+    assert snap["waiting_for_game"] and snap["queued"] == ["match.mkv"] and not cut
+    runner = make_runner(tmp_path)[0]
+    card = check_session(config_with(tmp_path), {**runner.snapshot(), "processing": snap})
+    assert ("после выхода из игры", "match.mkv") in card.details
+
+    game[0] = False
+    proc.wait()
+    assert cut == [tmp_path / "match.mkv"] and not proc.snapshot()["waiting_for_game"]
+
+
 # --- the loop ------------------------------------------------------------------------------
 
 

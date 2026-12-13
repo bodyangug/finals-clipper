@@ -14,7 +14,8 @@
   is taken as the recording (cut-off files are processed too), and while the game still runs,
   recording is started again.
 * Processing runs on its own thread, one recording at a time, so a new game can be recorded
-  while the last one is being cut.
+  while the last one is being cut. By default it waits until the game has exited: the scan
+  would take the GPU and CPU from the next match (`session.process_during_game`).
 """
 
 from __future__ import annotations
@@ -263,9 +264,15 @@ class SessionProcessor:
         process: Callable[..., ProcessResult] = process_recording,
         settle: Callable[[Path], None] = wait_until_written,
         now: Callable[[], datetime] = datetime.now,
+        hold: Callable[[], bool] = lambda: False,
+        hold_poll_s: float = 5.0,
     ) -> None:
         self._config = config
         self._output_dir = output_dir
+        # While hold() is true (the game runs), recordings wait in the queue.
+        self._hold = hold
+        self._hold_poll_s = hold_poll_s
+        self._holding = False
         self._process = process
         self._settle = settle
         self._now = now
@@ -307,13 +314,19 @@ class SessionProcessor:
                 if self._busy.recording
                 else None,
                 "queued": list(self._pending),
+                "waiting_for_game": self._holding,
                 "history": [_session_payload(s) for s in self.history[-5:]],
             }
 
     def _work(self) -> None:
         while True:
             path = self._queue.get()
+            while self._hold():
+                with self._lock:
+                    self._holding = True
+                time.sleep(self._hold_poll_s)
             with self._lock:
+                self._holding = False
                 if path.name in self._pending:
                     self._pending.remove(path.name)
                 self._busy = _Progress(path.name, "wait")
@@ -434,15 +447,20 @@ class SessionRunner:
     @classmethod
     def from_config(cls, config: AppConfig, *, output_dir: Path | None = None) -> SessionRunner:
         s = config.session
+        watcher = GameWatcher(
+            game_probe(config.game.process_names),
+            start_after_s=s.start_after_s,
+            stop_after_s=s.stop_after_s,
+        )
         return cls(
             config,
-            watcher=GameWatcher(
-                game_probe(config.game.process_names),
-                start_after_s=s.start_after_s,
-                stop_after_s=s.stop_after_s,
-            ),
+            watcher=watcher,
             recorder=SessionRecorder(config.obs, ObsLauncher(config.obs.process)),
-            processor=SessionProcessor(lambda: config, output_dir=output_dir),
+            processor=SessionProcessor(
+                lambda: config,
+                output_dir=output_dir,
+                hold=(lambda: False) if s.process_during_game else (lambda: watcher.running),
+            ),
             hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
         )
 

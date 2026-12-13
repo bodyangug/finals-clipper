@@ -177,7 +177,9 @@ Turn it on in `config.toml` (`[session] enabled = true`), then keep the app runn
    death or a break between rounds). With `match_only = false` the whole game is recorded.
 3. A match ends, or the game exits (gone for `stop_after_s`, so the launcher hand-off does
    not count): the recording stops and its clips are cut on a background thread, like
-   `process` does, then `prune` runs. The recording is kept (`delete_source = false`) so it
+   `process` does, then `prune` runs. The cutting waits until the game has exited, since
+   the scan would take the GPU from the next match (`process_during_game = true` cuts at
+   once). The recording is kept (`delete_source = false`) so it
    can be reviewed.
 4. `obs.process.close_delay_s` later the clipper closes the OBS it started, the way its
    close button would. A game started again before that keeps OBS.
