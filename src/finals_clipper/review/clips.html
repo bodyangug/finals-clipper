@@ -40,7 +40,12 @@
   .side .rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 13px; }
   .side .rows span:nth-child(odd) { color: var(--muted); }
   .side .file { word-break: break-all; }
-  .side .nav { display: flex; gap: 6px; margin-top: auto; }
+  .side .nav { display: flex; gap: 6px; margin-top: auto; flex-wrap: wrap; }
+  .side .nav button, .side .nav a { white-space: nowrap; }
+  @media (max-width: 1000px) {
+    #player.on { grid-template-columns: 1fr; }
+    .side .nav { margin-top: 0; }
+  }
   .keys { color: var(--muted); font-size: 12px; }
   kbd { background: #262a32; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px;
         font: 11px/16px Consolas, monospace; }
@@ -89,6 +94,7 @@
       <div class="nav">
         <button id="prev">← Пред.</button><button id="next">След. →</button>
         <a class="btn" id="p-source" style="margin-left:auto">В записи</a>
+        <button id="delete" title="Удалить файл клипа насовсем">Удалить</button>
       </div>
       <div class="keys"><kbd>←</kbd> <kbd>→</kbd> соседний клип · <kbd>Пробел</kbd> пауза · <kbd>Esc</kbd> закрыть</div>
     </div>
@@ -258,6 +264,23 @@ $("p-events").addEventListener("click", (ev) => {
   v.currentTime = Math.max(0, Number(b.dataset.t) - 2);
   v.play().catch(() => {});
 });
+$("delete").onclick = async () => {
+  const c = all[current];
+  if (!c || !confirm(`Удалить клип «${title(c)}» (${c.name})? Файл удаляется насовсем.`)) return;
+  const i = index();
+  const v = $("video"); v.pause(); v.removeAttribute("src"); v.load();  // let go of the file
+  try {
+    const res = await fetch(`/api/clip?c=${encodeURIComponent(c.file)}`, {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+  } catch (e) { toast(e.message); return; }
+  all.splice(current, 1); current = -1;
+  render();
+  if (shown.length) open(Math.min(i, shown.length - 1), false);
+  else $("player").classList.remove("on");
+  load();
+};
 $("prev").onclick = () => open(index() - 1);
 $("next").onclick = () => open(index() + 1);
 $("video").addEventListener("ended", () => { if (index() < shown.length - 1) open(index() + 1); });

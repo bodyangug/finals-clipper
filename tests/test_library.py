@@ -259,6 +259,11 @@ def test_reviewed_recording_is_cut_into_playable_clips(
     for bad in ("notes.mp4", "../" + video.name, entry["file"].replace(".mp4", ".json"), "x.mp4"):
         with pytest.raises(KeyError):
             library.clip_in_folder(bad)
+    with pytest.raises(KeyError):
+        library.delete_clip("notes.mp4")  # not a clip: left alone
+    library.delete_clip(entry["file"])
+    assert library.all_clips()["clips"] == [] and (out / "notes.mp4").exists()
+    assert not list(out.rglob("*.json"))
 
 
 @needs_ffmpeg

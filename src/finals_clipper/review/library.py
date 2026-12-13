@@ -421,6 +421,12 @@ class Library:
             raise KeyError(file)
         return clip
 
+    def delete_clip(self, file: str) -> None:
+        """Delete a clip and its sidecar (what `prune` does to low-scoring ones)."""
+        clip = self.clip_in_folder(file)
+        clip.unlink()
+        clip.with_suffix(".json").unlink(missing_ok=True)
+
     def clip_counts(self) -> dict[str, int]:
         """Clips per recording, keyed like `clips_from` compares paths; one pass over the folder."""
         counts: dict[str, int] = {}

@@ -226,6 +226,15 @@ class LibraryApp:
         except KeyError:
             raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
 
+    def delete_clip(self, file: str) -> dict[str, Any]:
+        try:
+            self.library.delete_clip(file)
+        except KeyError:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
+        except OSError as exc:  # open in a player, say
+            raise ApiError(HTTPStatus.CONFLICT, f"cannot delete: {exc.strerror or exc}") from None
+        return {"deleted": file}
+
     def clip_file(self, key: str, file: str) -> Path:
         path = self.recording(key)
         try:

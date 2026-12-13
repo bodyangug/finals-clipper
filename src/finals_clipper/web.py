@@ -189,6 +189,8 @@ def make_handler(
                 except ValueError:
                     raise ApiError(HTTPStatus.BAD_REQUEST, "bad index") from None
                 self._json(review.delete_missed(index))
+            elif path == "/api/clip":
+                self._json(app.delete_clip(self._arg(q, "c")))
             else:
                 raise ApiError(HTTPStatus.NOT_FOUND, "not found")
 
