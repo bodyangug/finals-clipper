@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from finals_clipper.detectors.match_hud import MatchHud
+from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.game import find_processes
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
@@ -433,6 +434,7 @@ class SessionRunner:
         recorder: SessionRecorder,
         processor: SessionProcessor,
         hud: MatchHud | None = None,
+        dead: Callable[[Any], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
@@ -444,6 +446,10 @@ class SessionRunner:
         # With a HUD detector, record matches only: OBS waits from game start, and the
         # recording follows the match HUD (`session.match_only`).
         self.hud = hud
+        # The death bar keeps a recorded match going while the HUD is away: dead, spectating,
+        # team wiped (up to 80 s). It never starts one: the red tournament bracket looks
+        # like the bar now and then.
+        self.dead = dead
         s = config.session
         self.match = GameWatcher(
             self._in_match, start_after_s=s.match_start_s, stop_after_s=s.match_end_s, clock=clock
@@ -476,6 +482,7 @@ class SessionRunner:
                 hold=(lambda: False) if s.process_during_game else (lambda: watcher.running),
             ),
             hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
+            dead=DeathBar.from_config(config.player_state).is_dead,
         )
 
     # --- thread -------------------------------------------------------------------------
@@ -567,10 +574,22 @@ class SessionRunner:
         assert self.hud is not None
         frame = self.recorder.frame(self.hud.frame_width)
         seen = frame is not None and self.hud.in_match(frame)
-        view = "в матче" if seen else ("не в матче" if frame is not None else "OBS не видит игру")
+        dead = (
+            not seen
+            and frame is not None
+            and self.dead is not None
+            and self._state.phase == "recording"
+            and self.dead(frame)
+        )
+        if seen:
+            view = "в матче"
+        elif dead:
+            view = "в матче, вы мертвы"
+        else:
+            view = "не в матче" if frame is not None else "OBS не видит игру"
         with self._lock:
             self._state.view = view
-        return seen
+        return seen or dead
 
     def _follow_match(self) -> None:
         try:

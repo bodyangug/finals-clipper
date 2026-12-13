@@ -289,7 +289,10 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         after += " (после выхода из игры)"
     after += ", запись удаляет" if s.delete_source else ", запись оставляет"
     if s.match_only:
-        when = f"только матчи: с появления HUD матча до {s.match_end_s:g} с без него"
+        when = (
+            f"только матчи: с появления HUD матча до {s.match_end_s:g} с "
+            "без него и без полосы смерти"
+        )
     else:
         when = f"через {s.start_after_s:g} с после запуска игры, до её выхода"
     details: list[tuple[str, str]] = [("запись", when), ("после записи", after)]

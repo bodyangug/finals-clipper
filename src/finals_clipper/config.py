@@ -253,12 +253,12 @@ class SessionConfig(_Model):
     min_free_gb: Annotated[float, Field(ge=0.0)] = 20.0  # warn below this on the record drive
     log_file: Path = Path("logs/session.log")
     # Record matches only, not the menus: OBS runs from game start, looks at the game every
-    # couple of seconds and records while the match HUD is on screen. A match starts once the
-    # HUD has been seen for match_start_s and ends once it has been gone for match_end_s
-    # (longer than a break between tournament rounds, so a tournament is one recording).
+    # couple of seconds and records while the match HUD is on screen, or the death bar once
+    # recording. A match starts once the HUD has been seen for match_start_s and ends once
+    # neither has been seen for match_end_s: each tournament round is its own recording.
     match_only: bool = True
     match_start_s: Seconds = 2.0
-    match_end_s: Seconds = 150.0
+    match_end_s: Seconds = 30.0
     match_template: Path = Path("templates/match_hud.png")
     match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
 

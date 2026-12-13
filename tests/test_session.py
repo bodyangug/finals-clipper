@@ -444,6 +444,7 @@ def make_runner(
         recorder=recorder,
         processor=processor,
         hud=cast("MatchHud", FakeHud()) if hud else None,
+        dead=lambda frame: frame == "dead",
         clock=clock,
         free_bytes=lambda p: 500 * 10**9,
     )
@@ -503,7 +504,13 @@ def test_only_matches_are_recorded(tmp_path: Path) -> None:
     assert obs.on() and runner.snapshot()["phase"] == "recording"
     assert check_session(runner.config, runner.snapshot()).summary.startswith("пишет матч")
 
-    screen[0] = "menu"  # a break between rounds is not the end of the match
+    screen[0] = "dead"  # dead or spectating: the HUD is gone, the death bar keeps the match
+    runner.step()
+    assert runner.snapshot()["view"] == "в матче, вы мертвы"
+    clock.t += 80
+    runner.step()
+    assert obs.on()
+    screen[0] = "menu"  # a few seconds without either is not the end of the match
     runner.step()
     clock.t += 29
     runner.step()
@@ -517,6 +524,11 @@ def test_only_matches_are_recorded(tmp_path: Path) -> None:
     runner.step()  # the HUD is gone for 30 s: the match is over
     assert not obs.on() and submitted == [first] and runner.snapshot()["phase"] == "waiting"
     assert check_session(runner.config, runner.snapshot()).summary == "ждёт матч"
+
+    screen[0] = "dead"  # the red bracket can look like the death bar: it starts nothing
+    clock.t += 10
+    runner.step()
+    assert not obs.on() and runner.snapshot()["view"] == "не в матче"
 
     screen[0] = "match"  # the next match is a new recording
     runner.step()
