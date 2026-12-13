@@ -194,6 +194,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const KEY = new URLSearchParams(location.search).get("r") || "";
+// `t`: open at this second of the recording (the clips page links a clip's place here).
+const START_T = parseFloat(new URLSearchParams(location.search).get("t") ?? "");
 const Q = `r=${encodeURIComponent(KEY)}`;
 const COLORS = { confirmed: "#3fb67a", rejected: "#e5534b", spectating: "#4c8bf5", null: "#6b7280" };
 const KIND_COLOR = { elimination: "#f5c542", assist: "#4fd1c5", revive: "#c08cff" };
@@ -584,10 +586,15 @@ async function load() {
     }
     if (!moments.length) {
       current = -1; renderPanel();
+      if (!hadMoments && Number.isFinite(START_T)) seek(START_T - 3, false);
       if (Object.keys(rec.sessions).length) toast("Детектор не нашёл моментов. Отметьте пропущенные по ходу просмотра (M / A).");
       return;
     }
-    if (!hadMoments) {
+    if (!hadMoments && Number.isFinite(START_T)) {
+      const near = moments.findIndex((m) => m.c.start_s - 1 <= START_T && START_T <= m.c.end_s + 1);
+      await select(near >= 0 ? near : 0, false);
+      seek(START_T - 3, false);
+    } else if (!hadMoments) {
       const firstOpen = moments.findIndex((m) => !m.c.verdict);
       select(firstOpen >= 0 ? firstOpen : 0, false);
     } else renderPanel();

@@ -30,6 +30,7 @@
   nav.innerHTML = `<span class="brand">Finals Clipper</span>` +
     tab("/", "Состояние", here === "/") +
     tab("/records", "Записи", here === "/records" || here === "/rec") +
+    tab("/clips", "Клипы", here === "/clips") +
     `<span class="lights"></span>`;
   document.body.prepend(nav);
   if (here === "/") return; // the status page shows all of it already

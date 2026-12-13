@@ -64,6 +64,14 @@
   .bar > i { display: block; height: 100%; background: var(--accent); }
   .bar.ok > i { background: var(--ok); }
   .empty { padding: 50px 20px; text-align: center; color: var(--muted); }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .chip { font: inherit; color: var(--muted); background: transparent; border: 1px solid var(--line);
+          border-radius: 14px; padding: 3px 12px; cursor: pointer; }
+  .chip:hover { color: var(--text); background: transparent; }
+  .chip.on { color: var(--text); background: #262a32; border-color: #3a414d; }
+  .chip .n { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+  #cut-all { margin-left: auto; background: #3a3218; border-color: #6b5a22; color: var(--accent); }
+  #cut-all:hover { background: #4a4020; }
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
            background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
 </style>
@@ -73,8 +81,10 @@
 <header>
   <h1>Записи</h1>
   <span class="muted" id="dirs"></span>
+  <span class="muted" id="summary" style="margin-left:auto"></span>
 </header>
 <main>
+  <div class="toolbar" id="toolbar"></div>
   <div id="grid"><div class="empty">загрузка…</div></div>
 </main>
 <div id="toast"></div>
@@ -115,6 +125,30 @@ async function api(method, url, body) {
 }
 
 const running = (r) => r.job && (r.job.state === "queued" || r.job.state === "running");
+// Every scanned kind answered: what "Нарезать клипы" needs.
+const reviewed = (r) => {
+  const kinds = Object.values(r.kinds);
+  return kinds.length > 0 && kinds.every((k) => !k.error && k.reviewed >= k.candidates);
+};
+const FILTERS = [
+  ["all", "Все", () => true],
+  ["todo", "Не размечены", (r) => !reviewed(r)],
+  ["done", "Размечены", reviewed],
+  ["noclips", "Размечены, без клипов", (r) => reviewed(r) && !r.clips],
+];
+let filter = FILTERS.some(([k]) => k === new URLSearchParams(location.search).get("filter"))
+  ? new URLSearchParams(location.search).get("filter") : "all";
+let rows = [];
+const cuttable = () => rows.filter((r) => reviewed(r) && !running(r) && !r.writing && !r.error);
+function toolbar() {
+  const chips = FILTERS.map(([key, label, test]) =>
+    `<button class="chip ${key === filter ? "on" : ""}" data-filter="${key}">${label}<span class="n">${rows.filter(test).length}</span></button>`).join("");
+  const n = cuttable().length;
+  $("toolbar").innerHTML = chips +
+    `<button id="cut-all" ${n ? "" : "disabled"} title="Поставить в очередь нарезку всех размеченных записей. Уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.">✂ Нарезать размеченные (${n})</button>`;
+  const clips = rows.reduce((s, r) => s + (r.clips || 0), 0);
+  $("summary").textContent = `${rows.length} записей · размечено ${rows.filter(reviewed).length} · клипов ${clips}`;
+}
 const scannedAt = (r) => Object.values(r.kinds).map((k) => k.scanned_at || "").join("|");
 
 function markup(r) {
@@ -192,15 +226,20 @@ async function refresh() {
   try {
     const data = await api("GET", "/api/library");
     $("dirs").textContent = data.dirs.join(" · ");
-    const rows = data.recordings;
+    rows = data.recordings;
     busy = rows.some(running);
+    toolbar();
+    const test = FILTERS.find(([k]) => k === filter)[2];
+    const visible = rows.filter(test);
     const grid = $("grid");
-    if (!rows.length) {
+    if (rows.length && !visible.length) {
+      grid.innerHTML = `<div class="empty">Нет записей под этот фильтр.</div>`;
+    } else if (!rows.length) {
       grid.innerHTML = `<div class="empty">В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.</div>`;
     } else {
       grid.querySelector(".empty")?.remove();
       const existing = new Map([...grid.querySelectorAll(".tile")].map((el) => [el.dataset.key, el]));
-      rows.forEach((r, i) => {
+      visible.forEach((r, i) => {
         const el = existing.get(r.key) || tile(r);
         existing.delete(r.key);
         fill(el, r);
@@ -212,6 +251,28 @@ async function refresh() {
   clearTimeout(refresh.timer);
   refresh.timer = setTimeout(refresh, busy ? 1500 : 8000);
 }
+$("toolbar").addEventListener("click", async (ev) => {
+  const chip = ev.target.closest("[data-filter]");
+  if (chip) {
+    filter = chip.dataset.filter;
+    history.replaceState(null, "", location.pathname + (filter === "all" ? "" : "?filter=" + filter));
+    $("grid").innerHTML = "";
+    refresh();
+    return;
+  }
+  if (!ev.target.closest("#cut-all")) return;
+  const todo = cuttable();
+  if (!todo.length) return;
+  if (!confirm(`Нарезать клипы из ${todo.length} записей? Записи встанут в очередь и нарежутся по одной; уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.`)) return;
+  ev.target.disabled = true;
+  let failed = 0;
+  for (const r of todo) {
+    try { await api("POST", `/api/clips?r=${encodeURIComponent(r.key)}`); }
+    catch (e) { failed++; toast(`${r.name}: ${e.message}`); }
+  }
+  if (failed) toast(`Не поставлено в очередь: ${failed}`);
+  refresh();
+});
 $("grid").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;

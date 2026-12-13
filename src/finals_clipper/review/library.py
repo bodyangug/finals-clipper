@@ -22,8 +22,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
+
 from finals_clipper.media import MediaError, probe, remux, render_thumbnail
 from finals_clipper.process import (
+    ClipSidecar,
     clips_from,
     not_own_reader,
     read_sidecars,
@@ -364,6 +367,59 @@ class Library:
             if clip["file"] == file:
                 return self.clip_dir() / file
         raise KeyError(file)
+
+    def all_clips(self) -> dict[str, Any]:
+        """Every clip in the clip folder, best first, with the recording it came from (its
+        library key when the recording is still in a recordings folder)."""
+        out = self.clip_dir()
+        keys = {same_path(p): f"{folder}/{p.name}" for folder, p in self.recordings()}
+        clips: list[dict[str, Any]] = []
+        total = 0
+        for sidecar_path, sidecar in read_sidecars(out):
+            clip = sidecar_path.with_name(sidecar.clip)
+            if not clip.is_file():
+                continue
+            size = clip.stat().st_size
+            total += size
+            source = Path(sidecar.source)
+            clips.append(
+                {
+                    "file": clip.relative_to(out).as_posix(),
+                    "name": clip.name,
+                    "score": sidecar.score,
+                    "counts": {kind.value: n for kind, n in sidecar.counts.items()},
+                    "recorded_at": sidecar.recorded_at.isoformat(timespec="seconds"),
+                    "created_at": sidecar.created_at.isoformat(timespec="seconds"),
+                    "duration_s": round(sidecar.source_end_s - sidecar.source_start_s, 2),
+                    "size": size,
+                    "source": source.name,
+                    "source_key": keys.get(same_path(source)),
+                    "source_start_s": sidecar.source_start_s,
+                    "events": [
+                        {"kind": e.kind.value, "t": round(e.t_s, 2)} for e in sidecar.events
+                    ],
+                }
+            )
+        clips.sort(key=lambda c: (-c["score"], c["recorded_at"]))
+        return {"dir": str(out), "clips": clips, "total_size": total}
+
+    def clip_in_folder(self, file: str) -> Path:
+        """A clip in the clip folder by its relative path, if a sidecar describes it;
+        KeyError for anything else (outside the folder, not a clip)."""
+        out = self.clip_dir().resolve()
+        clip = (out / file).resolve()
+        if not clip.is_relative_to(out) or clip.suffix.lower() not in VIDEO_SUFFIXES:
+            raise KeyError(file)
+        sidecar_path = clip.with_suffix(".json")
+        if not clip.is_file() or not sidecar_path.is_file():
+            raise KeyError(file)
+        try:
+            sidecar = ClipSidecar.model_validate_json(sidecar_path.read_bytes())
+        except (ValidationError, OSError):
+            raise KeyError(file) from None
+        if sidecar.clip != clip.name:
+            raise KeyError(file)
+        return clip
 
     def clip_counts(self) -> dict[str, int]:
         """Clips per recording, keyed like `clips_from` compares paths; one pass over the folder."""

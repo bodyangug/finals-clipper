@@ -5,7 +5,8 @@ Binds to 127.0.0.1 only and checks the Host header, so other machines and web pa
 own origin, which a form on another site cannot send.
 
 Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the recordings,
-`/rec?r=` one recording (with its clips: `/clip?r=&c=`, and cutting them: POST `/api/clips`).
+`/rec?r=` one recording (with its clips: `/clip?r=&c=`, and cutting them: POST `/api/clips`),
+`/clips` every clip in the clip folder (`/api/cliplist`, `/clipfile?c=`).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ PAGES = {
     "/": ("finals_clipper.ui", "page.html"),
     "/records": ("finals_clipper.review", "library.html"),
     "/rec": ("finals_clipper.review", "page.html"),
+    "/clips": ("finals_clipper.review", "clips.html"),
 }
 
 
@@ -108,6 +110,11 @@ def make_handler(
                 self._status(path)
             elif path == "/api/library":
                 self._json(app.library_payload())
+            elif path == "/api/cliplist":
+                self._json(app.all_clips())
+            elif path == "/clipfile":
+                clip = app.clip_in_folder(self._arg(q, "c"))
+                self._file(clip, VIDEO_TYPES.get(clip.suffix.lower(), "video/mp4"))
             elif path == "/api/rec":
                 self._json(app.recording_payload(self._arg(q, "r")))
             elif path == "/api/scores":

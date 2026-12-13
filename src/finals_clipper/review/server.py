@@ -214,6 +214,18 @@ class LibraryApp:
             data["clips"], data["clips_error"] = [], str(exc)
         return data
 
+    def all_clips(self) -> dict[str, Any]:
+        try:
+            return self.library.all_clips()
+        except Exception as exc:  # a missing or broken config: say so on the page
+            return {"dir": "", "clips": [], "total_size": 0, "error": str(exc)}
+
+    def clip_in_folder(self, file: str) -> Path:
+        try:
+            return self.library.clip_in_folder(file)
+        except KeyError:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
+
     def clip_file(self, key: str, file: str) -> Path:
         path = self.recording(key)
         try:

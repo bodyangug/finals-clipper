@@ -244,6 +244,22 @@ def test_reviewed_recording_is_cut_into_playable_clips(
     assert clip.width == 1280 and 18.0 < clip.duration_s < 21.5
     assert all(r.skipped for r in cut_reviewed(video, config, output_dir=out))
 
+    # The clips page lists it, linked back to the recording, and serves only real clips.
+    library = Library([video.parent], lambda: config, output_dir=out)
+    listing = library.all_clips()
+    [entry] = listing["clips"]
+    assert entry["source_key"] == f"0/{video.name}" and entry["counts"] == {
+        "elimination": 2,
+        "assist": 1,
+    }
+    assert [e["kind"] for e in entry["events"]] == ["elimination", "assist", "elimination"]
+    assert listing["total_size"] == entry["size"] > 0
+    assert library.clip_in_folder(entry["file"]) == (out / entry["file"]).resolve()
+    (out / "notes.mp4").write_bytes(b"no sidecar")
+    for bad in ("notes.mp4", "../" + video.name, entry["file"].replace(".mp4", ".json"), "x.mp4"):
+        with pytest.raises(KeyError):
+            library.clip_in_folder(bad)
+
 
 @needs_ffmpeg
 def test_repair_remuxes_a_cut_off_recording(tmp_path: Path) -> None:

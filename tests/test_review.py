@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import cv2
 import numpy as np
@@ -285,7 +286,7 @@ def call_json(port: int, method: str, path: str, body: object | None = None) -> 
 
 def test_pages_and_library(server: tuple[int, Path]) -> None:
     port, _ = server
-    for path in ("/", "/records", "/rec?" + R):
+    for path in ("/", "/records", "/rec?" + R, "/clips"):
         status, headers, page = call(port, "GET", path)
         assert status == 200 and headers["Content-Type"].startswith("text/html")
         assert b"Finals Clipper" in page and b'src="/nav.js"' in page
@@ -476,6 +477,16 @@ def test_changes_need_json_from_our_own_origin(server: tuple[int, Path]) -> None
     assert call(port, "POST", url, {"t": 1.0}, headers=evil)[0] == 403
     ours = {"Origin": f"http://127.0.0.1:{port}"}
     assert call(port, "POST", url, {"t": 1.0}, headers=ours)[0] == 200
+
+
+def test_clip_list_and_files(server: tuple[int, Path]) -> None:
+    port, review_dir = server
+    listing = call_json(port, "GET", "/api/cliplist")
+    assert listing["clips"] == [] and listing["total_size"] == 0  # no clip folder yet
+    secret = review_dir.parent.parent / "secret.mkv"
+    for name in ("x.mp4", "../secret.mkv", str(secret), "../video/match.mkv"):
+        assert call(port, "GET", f"/clipfile?c={quote(name)}")[0] == 404
+    assert call(port, "GET", "/clipfile")[0] == 400
 
 
 def test_bad_json_body(server: tuple[int, Path]) -> None:
