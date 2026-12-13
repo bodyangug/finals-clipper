@@ -6,10 +6,16 @@ capture does. The game process is never touched.
 `ScreenSource` follows the game: while the game window is found, it captures that window's
 monitor and cuts out the window's drawing area, so ROI fractions are measured against the
 game image even in windowed mode. Without the game, it captures the primary monitor.
+
+Windows takes the duplication away when the display mode changes (the monitor sleeps, the
+resolution or HDR changes, a game goes exclusive fullscreen): DXGI then fails with
+DXGI_ERROR_MODE_CHANGE_IN_PROGRESS or ACCESS_LOST. The camera is then made anew a moment
+later, so the capture comes back on its own.
 """
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import dataclass
@@ -25,6 +31,9 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     BgrFrame = NDArray[np.uint8]
+
+
+RETRY_S = 2.0  # after a failed capture, try again this much later
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,22 +125,37 @@ class ScreenSource:
         try:
             while True:
                 now = self._clock()
-                if now >= next_locate:
-                    next_locate = now + self._every
-                    target = choose_target(self._locate(self._name), monitors)
+                try:
+                    if now >= next_locate:
+                        next_locate = now + self._every
+                        target = choose_target(self._locate(self._name), monitors)
+                        with self._lock:
+                            self._label = target.label
+                        if target.monitor != current:
+                            if camera is not None:
+                                camera.release()
+                                camera = None
+                            current = None
+                            camera = dxcam.create(
+                                device_idx=target.monitor.device_idx,
+                                output_idx=target.monitor.output_idx,
+                                output_color="BGR",
+                            )
+                            current = target.monitor
+                    assert camera is not None and target is not None
+                    frame = camera.grab(region=target.region, new_frame_only=False)
+                except Exception as exc:  # DXGI and COM raise many kinds: start over
                     with self._lock:
-                        self._label = target.label
-                    if target.monitor != current:
-                        if camera is not None:
+                        self._label = f"экран: захват прервался, повтор ({exc})"
+                    if camera is not None:
+                        with contextlib.suppress(Exception):  # already lost
                             camera.release()
-                        current = target.monitor
-                        camera = dxcam.create(
-                            device_idx=current.device_idx,
-                            output_idx=current.output_idx,
-                            output_color="BGR",
-                        )
-                assert camera is not None and target is not None
-                frame = camera.grab(region=target.region, new_frame_only=False)
+                    camera, current = None, None
+                    self._sleep(RETRY_S)
+                    with contextlib.suppress(Exception):  # still switching: keep the old list
+                        monitors = self._monitors()  # outputs may have come and gone
+                    next_locate = next_tick = self._clock()
+                    continue
                 if frame is not None:
                     yield now - start, np.asarray(frame, dtype=np.uint8)
                 next_tick += 1.0 / self._fps

@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from finals_clipper.capture import Monitor, ScreenSource, choose_target
+from finals_clipper.capture import RETRY_S, Monitor, ScreenSource, choose_target
 from finals_clipper.game import (
     GameState,
     Window,
@@ -203,3 +203,47 @@ def test_screen_source_switches_monitor_when_the_game_moves(
     assert "release (0, 0)" in log and "create 1 BGR" in log
     assert log[-1] == "release (0, 1)"  # closing the stream releases the camera
     assert "в окне 960×540" in source.description
+
+
+def test_screen_source_comes_back_after_the_display_mode_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[str] = []
+    failing = [0]  # grabs still to fail
+
+    class Camera(FakeCamera):
+        def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray:
+            if failing[0]:
+                failing[0] -= 1
+                log.append("grab failed")
+                raise OSError("An on-going mode change prevented completion of the call.")
+            return super().grab(region, new_frame_only)
+
+    fake = types.ModuleType("dxcam")
+
+    def create(device_idx: int, output_idx: int, output_color: str) -> FakeCamera:
+        log.append("create")
+        return Camera((device_idx, output_idx), log)
+
+    fake.create = create  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dxcam", fake)
+
+    now = [0.0]
+    source = ScreenSource(
+        NAMES,
+        fps=10,
+        locate=lambda name: state(None, running=False),
+        monitors=lambda: MONITORS,
+        clock=lambda: now[0],
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )
+    frames = source.frames()
+    assert next(frames)[0] == 0.0
+    failing[0] = 2  # the mode change: this camera fails, and so does the first new one
+    t, frame = next(frames)
+    assert "захват прервался" not in source.description  # back to the game's label
+    frames.close()
+
+    assert frame.shape == (36, 64, 3) and t >= 2 * RETRY_S
+    assert log.count("create") == 3 and log.count("grab failed") == 2
+    assert log.count("release (0, 0)") == 3  # each lost camera, then the last one on close
