@@ -184,6 +184,13 @@ class ObsConfig(_Model):
         return os.environ.get(self.password_env) or None
 
 
+def _default_row_templates() -> dict[EventType, Path]:
+    return {
+        EventType.ELIMINATION: Path("templates/row_elimination.png"),
+        EventType.ASSIST: Path("templates/row_assist.png"),
+    }
+
+
 class PlayerStateConfig(_Model):
     """Ignore events that are not the player's own.
 
@@ -202,6 +209,13 @@ class PlayerStateConfig(_Model):
     dead_bar_min_edge: Annotated[float, Field(gt=0.0, le=1.0)] = 0.7
     # Share of the bar's pixels that must have a red hue: death screens 0.89-0.94.
     dead_bar_min_red: Annotated[float, Field(gt=0.0, le=1.0)] = 0.5
+    # An event seen while dead is still the player's own if its popup has the yellow score
+    # row ("ELIMINATION | +250", "ASSIST | +100"): a spectated teammate's has none. These
+    # are the row's words, as yellowness maps cut at capture.template_resolution; a kind
+    # without one (revive) is always dropped while dead.
+    own_row_templates: dict[EventType, Path] = Field(default_factory=_default_row_templates)
+    # Own events 0.81-1.00, spectated teammates' 0.14-0.47 (30 reviewed recordings).
+    own_row_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.65
 
 
 class ReviewConfig(_Model):
@@ -308,6 +322,14 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
             "match_template": resolve(config.session.match_template),
         }
     )
+    rows = {kind: resolve(p) for kind, p in config.player_state.own_row_templates.items()}
+    player_state = config.player_state.model_copy(update={"own_row_templates": rows})
     return config.model_copy(
-        update={"detection": detection, "clip": clip, "review": review, "session": session}
+        update={
+            "detection": detection,
+            "clip": clip,
+            "review": review,
+            "session": session,
+            "player_state": player_state,
+        }
     )

@@ -111,7 +111,10 @@ spectating a teammate, team wiped) the game shows the teammate you watch the sam
 ELIMINATED / ASSIST popups. The red bar across the bottom of the screen means you are dead
 (told apart from a red floor by its straight top edge across the whole width), and an event whose popup appears while it is up is skipped; the command lists
 those as "not yours". A kill made just before dying is kept: what counts is when its popup
-appears. Turn it off with `player_state.gate_while_dead = false`.
+appears. So is an assist credited after you died (a teammate finished an enemy you hurt):
+your own popups have a yellow score row under them ("ASSIST | +100"), a teammate's have
+none, and an event seen while dead counts when its row is there. Turn the whole check off
+with `player_state.gate_while_dead = false`.
 
 The score is `scoring.points` per event plus `scoring.multikill_bonus` for the number of
 eliminations. `uv run finals-clipper prune` deletes clips scoring below `keep_min_score`

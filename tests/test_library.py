@@ -137,6 +137,10 @@ def match(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         img = popup(word)
         cv2.imencode(".png", img)[1].tofile(root / f"{kind.value}.png")
         cv2.imencode(".png", img[10:60, 10:230])[1].tofile(root / "templates" / f"{kind.value}.png")
+        # The score row's word: the synthetic popups have no yellow row, as a teammate's.
+        row = np.zeros((30, 160), np.uint8)
+        cv2.putText(row, word, (4, 24), cv2.FONT_HERSHEY_DUPLEX, 0.7, 255, 2)
+        cv2.imencode(".png", row)[1].tofile(root / "templates" / f"row_{kind.value}.png")
 
     def on(times: list[tuple[float, float]]) -> str:
         return "+".join(f"between(t,{a},{b})" for a, b in times)

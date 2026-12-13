@@ -22,10 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from finals_clipper.detectors.player_state import DeathBar
-from finals_clipper.media import MediaError, probe, read_region_at, remux, render_thumbnail
+from finals_clipper.media import MediaError, probe, remux, render_thumbnail
 from finals_clipper.process import (
     clips_from,
+    not_own_reader,
     read_sidecars,
     recording_start,
     same_path,
@@ -89,12 +89,12 @@ def scan_recording(
         threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
-    dead_at = _dead_reader(video, info, config)
+    not_own = _not_own_reader(video, info, config)
 
     sessions: dict[EventType, ReviewSession] = {}
     for kind in chosen:
         options = ScanOptions.from_config(config, kind, fps=fps, hwaccel=config.review.hwaccel)
-        session = build_session(video, info, tracks[kind], options, dead_at)
+        session = build_session(video, info, tracks[kind], options, _dead_flag(not_own, kind))
         out = review_dir_for(video, kind)
         old_file = out / SESSION_FILE
         if old_file.exists():
@@ -112,22 +112,19 @@ def scan_recording(
     return sessions
 
 
-def _dead_reader(video: Path, info: VideoInfo, config: AppConfig) -> Callable[[float], bool]:
+def _dead_flag(
+    not_own: Callable[[EventType, float], bool], kind: EventType
+) -> Callable[[float], bool]:
+    return lambda t: not_own(kind, t)
+
+
+def _not_own_reader(
+    video: Path, info: VideoInfo, config: AppConfig
+) -> Callable[[EventType, float], bool]:
+    """Flags an event `dead` when it is not the player's own (see `process.gate_dead`)."""
     if not config.player_state.gate_while_dead:
-        return lambda t: False
-    bar = DeathBar.from_config(config.player_state)
-    region = bar.region(info.width, info.height)
-    seen: dict[float, bool] = {}
-
-    def dead_at(t: float) -> bool:
-        if t not in seen:
-            try:
-                seen[t] = bar.strip_is_dead(read_region_at(video, t, region), info.height)
-            except MediaError:
-                seen[t] = False
-        return seen[t]
-
-    return dead_at
+        return lambda kind, t: False
+    return not_own_reader(video, info, config)
 
 
 def repair_recording(

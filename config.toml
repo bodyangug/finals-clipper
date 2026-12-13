@@ -76,6 +76,10 @@ gate_while_dead = true
 dead_bar_top = 0.931       # top edge, fraction of the screen height
 dead_bar_min_edge = 0.7    # death screens: 0.92-1.00 of the width, alive: 0.26-0.43
 dead_bar_min_red = 0.5     # death screens: 0.89-0.94 of the bar
+# ...unless the popup has your own yellow score row (ELIMINATION | +250, ASSIST | +100): an
+# assist credited after you died is yours. A teammate's popup has no row.
+own_row_templates = { elimination = "templates/row_elimination.png", assist = "templates/row_assist.png" }
+own_row_threshold = 0.65   # own events 0.81-1.00, spectated teammates' 0.14-0.47
 
 [clip]
 pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])

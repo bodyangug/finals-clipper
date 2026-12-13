@@ -22,7 +22,8 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from finals_clipper.clips import ClipRequest, clip_relative_path, free_name
-from finals_clipper.detectors.player_state import DeathBar, split_by_life
+from finals_clipper.detectors.player_state import DeathBar
+from finals_clipper.detectors.score_row import ScoreRow
 from finals_clipper.detectors.template import TemplateDetector, detector_for
 from finals_clipper.engine import EventRule
 from finals_clipper.events import EventType, GameEvent
@@ -352,16 +353,61 @@ def gate_dead(
     *,
     read: Callable[[Path, float, PixelRegion], NDArray[np.uint8]] = read_region_at,
 ) -> tuple[list[GameEvent], list[GameEvent]]:
-    """`(kept, dropped)`: drop events whose popup appeared while the player was dead.
+    """`(kept, dropped)`: drop events whose popup appeared while the player was dead,
+    unless the popup has the player's own score row (see `detectors.score_row`).
 
-    Looks at one frame per event (the first frame of its popup), not at the whole
-    recording: a match has a few dozen events, so this costs a fraction of a second each.
+    Looks at one frame per event (the first frame of its popup), and a few more for an
+    event seen while dead, not at the whole recording: a match has a few dozen events, so
+    this costs a fraction of a second each.
     """
     if not config.player_state.gate_while_dead or not events:
         return list(events), []
+    not_own = not_own_reader(video, info, config, read=read)
+    kept: list[GameEvent] = []
+    dropped: list[GameEvent] = []
+    for event in events:
+        (dropped if not_own(event.kind, event.at.mono) else kept).append(event)
+    return kept, dropped
+
+
+def not_own_reader(
+    video: Path,
+    info: VideoInfo,
+    config: AppConfig,
+    *,
+    read: Callable[[Path, float, PixelRegion], NDArray[np.uint8]] = read_region_at,
+) -> Callable[[EventType, float], bool]:
+    """`not_own(kind, t)`: the death bar was up when the popup appeared at `t` and the popup
+    has no score row of the player's own. Frames that cannot be read count as alive."""
     bar = DeathBar.from_config(config.player_state)
-    region = bar.region(info.width, info.height)
-    return split_by_life(events, lambda t: bar.strip_is_dead(read(video, t, region), info.height))
+    bar_region = bar.region(info.width, info.height)
+    rows: list[ScoreRow] = []  # loaded on the first event seen while dead
+    dead_seen: dict[float, bool] = {}
+
+    def dead(t: float) -> bool:
+        if t not in dead_seen:
+            try:
+                dead_seen[t] = bar.strip_is_dead(read(video, t, bar_region), info.height)
+            except MediaError:
+                dead_seen[t] = False
+        return dead_seen[t]
+
+    def not_own(kind: EventType, t: float) -> bool:
+        if not dead(t):
+            return False
+        if not rows:
+            rows.append(ScoreRow.from_config(config))
+        row = rows[0]
+        roi = config.capture.roi.get(kind)
+        if roi is None or not row.knows(kind):
+            return True
+        region = PixelRegion(*roi.to_pixels(info.width, info.height))
+        try:
+            return not row.seen(lambda at: read(video, at, region), kind, t, info.height)
+        except MediaError:
+            return True
+
+    return not_own
 
 
 def cut_clip(
