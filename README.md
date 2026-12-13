@@ -76,7 +76,9 @@ Three events are detected so far: **elimination** (the `ELIMINATED <name>` popup
    event of its own. Clips are planned, scored, named and cut like `process` does (no
    re-encoding, a sidecar JSON each) into `clip.output_dir`. Cutting again skips clips that are
    already there, and replaces a clip whose count your answers changed. The recording's
-   clips are listed under the video and play in place.
+   clips are listed under the video and play in place. On the recordings page,
+   **Нарезать размеченные** queues every fully reviewed recording at once, and filters show
+   the recordings not reviewed yet, or reviewed but not cut.
 
 3. Check the detector settings against the answers:
 
@@ -122,16 +124,19 @@ once they are `keep_low_days` old (`--dry-run` lists them first). With `keep_max
 it also keeps all clips together under that size, deleting the lowest-scoring (and among
 those the oldest) first. Session mode runs the same prune after every game.
 
-## The app: status and recordings
+## The app: status, recordings, clips
 
 ```powershell
 uv run finals-clipper ui
 uv run finals-clipper ui --video "D:\Recordings\match.mkv" --start 6:20   # rehearse on a recording
 ```
 
-One local app (127.0.0.1 only) with two sections in its top bar: **Состояние** (this page)
-and **Записи** (the recordings dashboard, see above; `finals-clipper review` opens the same
-app there). On the recording pages the top bar keeps the game, OBS and detector lights in
+One local app (127.0.0.1 only) with three sections in its top bar: **Состояние** (this
+page), **Записи** (the recordings dashboard, see above; `finals-clipper review` opens the same
+app there) and **Клипы**: every clip in `clip.output_dir`, best or newest first, filtered by
+multi-kills, kills, assists or revives, with a player (← → for the neighbouring clip, the
+next one plays when a clip ends), its events to jump to, a link to its place in the
+recording, and **Удалить** for a clip you do not want. On the recording pages the top bar keeps the game, OBS and detector lights in
 view. The status page is read-only, with a traffic light per part:
 
 - **Game**: is the game running (`Discovery-d.exe`; `Discovery.exe` is only its launcher), its window, image size, fullscreen or windowed,
