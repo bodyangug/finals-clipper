@@ -177,7 +177,8 @@ Turn it on in `config.toml` (`[session] enabled = true`), then keep the app runn
    death or a break between rounds). With `match_only = false` the whole game is recorded.
 3. A match ends, or the game exits (gone for `stop_after_s`, so the launcher hand-off does
    not count): the recording stops and its clips are cut on a background thread, like
-   `process` does, then `prune` runs. The cutting waits until the game has exited, since
+   `process` does, then `prune` runs. The same pass is saved as the recording's scan, so
+   its moments can be checked on the recordings page without scanning again. The cutting waits until the game has exited, since
    the scan would take the GPU from the next match (`process_during_game = true` cuts at
    once). The recording is kept (`delete_source = false`) so it
    can be reviewed.

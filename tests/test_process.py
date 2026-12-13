@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -15,7 +16,7 @@ from conftest import MakeEvent
 from finals_clipper.__main__ import main
 from finals_clipper.config import AppConfig, ClipConfig, ScoringConfig
 from finals_clipper.events import EventType
-from finals_clipper.media import MediaError, probe
+from finals_clipper.media import MediaError, VideoInfo, probe
 from finals_clipper.planner import PlannedClip, score_events
 from finals_clipper.process import (
     ClipSidecar,
@@ -26,6 +27,8 @@ from finals_clipper.process import (
     recording_start,
     score_tracks,
 )
+from finals_clipper.review.library import save_scan
+from finals_clipper.review.store import SESSION_FILE, ReviewSession, review_dir_for
 
 ELIM, ASSIST = EventType.ELIMINATION, EventType.ASSIST
 SCORING = ScoringConfig()
@@ -277,13 +280,25 @@ def test_process_cuts_scored_clips_with_sidecars(
     out = tmp_path / "clips"
     cut_day = datetime(2026, 12, 1, 12, 0)
     stages: list[str] = []
+
+    def keep_scan(info: VideoInfo, tracks: dict[EventType, Any], fps: float) -> None:
+        save_scan(video, info, tracks, config, fps=fps)
+
     result = process_recording(
         video,
         config,
         output_dir=out,
         progress=lambda s, d, t: stages.append(s),
         now=lambda: cut_day,
+        on_scored=keep_scan,
     )
+    # The same pass left the recording scanned for review: no second scan needed.
+    scanned = {
+        kind: [round(e.t, 1) for c in ReviewSession.load(
+            review_dir_for(video, kind) / SESSION_FILE).candidates for e in c.events]
+        for kind in (ELIM, ASSIST)
+    }  # fmt: skip
+    assert scanned == {ELIM: [5.0, 8.0], ASSIST: [25.0]}
 
     assert [(e.kind, round(e.at.mono, 1)) for e in result.events] == [
         (ELIM, 5.0),

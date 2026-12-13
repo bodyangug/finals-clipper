@@ -46,6 +46,9 @@ from finals_clipper.review.store import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    import numpy as np
+    from numpy.typing import NDArray
+
     from finals_clipper.config import AppConfig
     from finals_clipper.events import EventType
     from finals_clipper.media import VideoInfo
@@ -92,12 +95,30 @@ def scan_recording(
         threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
-    not_own = _not_own_reader(video, info, config)
+    sessions = save_scan(video, info, tracks, config, fps=fps, now=now)
+    report("done", 1, 1)
+    return sessions
 
+
+def save_scan(
+    video: Path,
+    info: VideoInfo,
+    tracks: dict[EventType, NDArray[np.float32]],
+    config: AppConfig,
+    *,
+    fps: float,
+    now: Callable[[], datetime] = datetime.now,
+) -> dict[EventType, ReviewSession]:
+    """Write a review session per kind from score tracks already computed.
+
+    `scan_recording` uses it, and so does session mode: the pass that cuts a match's clips
+    also leaves the recording scanned, ready to review on the recordings page.
+    """
+    not_own = _not_own_reader(video, info, config)
     sessions: dict[EventType, ReviewSession] = {}
-    for kind in chosen:
+    for kind, track in tracks.items():
         options = ScanOptions.from_config(config, kind, fps=fps, hwaccel=config.review.hwaccel)
-        session = build_session(video, info, tracks[kind], options, _dead_flag(not_own, kind))
+        session = build_session(video, info, track, options, _dead_flag(not_own, kind))
         out = review_dir_for(video, kind)
         old_file = out / SESSION_FILE
         if old_file.exists():
@@ -109,9 +130,8 @@ def scan_recording(
             old_file.replace(backup)
             if previous is not None and previous.video.path == session.video.path:
                 carry_over(previous, session)
-        write_session(out, session, tracks[kind])
+        write_session(out, session, track)
         sessions[kind] = session
-    report("done", 1, 1)
     return sessions
 
 

@@ -36,7 +36,7 @@ from finals_clipper.game import find_processes
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
 from finals_clipper.process import GB, process_recording, prune
-from finals_clipper.review.library import VIDEO_SUFFIXES
+from finals_clipper.review.library import VIDEO_SUFFIXES, save_scan
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -262,6 +262,7 @@ class SessionProcessor:
         *,
         output_dir: Path | None = None,
         process: Callable[..., ProcessResult] = process_recording,
+        save_scan: Callable[..., object] = save_scan,
         settle: Callable[[Path], None] = wait_until_written,
         now: Callable[[], datetime] = datetime.now,
         hold: Callable[[], bool] = lambda: False,
@@ -274,6 +275,7 @@ class SessionProcessor:
         self._hold_poll_s = hold_poll_s
         self._holding = False
         self._process = process
+        self._save_scan = save_scan
         self._settle = settle
         self._now = now
         self._queue: queue.Queue[Path] = queue.Queue()
@@ -346,12 +348,24 @@ class SessionProcessor:
             self._busy.stage = stage
             self._busy.share = done / total if total > 0 else 0.0
 
+    def _keep_scan(self, path: Path, info: Any, tracks: Any, fps: float, config: AppConfig) -> None:
+        """Save the pass as the recording's review scan: no second scan to check its moments."""
+        try:
+            self._save_scan(path, info, tracks, config, fps=fps)
+        except Exception:  # the clips matter more: cut them anyway
+            log.exception("could not save the scan of %s for review", path)
+
     def run(self, path: Path) -> ProcessedSession:
         config = self._config()
         self._settle(path)
         out = self._output_dir or config.clip.output_dir
         result = self._process(
-            path, config, output_dir=out, hwaccel=config.review.hwaccel, progress=self._report
+            path,
+            config,
+            output_dir=out,
+            hwaccel=config.review.hwaccel,
+            progress=self._report,
+            on_scored=lambda info, tracks, fps: self._keep_scan(path, info, tracks, fps, config),
         )
         done = ProcessedSession(path.name, self._now().isoformat(timespec="seconds"))
         done.events = len(result.events)

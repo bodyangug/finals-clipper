@@ -228,7 +228,11 @@ def process_recording(
     dry_run: bool = False,
     progress: Callable[[str, float, float], None] | None = None,
     now: Callable[[], datetime] = datetime.now,
+    on_scored: Callable[[VideoInfo, dict[EventType, NDArray[np.float32]], float], None]
+    | None = None,
 ) -> ProcessResult:
+    """Detect, gate and cut. `on_scored(info, tracks, fps)` gets the score tracks of the pass
+    (session mode saves them as the recording's review scan)."""
     report = progress or (lambda stage, done, total: None)
     video = video.resolve()
     info = probe(video)
@@ -246,6 +250,8 @@ def process_recording(
         threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
+    if on_scored is not None:
+        on_scored(info, tracks, rate)
     events = detect_events(tracks, config, rate, recorded_at)
     events, dropped = gate_dead(video, info, events, config)
     planned = plan(events, config, info.duration_s)

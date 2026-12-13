@@ -356,6 +356,32 @@ def test_processor_reports_a_failure_and_goes_on(tmp_path: Path) -> None:
     assert failed["error"] == "no frames" and failed["recording"] == "a.mkv"
 
 
+def test_processor_saves_the_scan_for_review(tmp_path: Path) -> None:
+    video = tmp_path / "match.mkv"
+    saved: list[tuple[Any, ...]] = []
+
+    def process(path: Path, config: AppConfig, **kw: Any) -> ProcessResult:
+        kw["on_scored"]("info", {"elimination": "track"}, 30.0)
+        return cast("ProcessResult", fake_process(2)(path, config, **kw))
+
+    def save(path: Path, info: Any, tracks: Any, config: AppConfig, *, fps: float) -> None:
+        saved.append((path, info, tracks, fps))
+
+    proc = SessionProcessor(
+        lambda: config_with(tmp_path), process=process, save_scan=save, settle=lambda p: None
+    )
+    assert proc.run(video).clips == 2
+    assert saved == [(video, "info", {"elimination": "track"}, 30.0)]
+
+    def broken(*args: Any, **kw: Any) -> None:
+        raise OSError("disk full")
+
+    proc = SessionProcessor(
+        lambda: config_with(tmp_path), process=process, save_scan=broken, settle=lambda p: None
+    )
+    assert proc.run(video).clips == 2  # the clips are cut all the same
+
+
 def test_processor_waits_for_the_game_to_exit(tmp_path: Path) -> None:
     game = [True]
     cut: list[Path] = []
