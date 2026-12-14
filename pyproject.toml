@@ -11,8 +11,10 @@ dependencies = [
     "dxcam>=0.3.0",
     "numpy>=2.5.5",
     "opencv-python>=5.1.0.95",
+    "pillow>=11",
     "psutil>=7.2.2",
     "pydantic>=2.14.4",
+    "pystray>=0.19",
     "websocket-client>=1.9.2",
 ]
 
@@ -58,6 +60,7 @@ known-first-party = ["finals_clipper", "conftest"]
 "tests/**" = ["TC", "RUF001"]
 # The status page speaks Russian: Cyrillic letters are not confusables there.
 "src/finals_clipper/ui/**" = ["RUF001"]
+"src/finals_clipper/tray.py" = ["RUF001"]
 "src/finals_clipper/capture.py" = ["RUF001"]
 "src/finals_clipper/obs.py" = ["RUF001"]
 "src/finals_clipper/obs_launcher.py" = ["RUF001"]
@@ -80,7 +83,7 @@ warn_unreachable = true
 
 [[tool.mypy.overrides]]
 # No type information shipped; their few calls are wrapped in game.py and capture.py.
-module = ["dxcam", "dxcam.*", "psutil"]
+module = ["dxcam", "dxcam.*", "psutil", "pystray"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

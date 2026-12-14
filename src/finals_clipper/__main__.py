@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 
     from finals_clipper.media import VideoInfo
     from finals_clipper.ui.live import FrameSource
+    from finals_clipper.ui.server import StatusApp
+
+APP_LOCK = "app.lock"  # in the log folder: one app per user, and the running one's address
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     proc.add_argument("--hwaccel", help="ffmpeg hardware decoding, e.g. cuda")
     proc.add_argument("--dry-run", action="store_true", help="list the clips, cut nothing")
 
+    sub.add_parser("tray", help="the app in the notification area, no console (autostart runs it)")
+    auto = sub.add_parser("autostart", help="start the app (in the tray) with Windows")
+    auto.add_argument("action", choices=["on", "off", "status"], nargs="?", default="status")
+
     ui = sub.add_parser(
         "ui", help="the app: status (game, OBS, capture, detector, clips) and recordings"
     )
@@ -140,6 +147,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_compress(args)
         if args.command == "ui":
             return cmd_ui(args)
+        if args.command == "tray":
+            return cmd_tray(args)
+        if args.command == "autostart":
+            return cmd_autostart(args)
         if args.command == "session":
             return cmd_session(args)
         return cmd_review(args)
@@ -256,10 +267,13 @@ def run_app(
     open_browser: bool = True,
     open_path: str = "/",
     session: bool = True,
-) -> None:
+    foreground: Callable[[str, StatusApp], None] | None = None,
+) -> int:
     """The app: status page, recordings dashboard and recording pages on one local server.
 
-    The live detector watches the game's window (or `source`) while the app runs.
+    The live detector watches the game's window (or `source`) while the app runs. With
+    session mode on, only one app runs per user: a second start opens the first one's page.
+    `foreground(base, status)` holds the main thread instead of the server (the tray).
     """
     from finals_clipper.capture import ScreenSource
     from finals_clipper.review.library import Library
@@ -289,12 +303,24 @@ def run_app(
 
         library = Library([], library_config)
     runner = None
+    lock = None
     if config is not None and config.session.enabled and session:
         import threading
         from datetime import datetime
 
+        from finals_clipper.filelock import FileLock
         from finals_clipper.session import SessionRunner, clean_up_recordings, setup_logging
 
+        # Two apps would fight over OBS and the game: the second one shows the first.
+        lock = FileLock(config.session.log_file.parent / APP_LOCK)
+        if not lock.acquire():
+            other = lock.read().strip()
+            print(f"Finals Clipper is already running: {other or 'its address is not known'}")
+            if other.startswith("http") and (open_browser or foreground is not None):
+                import webbrowser
+
+                webbrowser.open(other + open_path)
+            return 1
         setup_logging(config.session.log_file)
         runner = SessionRunner.from_config(config, output_dir=out)
         if runner.clipper is not None and live is not None:
@@ -310,7 +336,20 @@ def run_app(
     status = StatusApp(config_path, live, output_dir=out, session=runner)
     if runner is not None:
         runner.before_obs_close = lambda: status.obs.hold(30.0)
-    serve(LibraryApp(library), status, port=port, open_browser=open_browser, open_path=open_path)
+    try:
+        serve(
+            LibraryApp(library),
+            status,
+            port=port,
+            open_browser=open_browser,
+            open_path=open_path,
+            on_ready=(lambda base: lock.write(base)) if lock is not None else None,
+            foreground=(lambda base: foreground(base, status)) if foreground else None,
+        )
+    finally:
+        if lock is not None:
+            lock.release()
+    return 0
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -406,7 +445,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
         from finals_clipper.capture import ScreenSource
 
         source = ScreenSource(config.game.process_names, fps=args.fps)
-    run_app(
+    return run_app(
         config_path,
         config,
         source=source,
@@ -415,6 +454,52 @@ def cmd_ui(args: argparse.Namespace) -> int:
         open_browser=not args.no_browser,
         session=not args.no_session,
     )
+
+
+def cmd_tray(args: argparse.Namespace) -> int:
+    """The app in the notification area, without a console (started by `pythonw`)."""
+    import logging
+
+    from finals_clipper.tray import run_tray
+
+    config_path: Path = args.config.resolve()
+    try:
+        config: AppConfig | None = load_config(config_path)
+    except ConfigError as exc:
+        print(f"warning: no live detector until the config is fixed ({exc})", file=sys.stderr)
+        config = None
+    if config is not None:
+        from finals_clipper.session import setup_logging
+
+        setup_logging(config.session.log_file)
+
+    def tray(base: str, status: StatusApp) -> None:
+        try:
+            run_tray(
+                base,
+                status.status_payload,
+                config_path=config_path,
+                clip_dir=status.output_dir,
+            )
+        except Exception:
+            logging.getLogger("finals_clipper").exception("the tray icon failed")
+            raise
+
+    return run_app(config_path, config, open_browser=False, foreground=tray)
+
+
+def cmd_autostart(args: argparse.Namespace) -> int:
+    from finals_clipper import autostart
+
+    if args.action == "on":
+        link = autostart.enable(args.config.resolve())
+        program, rest, _ = autostart.launch_command(args.config.resolve())
+        print(f"starts with Windows: {link}\n  runs {program} {' '.join(rest)}")
+    elif args.action == "off":
+        print("removed" if autostart.disable() else "was not on")
+    else:
+        link = autostart.shortcut_path()
+        print(f"on: {link}" if autostart.is_enabled() else "off")
     return 0
 
 
@@ -422,9 +507,15 @@ def cmd_session(args: argparse.Namespace) -> int:
     import logging
     import threading
 
+    from finals_clipper.filelock import FileLock
     from finals_clipper.session import SessionRunner, setup_logging
 
     config = load_config(args.config)
+    lock = FileLock(config.session.log_file.parent / APP_LOCK)
+    if not lock.acquire():
+        print(f"Finals Clipper is already running: {lock.read().strip() or 'elsewhere'}")
+        return 1
+    lock.write("session (no page)")
     setup_logging(config.session.log_file)
     console = logging.StreamHandler(sys.stdout)
     console.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
@@ -441,6 +532,7 @@ def cmd_session(args: argparse.Namespace) -> int:
     finally:
         runner.stop()
         runner.processor.wait(timeout=3600)
+        lock.release()
     return 0
 
 

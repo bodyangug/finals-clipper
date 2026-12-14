@@ -12,20 +12,19 @@ it was, and marked all the same.
 
 from __future__ import annotations
 
-import contextlib
 import logging
-import os
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from finals_clipper.filelock import FileLock
 from finals_clipper.media import MediaError, Runner, find_tool, probe
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from finals_clipper.config import ClipEncode
@@ -148,36 +147,8 @@ _ONE_PASS = threading.Lock()  # one pass at a time in this process...
 LOCK_FILE = ".encoding.lock"  # ...and across processes (the app and `compress`), per folder
 
 
-@contextlib.contextmanager
-def _folder_lock(folder: Path) -> Iterator[bool]:
-    """True if no other process encodes this folder; the OS lets go if the process dies."""
-    folder.mkdir(parents=True, exist_ok=True)
-    fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT)
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            try:
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            except OSError:
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                yield False
-                return
-            yield True
-    finally:
-        os.close(fd)
+def _folder_lock(folder: Path) -> FileLock:
+    return FileLock(folder / LOCK_FILE)
 
 
 def encode_pending(

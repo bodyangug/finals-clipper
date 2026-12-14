@@ -160,6 +160,25 @@ view. The status page is read-only, with a traffic light per part:
 The preview of your screen stays on this machine: the page only listens on 127.0.0.1 and
 nothing is saved. `--video` feeds the detector from a recording at real speed instead.
 
+### In the tray, starting with Windows
+
+```powershell
+uv run finals-clipper autostart on    # a shortcut in the Startup folder; off / status
+uv run finals-clipper tray            # the same app, in the notification area
+```
+
+`tray` runs the app with no page opened: an icon in the notification area whose dot shows
+what it does (grey: no game; blue: the game is on; red: a match is being clipped; orange:
+look at the status page) and whose tooltip is the session's summary. Its menu opens the
+status page, the recordings and the clips, opens the clip folder, turns **Запускать с
+Windows** on and off, and quits. The Startup shortcut runs `pythonw -m finals_clipper
+--config <this config> tray`, so no console window opens at sign-in; `OBS_WS_PASSWORD` must
+then be a user environment variable, not one set in a terminal.
+
+Only one app runs per user while session mode is on (`logs/app.lock`): starting a second
+one (`ui`, `tray` or `session`) opens the first one's page instead, so two apps never fight
+over OBS.
+
 ## Session mode: record every game, clips after it
 
 Turn it on in `config.toml` (`[session] enabled = true`), then keep the app running

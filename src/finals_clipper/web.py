@@ -12,6 +12,7 @@ Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the rec
 from __future__ import annotations
 
 import json
+import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,7 @@ from finals_clipper.review.server import CHUNK, MAX_BODY, VIDEO_TYPES, ApiError,
 from finals_clipper.ui.server import CLIP_TYPES, NotFoundError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from finals_clipper.review.server import LibraryApp
@@ -293,11 +295,20 @@ def serve(
     port: int = 0,
     open_browser: bool = True,
     open_path: str = "/",
+    on_ready: Callable[[str], None] | None = None,
+    foreground: Callable[[str], None] | None = None,
 ) -> None:
-    """Serve until Ctrl+C, running the live detector meanwhile; opens `open_path` in a browser."""
+    """Serve until Ctrl+C, running the live detector meanwhile; opens `open_path` in a browser.
+
+    `on_ready(base)` is told the address once the server listens. With `foreground`, the
+    server runs on a thread of its own and `foreground(base)` holds this one (the tray
+    icon): when it returns, the app stops.
+    """
     server = start_server(app, status, port)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"Finals Clipper: {base}/  (Ctrl+C to stop)", flush=True)
+    if on_ready is not None:
+        on_ready(base)
     live = status.live if status else None
     session = status.session if status else None
     if live is not None:
@@ -307,7 +318,13 @@ def serve(
     if open_browser:
         webbrowser.open(base + open_path)
     try:
-        server.serve_forever()
+        if foreground is None:
+            server.serve_forever()
+        else:
+            thread = threading.Thread(target=server.serve_forever, name="web", daemon=True)
+            thread.start()
+            foreground(base)
+            server.shutdown()
     except KeyboardInterrupt:
         pass
     finally:
