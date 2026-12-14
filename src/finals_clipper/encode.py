@@ -12,7 +12,9 @@ it was, and marked all the same.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -23,7 +25,7 @@ from finals_clipper.media import MediaError, Runner, find_tool, probe
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
 
     from finals_clipper.config import ClipEncode
@@ -142,7 +144,40 @@ def pending_clips(output_dir: Path) -> list[tuple[Path, ClipSidecar]]:
     ]
 
 
-_ONE_PASS = threading.Lock()  # the app and the CLI may both start one: never two at once
+_ONE_PASS = threading.Lock()  # one pass at a time in this process...
+LOCK_FILE = ".encoding.lock"  # ...and across processes (the app and `compress`), per folder
+
+
+@contextlib.contextmanager
+def _folder_lock(folder: Path) -> Iterator[bool]:
+    """True if no other process encodes this folder; the OS lets go if the process dies."""
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            yield True
+    finally:
+        os.close(fd)
 
 
 def encode_pending(
@@ -160,32 +195,44 @@ def encode_pending(
     if not _ONE_PASS.acquire(blocking=False):
         return None
     try:
-        todo = pending_clips(output_dir)
-        for i, (sidecar_path, sidecar) in enumerate(todo):
-            if stop():
-                done.stopped = True
-                log.info("clip encoding stopped: the game started; %d left", len(todo) - i)
-                break
-            if progress is not None:
-                progress(i, len(todo))
-            clip = sidecar_path.parent / sidecar.clip
-            try:
-                result = encode(clip, sidecar_path, sidecar, enc)
-            except (MediaError, OSError) as exc:
-                done.failed += 1
-                log.warning("clip not encoded: %s", exc)
-                continue
-            done.before += result.before
-            done.after += result.after
-            if result.kept:
-                done.kept += 1
-            else:
-                done.encoded += 1
-        if todo:
-            log.info(
-                "clips encoded with %s: %d, kept as cut: %d, failed: %d; %.1f GB freed",
-                enc.label, done.encoded, done.kept, done.failed, done.saved_bytes / 1024**3,
-            )  # fmt: skip
-        return done
+        with _folder_lock(output_dir) as mine:
+            return _encode_all(output_dir, enc, stop, progress, encode) if mine else None
     finally:
         _ONE_PASS.release()
+
+
+def _encode_all(
+    output_dir: Path,
+    enc: ClipEncode,
+    stop: Callable[[], bool],
+    progress: Callable[[int, int], None] | None,
+    encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded],
+) -> EncodePass:
+    done = EncodePass()
+    todo = pending_clips(output_dir)
+    for i, (sidecar_path, sidecar) in enumerate(todo):
+        if stop():
+            done.stopped = True
+            log.info("clip encoding stopped: the game started; %d left", len(todo) - i)
+            break
+        if progress is not None:
+            progress(i, len(todo))
+        clip = sidecar_path.parent / sidecar.clip
+        try:
+            result = encode(clip, sidecar_path, sidecar, enc)
+        except (MediaError, OSError) as exc:
+            done.failed += 1
+            log.warning("clip not encoded: %s", exc)
+            continue
+        done.before += result.before
+        done.after += result.after
+        if result.kept:
+            done.kept += 1
+        else:
+            done.encoded += 1
+    if todo:
+        log.info(
+            "clips encoded with %s: %d, kept as cut: %d, failed: %d; %.1f GB freed",
+            enc.label, done.encoded, done.kept, done.failed, done.saved_bytes / 1024**3,
+        )  # fmt: skip
+    return done

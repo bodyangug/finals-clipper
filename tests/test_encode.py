@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -122,3 +123,23 @@ def test_a_real_clip_gets_smaller_and_keeps_its_length(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.iterdir()] == ["clip.json", "clip.mp4"]  # no leftovers
     [(_, marked)] = list(read_sidecars(tmp_path))
     assert marked.encoded == "av1_nvenc cq34" and marked.original_bytes == result.before
+
+
+def test_one_pass_per_folder_across_processes(tmp_path: Path) -> None:
+    make_clip(tmp_path, "clip.mp4")
+    script = (
+        "import sys, time\nfrom pathlib import Path\n"
+        "from finals_clipper.encode import _folder_lock\n"
+        "with _folder_lock(Path(sys.argv[1])) as mine:\n"
+        "    print(mine, flush=True); time.sleep(3)\n"
+    )
+    other = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, text=True
+    )
+    assert other.stdout is not None and other.stdout.readline().strip() == "True"
+    try:
+        assert encode_pending(tmp_path, AV1, encode=fake_encode(lambda b: b // 5)) is None
+    finally:
+        other.wait()
+    done = encode_pending(tmp_path, AV1, encode=fake_encode(lambda b: b // 5))
+    assert done is not None and done.encoded == 1  # the other process let go

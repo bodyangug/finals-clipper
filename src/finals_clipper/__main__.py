@@ -17,7 +17,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from finals_clipper.config import AppConfig, ConfigError, Roi, load_config
 from finals_clipper.events import EventType
@@ -25,6 +25,7 @@ from finals_clipper.events import EventType
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from finals_clipper.media import VideoInfo
     from finals_clipper.ui.live import FrameSource
 
 
@@ -334,6 +335,18 @@ def cmd_process(args: argparse.Namespace) -> int:
         raise ValueError(f"video not found: {video}")
     config = load_config(args.config)
     out: Path = (args.out.resolve() if args.out else None) or config.clip.output_dir
+
+    def keep_scan(info: VideoInfo, tracks: dict[EventType, Any], fps: float) -> None:
+        """As session mode does: the recording's moments can be checked without a new scan."""
+        from finals_clipper.review.library import save_scan
+
+        if args.dry_run or args.event:
+            return  # a partial scan would hide the other event types' moments
+        try:
+            save_scan(video, info, tracks, config, fps=fps)
+        except Exception as exc:  # the clips matter more
+            print(f"warning: the scan was not saved for review: {exc}", file=sys.stderr)
+
     try:
         result = process_recording(
             video,
@@ -341,9 +354,10 @@ def cmd_process(args: argparse.Namespace) -> int:
             output_dir=out,
             kinds=args.event,
             fps=args.fps,
-            hwaccel=args.hwaccel,
+            hwaccel=args.hwaccel or config.review.hwaccel,
             dry_run=args.dry_run,
             progress=ProgressPrinter(),
+            on_scored=keep_scan,
         )
     except MediaError as exc:
         raise ValueError(str(exc)) from exc
