@@ -113,6 +113,7 @@
   <h1 id="video-name">…</h1>
   <span class="muted" id="video-meta"></span>
   <span id="progress"></span>
+  <button id="rename-rec" title="Переименовать файл записи вместе с разметкой; клипы останутся привязаны">Переименовать</button>
   <button id="delete-rec" title="Удалить файл записи. Разметка, если она есть, останется.">Удалить запись</button>
 </header>
 
@@ -575,8 +576,33 @@ $("delete-rec").onclick = async () => {
   const size = rec.size ? ` (${(rec.size / 1e9).toFixed(1)} ГБ)` : "";
   const note = answered ? "Разметка останется: она нужна для оценки детектора." : "Скан удалится вместе с записью.";
   if (!confirm(`Удалить запись ${rec.name}${size} насовсем? Клипы из неё останутся. ${note}`)) return;
-  try { await api("DELETE", `/api/rec?${Q}`); } catch (e) { toast(e.message); return; }
+  await letGoOfVideo();
+  try { await api("DELETE", `/api/rec?${Q}`); } catch (e) { toast(e.message); restoreVideo(); return; }
   location.href = "/records";
+};
+// The server cannot rename or delete the file while it streams it to the player.
+let resumeAt = 0;
+async function letGoOfVideo() {
+  const v = $("video");
+  resumeAt = v.currentTime || 0;
+  v.pause(); v.removeAttribute("src"); v.load();
+  await new Promise((r) => setTimeout(r, 250));
+}
+function restoreVideo() {
+  const v = $("video");
+  v.src = `/video?${Q}`;
+  v.addEventListener("loadedmetadata", () => { v.currentTime = resumeAt; }, { once: true });
+}
+$("rename-rec").onclick = async () => {
+  if (!rec) return;
+  const stem = rec.name.replace(/\.[^.]+$/, "");
+  const name = prompt("Новое имя записи (файл переименуется вместе с разметкой; клипы останутся привязаны):", stem);
+  if (name === null || name.trim() === "" || name.trim() === stem) return;
+  await letGoOfVideo();
+  let done;
+  try { done = await api("POST", `/api/rec/rename?${Q}`, { name }); }
+  catch (e) { toast(e.message); restoreVideo(); return; }
+  location.replace(`/rec?r=${encodeURIComponent(done.key)}&t=${(resumeAt + 3).toFixed(1)}`);
 };
 async function load() {
   try {

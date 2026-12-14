@@ -54,6 +54,8 @@
   .badge.expire { color: var(--muted); }
   .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
   .actions .open { margin-left: auto; }
+  .actions .icon { padding: 5px 8px; }
+  .actions .icon.bad:hover { background: var(--bad); }
   button, a.btn { font: inherit; color: var(--text); background: #262a32;
                   border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px;
                   cursor: pointer; text-decoration: none; display: inline-block; }
@@ -209,7 +211,10 @@ function actions(r) {
       `title="Пересобрать файл без перекодирования. Оригинал переедет в папку broken рядом с записью.">Починить</button>`
     : "";
   const open = `<a class="btn open ${scanned ? "primary" : ""}" href="/rec?r=${encodeURIComponent(r.key)}">Открыть</a>`;
-  return repair + scan + open;
+  const locked = busy || r.writing ? "disabled" : "";
+  const edit = `<button class="icon" data-act="rename" data-key="${esc(r.key)}" ${locked} title="Переименовать запись">✎</button>` +
+    `<button class="icon bad" data-act="delete" data-key="${esc(r.key)}" ${locked} title="Удалить запись">🗑</button>`;
+  return repair + scan + open + edit;
 }
 function tile(r) {
   const el = document.createElement("div");
@@ -294,9 +299,28 @@ $("toolbar").addEventListener("click", async (ev) => {
   if (failed) toast(`Не поставлено в очередь: ${failed}`);
   refresh();
 });
+async function renameRecording(r) {
+  const stem = r.name.replace(/\.[^.]+$/, "");
+  const name = prompt("Новое имя записи (файл переименуется вместе с разметкой; клипы останутся привязаны):", stem);
+  if (name === null || name.trim() === "" || name.trim() === stem) return;
+  try { await api("POST", `/api/rec/rename?r=${encodeURIComponent(r.key)}`, { name }); }
+  catch (e) { toast(e.message); }
+  refresh();
+}
+async function deleteRecording(r) {
+  const answered = Object.values(r.kinds).some((s) => s.reviewed || s.missed);
+  const note = answered ? "Разметка останется: она нужна для оценки детектора." : "Скан удалится вместе с записью.";
+  if (!confirm(`Удалить запись ${r.name} (${gb(r.size)}) насовсем? Клипы из неё останутся. ${note}`)) return;
+  try { await api("DELETE", `/api/rec?r=${encodeURIComponent(r.key)}`); }
+  catch (e) { toast(e.message); }
+  refresh();
+}
 $("grid").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
+  const r = rows.find((x) => x.key === b.dataset.key);
+  if (b.dataset.act === "rename") { if (r) renameRecording(r); return; }
+  if (b.dataset.act === "delete") { if (r) deleteRecording(r); return; }
   if (b.dataset.act === "repair" && !confirm("Пересобрать файл? Оригинал переедет в папку broken рядом с записью; удалите его сами, когда убедитесь, что всё в порядке.")) return;
   b.disabled = true;
   try { await api("POST", `/api/${b.dataset.act}?r=${encodeURIComponent(b.dataset.key)}`); }

@@ -73,6 +73,11 @@
   .dot.elimination { background: var(--accent); } .dot.assist { background: var(--assist); }
   .dot.revive { background: var(--revive); }
   .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shot .acts { position: absolute; right: 6px; top: 6px; display: none; gap: 4px; }
+  .card:hover .shot .acts { display: flex; }
+  .shot .acts button { padding: 1px 7px; background: rgba(0,0,0,.75); border-color: #3a414d; font-size: 13px; }
+  .shot .acts button:hover { background: #2f3540; }
+  .shot .acts button.bad:hover { background: var(--bad); }
   .empty { padding: 50px 20px; text-align: center; color: var(--muted); grid-column: 1 / -1; }
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
            background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
@@ -94,6 +99,7 @@
       <div class="nav">
         <button id="prev">← Пред.</button><button id="next">След. →</button>
         <a class="btn" id="p-source" style="margin-left:auto">В записи</a>
+        <button id="rename" title="Дать клипу своё имя (файл переименуется)">Переименовать</button>
         <button id="delete" title="Удалить файл клипа насовсем">Удалить</button>
       </div>
       <div class="keys"><kbd>←</kbd> <kbd>→</kbd> соседний клип · <kbd>Пробел</kbd> пауза · <kbd>Esc</kbd> закрыть</div>
@@ -147,6 +153,7 @@ function when(iso) {
          d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
 function title(c) {
+  if (c.title) return c.title;
   const k = c.counts.elimination || 0;
   if (k >= 2) return MULTI[k] || `${k} ${plural(k, FORMS.elimination)}`;
   const parts = ORDER.filter((x) => c.counts[x]).map((x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`);
@@ -208,7 +215,8 @@ function render() {
   grid.innerHTML = shown.map((c, i) => `
     <div class="card ${c === keep ? "sel" : ""}" data-i="${i}">
       <div class="shot"><video muted playsinline data-src="${clipUrl(c)}#t=${firstEvent(c) + 0.6}"></video>
-        <span class="pts">${c.score}</span><span class="dur">${fmt(c.duration_s)}</span></div>
+        <span class="pts">${c.score}</span><span class="dur">${fmt(c.duration_s)}</span>
+        <span class="acts"><button data-act="rename" title="Переименовать">✎</button><button data-act="delete" class="bad" title="Удалить">🗑</button></span></div>
       <div class="meta"><div class="what">${esc(title(c))}</div>
         <div class="sub">${counts(c)}</div>
         <div class="sub">${when(c.recorded_at)} · ${esc(c.source)}</div></div>
@@ -255,7 +263,12 @@ $("toolbar").addEventListener("click", (ev) => {
 });
 $("grid").addEventListener("click", (ev) => {
   const card = ev.target.closest(".card");
-  if (card) open(Number(card.dataset.i));
+  if (!card) return;
+  const act = ev.target.closest("[data-act]");
+  const c = shown[Number(card.dataset.i)];
+  if (act?.dataset.act === "rename") renameClip(c);
+  else if (act?.dataset.act === "delete") deleteClip(c);
+  else open(Number(card.dataset.i));
 });
 $("p-events").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-t]");
@@ -264,23 +277,51 @@ $("p-events").addEventListener("click", (ev) => {
   v.currentTime = Math.max(0, Number(b.dataset.t) - 2);
   v.play().catch(() => {});
 });
-$("delete").onclick = async () => {
-  const c = all[current];
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+// The server cannot rename or delete a file it is still streaming to a <video>: stop them.
+async function letGo(c) {
+  const playing = all[current] === c;
+  if (playing) { const v = $("video"); v.pause(); v.removeAttribute("src"); v.load(); }
+  const card = $("grid").querySelector(`.card[data-i="${shown.indexOf(c)}"] video`);
+  if (card) { card.removeAttribute("src"); card.load(); }
+  await new Promise((r) => setTimeout(r, 250));
+  return playing;
+}
+async function deleteClip(c) {
   if (!c || !confirm(`Удалить клип «${title(c)}» (${c.name})? Файл удаляется насовсем.`)) return;
-  const i = index();
-  const v = $("video"); v.pause(); v.removeAttribute("src"); v.load();  // let go of the file
-  try {
-    const res = await fetch(`/api/clip?c=${encodeURIComponent(c.file)}`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
-  } catch (e) { toast(e.message); return; }
-  all.splice(current, 1); current = -1;
+  const i = shown.indexOf(c), playing = await letGo(c);
+  try { await api("DELETE", `/api/clip?c=${encodeURIComponent(c.file)}`); }
+  catch (e) { toast(e.message); if (playing) open(i, false); return; }
+  all.splice(all.indexOf(c), 1);
+  if (playing) current = -1;
   render();
-  if (shown.length) open(Math.min(i, shown.length - 1), false);
-  else $("player").classList.remove("on");
+  if (playing) {
+    if (shown.length) open(Math.min(i, shown.length - 1), false);
+    else $("player").classList.remove("on");
+  }
   load();
-};
+}
+async function renameClip(c) {
+  if (!c) return;
+  const stem = c.name.replace(/\.[^.]+$/, "");
+  const name = prompt("Новое имя клипа (файл переименуется):", c.title || stem);
+  if (name === null || name.trim() === "" || name.trim() === stem) return;
+  const playing = await letGo(c);
+  try {
+    const done = await api("POST", `/api/clip/rename?c=${encodeURIComponent(c.file)}`, { name });
+    Object.assign(c, { file: done.file, name: done.name, title: done.title });
+  } catch (e) { toast(e.message); }
+  render();
+  if (playing) open(shown.indexOf(c), false);
+}
+$("rename").onclick = () => renameClip(all[current]);
+$("delete").onclick = () => deleteClip(all[current]);
 $("prev").onclick = () => open(index() - 1);
 $("next").onclick = () => open(index() + 1);
 $("video").addEventListener("ended", () => { if (index() < shown.length - 1) open(index() + 1); });

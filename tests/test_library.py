@@ -373,3 +373,88 @@ def test_preview_frame_is_the_surest_own_kill_and_cached(tmp_path: Path) -> None
     off = Library([tmp_path], lambda: config, prober=lambda p, **_: info())
     with pytest.raises(MediaError):
         off.thumbnail(video)
+
+
+def _session(video: Path, kind: EventType) -> None:
+    s = ReviewSession.model_validate(
+        {
+            "created_at": "2026-12-12T10:00:00",
+            "video": {"path": str(video), "width": 1280, "height": 720,
+                      "duration_s": 60, "fps": 30, "codec": "h264"},
+            "settings": {"event": kind.value, "roi": {"x": 0.4, "y": 0.5, "w": 0.2, "h": 0.1},
+                         "region_px": [512, 360, 768, 432], "templates": [],
+                         "candidate_threshold": 0.6, "working_threshold": 0.8,
+                         "consecutive_frames": 2, "cooldown_s": 1.2, "fps": 30,
+                         "pre_roll_s": 8, "post_roll_s": 4, "max_extension_s": 10},
+        }
+    )  # fmt: skip
+    out = review_dir_for(video, kind)
+    out.mkdir(exist_ok=True)
+    s.save(out / SESSION_FILE)
+
+
+def test_a_renamed_recording_keeps_its_scans_labels_and_clips(tmp_path: Path) -> None:
+    from test_process import write_clip
+
+    from finals_clipper.process import ClipSidecar
+
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    video = rec / "2026-12-14 15-30-00.mkv"
+    video.write_bytes(b"match")
+    (rec / "other.mkv").write_bytes(b"another")
+    _session(video, ELIM)
+    _session(video, ASSIST)
+    out = tmp_path / "clips"
+    clip = write_clip(out / "2026-12-14", "c1", 10, datetime(2026, 12, 14, 15, 31))
+    sidecar = ClipSidecar.model_validate_json(clip.with_suffix(".json").read_bytes())
+    sidecar.model_copy(update={"source": str(video)}).save(clip.with_suffix(".json"))
+    lib = Library([rec], lambda: bare_config(tmp_path), prober=lambda p, **_: info(),
+                  clock=lambda: LATER, output_dir=out)  # fmt: skip
+
+    for bad, why in [("", "пустое"), ("a/b", "нельзя"), ("con", "занято"), ("other", "уже есть")]:
+        with pytest.raises(ValueError, match=why):
+            lib.rename_recording(video, bad)
+
+    target = lib.rename_recording(video, "  Тройной на мосту.mkv ")
+    assert target == rec / "Тройной на мосту.mkv" and target.read_bytes() == b"match"
+    assert not video.exists() and not review_dir_for(video, ELIM).exists()
+    for kind in (ELIM, ASSIST):
+        session = ReviewSession.load(review_dir_for(target, kind) / SESSION_FILE)
+        assert session.video.path == str(target)  # a rescan finds its earlier answers
+    assert review_dir_for(target, ELIM).is_dir() and review_dir_for(target, ASSIST).is_dir()
+    [entry] = lib.clips(target)  # the clip still points at its recording
+    assert entry["name"] == "c1.mp4"
+    assert lib.rename_recording(target, "Тройной на мосту") == target  # same name: nothing to do
+
+
+def test_a_renamed_clip_keeps_its_sidecar_and_shows_its_new_name(tmp_path: Path) -> None:
+    from test_process import write_clip
+
+    from finals_clipper.encode import folder_lock
+
+    out = tmp_path / "clips"
+    write_clip(out / "2026-12-14", "15-32-45_elim-x1_s10", 10, datetime(2026, 12, 14, 15, 32))
+    write_clip(out / "2026-12-14", "taken", 5, datetime(2026, 12, 14, 15, 40))
+    lib = Library([tmp_path], lambda: bare_config(tmp_path), output_dir=out)
+    file = "2026-12-14/15-32-45_elim-x1_s10.mp4"
+
+    with pytest.raises(ValueError, match="уже есть"):
+        lib.rename_clip(file, "taken")
+    with pytest.raises(ValueError, match="нельзя"):
+        lib.rename_clip(file, 'what?"')
+    done = lib.rename_clip(file, "Эйс с крыши.mp4")
+    assert done == {"file": "2026-12-14/Эйс с крыши.mp4", "name": "Эйс с крыши.mp4",
+                    "title": "Эйс с крыши"}  # fmt: skip
+    titles = {c["name"]: c["title"] for c in lib.all_clips()["clips"]}
+    assert titles == {"Эйс с крыши.mp4": "Эйс с крыши", "taken.mp4": None}
+    assert not (out / "2026-12-14" / "15-32-45_elim-x1_s10.json").exists()
+
+    with folder_lock(out) as mine:  # a re-encoding pass: clips are rewritten by name
+        assert mine
+        with pytest.raises(ValueError, match="сжимаются"):
+            lib.rename_clip(done["file"], "later")
+        with pytest.raises(ValueError, match="сжимаются"):
+            lib.delete_clip(done["file"])
+    lib.delete_clip(done["file"])
+    assert [c["name"] for c in lib.all_clips()["clips"]] == ["taken.mp4"]

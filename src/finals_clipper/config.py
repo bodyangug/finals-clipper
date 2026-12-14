@@ -137,6 +137,9 @@ class ClipConfig(_Model):
     # pre roll + this + post roll fits OBS's replay buffer (90 s).
     live_chain_s: Seconds = 40.0
     encode: ClipEncode = Field(default_factory=ClipEncode)
+    # Live mode: a short chime when a clip is saved; sound_file: a WAV to play instead.
+    sound: bool = True
+    sound_file: Path | None = None
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
     merge_gap_s: Seconds = 15.0

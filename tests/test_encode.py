@@ -129,8 +129,8 @@ def test_one_pass_per_folder_across_processes(tmp_path: Path) -> None:
     make_clip(tmp_path, "clip.mp4")
     script = (
         "import sys, time\nfrom pathlib import Path\n"
-        "from finals_clipper.encode import _folder_lock\n"
-        "with _folder_lock(Path(sys.argv[1])) as mine:\n"
+        "from finals_clipper.encode import folder_lock\n"
+        "with folder_lock(Path(sys.argv[1])) as mine:\n"
         "    print(mine, flush=True); time.sleep(3)\n"
     )
     other = subprocess.Popen(

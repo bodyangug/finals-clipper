@@ -131,3 +131,29 @@ def test_a_buffer_that_cannot_be_cut_is_kept_whole(tmp_path: Path) -> None:
     [entry] = clipper.snapshot()["saved"]
     assert entry["clips"] == ["Replay 1.mkv"]
     assert (tmp_path / "clips" / "2026-12-13" / "Replay 1.mkv").exists()
+
+
+def test_a_saved_clip_chimes_and_a_dry_run_does_not(tmp_path: Path) -> None:
+    chimes: list[str] = []
+    clipper, now, _, _ = make(tmp_path, on_saved=lambda: chimes.append("ding"))
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    clipper.disarm()
+    assert chimes == ["ding"]
+
+    quiet, now, _, _ = make(tmp_path, dry_run=True, on_saved=lambda: chimes.append("dry"))
+    quiet.arm()
+    quiet.on_event(event(ELIM, now.wall))
+    quiet.disarm()
+    assert chimes == ["ding"]
+
+
+def test_the_chime_is_a_short_wav() -> None:
+    import io
+    import wave
+
+    from finals_clipper.sound import chime
+
+    with wave.open(io.BytesIO(chime())) as wav:
+        seconds = wav.getnframes() / wav.getframerate()
+        assert wav.getnchannels() == 1 and 0.1 < seconds < 0.5

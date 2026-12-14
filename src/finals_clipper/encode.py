@@ -147,7 +147,7 @@ _ONE_PASS = threading.Lock()  # one pass at a time in this process...
 LOCK_FILE = ".encoding.lock"  # ...and across processes (the app and `compress`), per folder
 
 
-def _folder_lock(folder: Path) -> FileLock:
+def folder_lock(folder: Path) -> FileLock:
     return FileLock(folder / LOCK_FILE)
 
 
@@ -166,7 +166,7 @@ def encode_pending(
     if not _ONE_PASS.acquire(blocking=False):
         return None
     try:
-        with _folder_lock(output_dir) as mine:
+        with folder_lock(output_dir) as mine:
             return _encode_all(output_dir, enc, stop, progress, encode) if mine else None
     finally:
         _ONE_PASS.release()

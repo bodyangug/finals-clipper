@@ -84,6 +84,7 @@ class ClipSidecar(BaseModel):
     # Set once the clip was re-encoded (`encode.py`), e.g. "av1_nvenc cq34"; None: as cut.
     encoded: str | None = None
     original_bytes: int | None = None  # its size as cut, before re-encoding
+    title: str | None = None  # the name it was given by hand (renamed); None: as cut
 
     def save(self, path: Path) -> None:
         tmp = path.with_name(path.name + ".tmp")

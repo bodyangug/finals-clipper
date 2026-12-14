@@ -180,6 +180,10 @@ def make_handler(
             elif path == "/api/missed":
                 review = app.review(self._arg(q, "r"), self._arg(q, "kind"))
                 self._json(review.add_missed(body))
+            elif path == "/api/clip/rename":
+                self._json(app.rename_clip(self._arg(q, "c"), body))
+            elif path == "/api/rec/rename":
+                self._json(app.rename_recording(self._arg(q, "r"), body))
             else:
                 raise ApiError(HTTPStatus.NOT_FOUND, "not found")
 

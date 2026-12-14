@@ -136,7 +136,9 @@ page), **Записи** (the recordings dashboard, see above; `finals-clipper re
 app there) and **Клипы**: every clip in `clip.output_dir`, best or newest first, filtered by
 multi-kills, kills, assists or revives, with a player (← → for the neighbouring clip, the
 next one plays when a clip ends), its events to jump to, a link to its place in the
-recording, and **Удалить** for a clip you do not want. On the recording pages the top bar keeps the game, OBS and detector lights in
+recording, and **Переименовать** / **Удалить** (also ✎ / 🗑 on a card under the mouse). A
+renamed clip keeps its sidecar and shows its new name as its title; both wait while the clips
+are being re-encoded, which rewrites them by name. On the recording pages the top bar keeps the game, OBS and detector lights in
 view. The status page is read-only, with a traffic light per part:
 
 - **Game**: is the game running (`Discovery-d.exe`; `Discovery.exe` is only its launcher), its window, image size, fullscreen or windowed,
@@ -229,7 +231,8 @@ event so it fits the buffer. Once nothing more can join (`merge_gap_s` after the
 the buffer is saved, the clip
 window is cut out of the saved file without re-encoding (same name, score and sidecar as
 clips cut from recordings) and the saved buffer is deleted. When the match ends, what still
-waits is saved at once. If a saved buffer cannot be cut it is kept whole. `dry_run = true`
+waits is saved at once. A saved clip plays a short chime (`[clip] sound = false` turns it
+off, `sound_file` plays a WAV of your own). If a saved buffer cannot be cut it is kept whole. `dry_run = true`
 only logs the clips it would save. The status page's **Session** card shows the buffer and
 the clips saved. Without recordings there is nothing to review: use `mode = "record"` for
 that.
@@ -258,7 +261,9 @@ neither is ever deleted on its own; nor is one changed within the last hour. The
 runs after each session's cutting, when the app starts, and with `finals-clipper prune`
 (`--dry-run` lists first). On the recordings page a tile shows the day its recording goes
 (answer one moment to keep it), the summary shows the space recordings take and what is
-left, and a recording's page has **Удалить запись** (its review stays if it has answers).
+left, and a recording's page and tile have **Переименовать** and **Удалить запись** (its
+review stays if it has answers). A renamed recording takes its scans and answers along, and
+its clips keep their link to it.
 
 ## Development
 

@@ -11,6 +11,7 @@ for progress.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import queue
 import shutil
@@ -24,7 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
+from finals_clipper.encode import folder_lock
+from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, probe, remux, render_thumbnail
+from finals_clipper.naming import clean_stem, free_name, move, remove
 from finals_clipper.process import (
     ClipSidecar,
     clips_from,
@@ -45,13 +49,12 @@ from finals_clipper.review.store import (
 from finals_clipper.storage import VIDEO_SUFFIXES, delete_recording, review_state
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     import numpy as np
     from numpy.typing import NDArray
 
     from finals_clipper.config import AppConfig
-    from finals_clipper.events import EventType
     from finals_clipper.media import VideoInfo
     from finals_clipper.process import ClipResult
 
@@ -381,6 +384,7 @@ class Library:
                 {
                     "file": clip.relative_to(out).as_posix(),
                     "name": clip.name,
+                    "title": sidecar.title,
                     "score": sidecar.score,
                     "counts": {kind.value: n for kind, n in sidecar.counts.items()},
                     "start_s": sidecar.source_start_s,
@@ -416,6 +420,7 @@ class Library:
                 {
                     "file": clip.relative_to(out).as_posix(),
                     "name": clip.name,
+                    "title": sidecar.title,
                     "score": sidecar.score,
                     "counts": {kind.value: n for kind, n in sidecar.counts.items()},
                     "recorded_at": sidecar.recorded_at.isoformat(timespec="seconds"),
@@ -452,10 +457,46 @@ class Library:
         return clip
 
     def delete_clip(self, file: str) -> None:
-        """Delete a clip and its sidecar (what `prune` does to low-scoring ones)."""
+        """Delete a clip and its sidecar (what `prune` does to low-scoring ones).
+
+        ValueError while the clips are being re-encoded (`encode.py`).
+        """
         clip = self.clip_in_folder(file)
-        clip.unlink()
-        clip.with_suffix(".json").unlink(missing_ok=True)
+        with self._clips_still():
+            remove(clip)
+            clip.with_suffix(".json").unlink(missing_ok=True)
+
+    def rename_clip(self, file: str, text: str) -> dict[str, Any]:
+        """Give a clip a name of one's own: the file and its sidecar are renamed, and the
+        sidecar keeps the name as the clip's title. ValueError for a bad or taken name."""
+        clip = self.clip_in_folder(file)
+        stem = clean_stem(text, clip.suffix)
+        target = clip.with_name(stem + clip.suffix)
+        sidecar_path, new_sidecar = clip.with_suffix(".json"), target.with_suffix(".json")
+        if not free_name(target, clip) or not free_name(new_sidecar, sidecar_path):
+            raise ValueError(f"клип {target.name} уже есть")
+        with self._clips_still():
+            sidecar = ClipSidecar.model_validate_json(sidecar_path.read_bytes())
+            if target != clip:
+                move(clip, target)
+            renamed = sidecar.model_copy(update={"clip": target.name, "title": stem})
+            try:
+                renamed.save(new_sidecar)
+            except OSError:
+                move(target, clip)  # the clip without its sidecar would drop out of the list
+                raise
+            if new_sidecar.name != sidecar_path.name:
+                sidecar_path.unlink(missing_ok=True)
+        out = self.clip_dir()
+        return {"file": target.relative_to(out).as_posix(), "name": target.name, "title": stem}
+
+    @contextlib.contextmanager
+    def _clips_still(self) -> Iterator[None]:
+        """Hold the clip folder against a re-encoding pass, which rewrites clips by name."""
+        with folder_lock(self.clip_dir()) as mine:
+            if not mine:
+                raise ValueError("сейчас клипы сжимаются: попробуйте, когда сжатие закончится")
+            yield
 
     def clip_counts(self) -> dict[str, int]:
         """Clips per recording, keyed like `clips_from` compares paths; one pass over the folder."""
@@ -486,6 +527,55 @@ class Library:
         with self._lock:
             self._probes.pop(path, None)
         return {"deleted": path.name, "review_kept": reviewed}
+
+    def rename_recording(self, path: Path, text: str) -> Path:
+        """Rename a recording, with its scans and labels, and point its clips at the new name.
+
+        ValueError for a bad or taken name, while it is written, or while a job works on it.
+        """
+        if self.clock() - path.stat().st_mtime < WRITING_S:
+            raise ValueError("запись ещё идёт")
+        job = self.job(path)
+        if job is not None and job["state"] in ("queued", "running"):
+            raise ValueError("над записью сейчас идёт работа: дождитесь её конца")
+        target = path.with_name(clean_stem(text, path.suffix) + path.suffix)
+        if target == path:
+            return path
+        moves = [(path, target)] + [
+            (review_dir_for(path, kind), review_dir_for(target, kind))
+            for kind in EventType
+            if review_dir_for(path, kind).is_dir()
+        ]
+        for src, dest in moves:
+            if not free_name(dest, src):
+                raise ValueError(f"{dest.name} уже есть")
+        old_key = same_path(path)
+        done: list[tuple[Path, Path]] = []
+        try:
+            for src, dest in moves:
+                move(src, dest)
+                done.append((src, dest))
+        except OSError:
+            for src, dest in reversed(done):  # all or nothing
+                with contextlib.suppress(OSError):
+                    move(dest, src)
+            raise
+        for _, dest in moves[1:]:  # a rescan carries answers over by the video's path
+            file = dest / SESSION_FILE
+            with contextlib.suppress(OSError, ValueError):
+                session = ReviewSession.load(file)
+                video = session.video.model_copy(update={"path": str(target)})
+                session.model_copy(update={"video": video}).save(file)
+        with contextlib.suppress(Exception):  # a broken config: no clip folder to update
+            for sidecar_path, sidecar in read_sidecars(self.clip_dir()):
+                if same_path(Path(sidecar.source)) == old_key:
+                    sidecar.model_copy(update={"source": str(target)}).save(sidecar_path)
+        with self._lock:
+            self._probes.pop(path, None)
+            self._jobs.pop(path, None)
+        if self.on_change is not None:
+            self.on_change(path)
+        return target
 
     def disk(self) -> dict[str, Any]:
         """Space the recordings take, and what is left on their drives."""

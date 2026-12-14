@@ -124,6 +124,13 @@ class ReviewApp:
             return [m.model_dump(mode="json") for m in self.session.missed]
 
 
+def _name(body: dict[str, Any]) -> str:
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"name": "..."}')
+    return name
+
+
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     """Return the inclusive byte range to send, or None for the whole file.
 
@@ -247,9 +254,38 @@ class LibraryApp:
             self.library.delete_clip(file)
         except KeyError:
             raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
         except OSError as exc:  # open in a player, say
-            raise ApiError(HTTPStatus.CONFLICT, f"cannot delete: {exc.strerror or exc}") from None
+            raise ApiError(
+                HTTPStatus.CONFLICT, f"не удалось удалить: {exc.strerror or exc}"
+            ) from None
         return {"deleted": file}
+
+    def rename_clip(self, file: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self.library.rename_clip(file, _name(body))
+        except KeyError:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"no clip {file!r}") from None
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+        except OSError as exc:  # open in a player, say
+            raise ApiError(
+                HTTPStatus.CONFLICT, f"не удалось переименовать: {exc.strerror or exc}"
+            ) from None
+
+    def rename_recording(self, key: str, body: dict[str, Any]) -> dict[str, Any]:
+        path = self.recording(key)
+        try:
+            target = self.library.rename_recording(path, _name(body))
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+        except OSError as exc:
+            raise ApiError(
+                HTTPStatus.CONFLICT, f"не удалось переименовать: {exc.strerror or exc}"
+            ) from None
+        folder = key.partition("/")[0]
+        return {"key": f"{folder}/{target.name}", "name": target.name}
 
     def clip_file(self, key: str, file: str) -> Path:
         path = self.recording(key)

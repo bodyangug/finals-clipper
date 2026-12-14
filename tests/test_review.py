@@ -602,3 +602,18 @@ def test_scan_finds_popups(synthetic_video: tuple[Path, Path]) -> None:
     assert scores.size == pytest.approx(32 * 30, abs=2)
     assert float(scores[:60].max()) < 0.5  # before the first popup: background only
     assert ReviewSession.load(review_dir / SESSION_FILE) == session
+
+
+def test_renaming_a_recording_over_http(server: tuple[int, Path]) -> None:
+    port, review_dir = server
+    status, _, body = call(port, "POST", "/api/rec/rename?" + R, {"name": "a:b"})
+    assert status == 409 and "нельзя" in json.loads(body)["error"]
+    assert call(port, "POST", "/api/rec/rename?" + R, {"nope": 1})[0] == 400
+    done = call_json(port, "POST", "/api/rec/rename?" + R, {"name": "Финал"})
+    assert done == {"key": "0/Финал.mkv", "name": "Финал.mkv"}
+    assert not review_dir.exists() and (review_dir.parent / "Финал.elimination.review").is_dir()
+    from urllib.parse import quote
+
+    rec = call_json(port, "GET", "/api/rec?r=" + quote(done["key"]))
+    assert rec["name"] == "Финал.mkv" and "elimination" in rec["sessions"]
+    assert call(port, "POST", "/api/clip/rename?c=x.mp4", {"name": "y"})[0] == 404
