@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.detectors.player_state import DeathBar
+from finals_clipper.encode import EncodePass, encode_pending
 from finals_clipper.game import find_processes
 from finals_clipper.live_clip import LiveClipper
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, ObsRequestError, game_frame
@@ -330,6 +331,8 @@ class SessionProcessor:
         now: Callable[[], datetime] = datetime.now,
         hold: Callable[[], bool] = lambda: False,
         hold_poll_s: float = 5.0,
+        game: Callable[[], bool] = lambda: False,
+        encode: Callable[..., EncodePass | None] = encode_pending,
     ) -> None:
         self._config = config
         self._output_dir = output_dir
@@ -337,11 +340,16 @@ class SessionProcessor:
         self._hold = hold
         self._hold_poll_s = hold_poll_s
         self._holding = False
+        # Re-encoding clips only while the game is closed (`game()` false), whatever `hold` says.
+        self._game = game
+        self._encode = encode
+        self._encode_queued = False
+        self.encoded = EncodePass()  # every pass since the app started
         self._process = process
         self._save_scan = save_scan
         self._settle = settle
         self._now = now
-        self._queue: queue.Queue[Path] = queue.Queue()
+        self._queue: queue.Queue[Path | None] = queue.Queue()  # None: re-encode clips
         self._lock = threading.Lock()
         self._busy = _Progress()
         self._pending: list[str] = []
@@ -351,19 +359,31 @@ class SessionProcessor:
     def submit(self, path: Path) -> None:
         with self._lock:
             self._pending.append(path.name)
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(
-                    target=self._work, name="session-processor", daemon=True
-                )
-                self._thread.start()
+            self._ensure_thread()
         self._queue.put(path)
+
+    def submit_encode(self) -> None:
+        """Re-encode the clips not re-encoded yet, after what is queued; skipped in a game."""
+        with self._lock:
+            if self._encode_queued:
+                return
+            self._encode_queued = True
+            self._ensure_thread()
+        self._queue.put(None)
+
+    def _ensure_thread(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self._work, name="session-processor", daemon=True
+            )
+            self._thread.start()
 
     def wait(self, timeout: float = 60.0) -> None:
         """Block until every submitted recording is done (tests, the CLI on exit)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self._lock:
-                if not self._pending and not self._busy.recording:
+                if not self._pending and not self._busy.recording and not self._encode_queued:
                     return
             time.sleep(0.05)
         raise TimeoutError("session processing did not finish")
@@ -381,11 +401,19 @@ class SessionProcessor:
                 "queued": list(self._pending),
                 "waiting_for_game": self._holding,
                 "history": [_session_payload(s) for s in self.history[-5:]],
+                "encoded": {
+                    "clips": self.encoded.encoded,
+                    "failed": self.encoded.failed,
+                    "freed_gb": round(self.encoded.saved_bytes / GB, 1),
+                },
             }
 
     def _work(self) -> None:
         while True:
             path = self._queue.get()
+            if path is None:
+                self._encode_clips()
+                continue
             while self._hold():
                 with self._lock:
                     self._holding = True
@@ -404,6 +432,29 @@ class SessionProcessor:
                 )
             with self._lock:
                 self.history.append(result)
+                self._busy = _Progress()
+
+    def _encode_clips(self) -> None:
+        config = self._config()
+        try:
+            if self._game():
+                return  # the game's exit queues another pass
+            with self._lock:
+                self._busy = _Progress("клипы", "сжатие")
+            result = self._encode(
+                self._output_dir or config.clip.output_dir,
+                config.clip.encode,
+                stop=self._game,
+                progress=lambda i, n: self._report("сжатие", i, n),
+            )
+            if result is not None:
+                with self._lock:
+                    self.encoded.add(result)
+        except Exception:  # the worker must survive
+            log.exception("encoding clips failed")
+        finally:
+            with self._lock:
+                self._encode_queued = False
                 self._busy = _Progress()
 
     def _report(self, stage: str, done: float, total: float) -> None:
@@ -457,6 +508,7 @@ class SessionProcessor:
             ", recording deleted" if done.deleted else "",
             f", {done.old_recordings} old recordings deleted" if done.old_recordings else "",
         )
+        self.submit_encode()
         return done
 
 
@@ -553,8 +605,9 @@ class SessionRunner:
         s = config.session
         live = s.mode == "live"
         recorder = SessionRecorder(config.obs, ObsLauncher(config.obs.process), replay=live)
+        probe = game_probe(config.game.process_names)
         watcher = GameWatcher(
-            game_probe(config.game.process_names),
+            probe,
             start_after_s=s.start_after_s,
             stop_after_s=s.stop_after_s,
         )
@@ -566,6 +619,8 @@ class SessionRunner:
                 lambda: config,
                 output_dir=output_dir,
                 hold=(lambda: False) if s.process_during_game else (lambda: watcher.running),
+                # The process itself too: the watcher calls a game running only after a while.
+                game=lambda: watcher.running or probe(),
             ),
             hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
             dead=DeathBar.from_config(config.player_state).is_dead,
@@ -624,6 +679,7 @@ class SessionRunner:
         elif change == "exited":
             self._note("игра закрыта")
             self._finish_recording()
+            self.processor.submit_encode()  # clips cut in the game (live mode) and any left
             self.match.reset()
             with self._lock:
                 st.phase, st.error, st.retry_at, st.view = "idle", None, None, ""

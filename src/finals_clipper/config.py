@@ -112,6 +112,21 @@ class ClipWindow(_Model):
     post_roll_s: Seconds = 4.0
 
 
+class ClipEncode(_Model):
+    """Re-encoding cut clips (once the game is closed): a stream copy keeps OBS's bitrate."""
+
+    # "copy": clips stay as cut. An NVENC encoder: each clip is re-encoded with it.
+    codec: Literal["copy", "av1_nvenc", "hevc_nvenc", "h264_nvenc"] = "copy"
+    cq: int = Field(34, ge=1, le=51)  # constant quality: higher is smaller and worse
+    preset: Literal["p1", "p2", "p3", "p4", "p5", "p6", "p7"] = "p6"  # p7: slowest, best
+    keyframe_s: Seconds = 2.0  # keyframe interval: seeking in a player
+
+    @property
+    def label(self) -> str:
+        """What the clip's sidecar records as its encoding."""
+        return f"{self.codec} cq{self.cq}"
+
+
 class ClipConfig(_Model):
     pre_roll_s: Seconds = 12.0
     post_roll_s: Seconds = 4.0
@@ -121,6 +136,7 @@ class ClipConfig(_Model):
     # Live mode: a clip chains events (merge_gap_s) up to this long after its first, so that
     # pre roll + this + post roll fits OBS's replay buffer (90 s).
     live_chain_s: Seconds = 40.0
+    encode: ClipEncode = Field(default_factory=ClipEncode)
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
     merge_gap_s: Seconds = 15.0

@@ -212,6 +212,19 @@ only logs the clips it would save. The status page's **Session** card shows the 
 the clips saved. Without recordings there is nothing to review: use `mode = "record"` for
 that.
 
+### Smaller clips
+
+A clip is cut without re-encoding, so it keeps OBS's bitrate: ~150 Mbit/s at 1440p60, about
+250 MB for 15 s. With `[clip.encode] codec = "av1_nvenc"` each clip is re-encoded on the GPU
+(NVENC) at constant quality `cq` (34): ~6x smaller, VMAF 94 against the cut clip, ~7 s a
+clip. It runs only while the game is closed, on the session's worker: after a session's
+clips are cut, when the game exits (live mode clips) and at app start (clips left from
+before); starting the game stops it between clips. A clip keeps its name and timeline;
+its sidecar records `encoded` and `original_bytes`, so it is never encoded twice, and a
+clip that would not get smaller is kept as cut. `finals-clipper compress [--dry-run]` does
+the same by hand. `hevc_nvenc` and `h264_nvenc` are there too (H.264 plays everywhere but
+is ~2x larger); `codec = "copy"` keeps clips as cut.
+
 ### Room for recordings
 
 A recording takes ~1 GB a minute at 1440p. Once it has served, it goes (`[storage]`): a

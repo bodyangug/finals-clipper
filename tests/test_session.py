@@ -15,6 +15,7 @@ import pytest
 
 from finals_clipper.config import AppConfig, ObsProcessConfig
 from finals_clipper.detectors.match_hud import MatchHud
+from finals_clipper.encode import EncodePass
 from finals_clipper.obs import ObsClient, ObsError, ObsMonitor, ObsRequestError
 from finals_clipper.obs_launcher import (
     OBS_SWITCHES,
@@ -396,6 +397,37 @@ def test_processor_reports_a_failure_and_goes_on(tmp_path: Path) -> None:
     assert failed["error"] == "no frames" and failed["recording"] == "a.mkv"
 
 
+def test_clips_are_encoded_only_while_the_game_is_closed(tmp_path: Path) -> None:
+    game = [True]
+    passes: list[Path] = []
+
+    def encode(out: Path, enc: Any, *, stop: Any, progress: Any) -> EncodePass:
+        passes.append(out)
+        progress(0, 2)
+        return EncodePass(encoded=2, before=500 * 2**20, after=100 * 2**20)
+
+    proc = SessionProcessor(
+        lambda: config_with(tmp_path),
+        process=fake_process(1),
+        settle=lambda p: None,
+        now=lambda: WHEN,
+        game=lambda: game[0],
+        encode=encode,
+    )
+    proc.submit_encode()
+    proc.wait()
+    assert passes == []  # in a game: skipped (the game's exit queues one)
+    game[0] = False
+    proc.submit(tmp_path / "match.mkv")  # cutting a recording queues a pass after it
+    proc.wait()
+    assert passes == [tmp_path / "clips"]
+    snap = proc.snapshot()
+    assert snap["encoded"] == {"clips": 2, "failed": 0, "freed_gb": 0.4}
+    runner = make_runner(tmp_path)[0]
+    card = check_session(config_with(tmp_path), {**runner.snapshot(), "processing": snap})
+    assert ("сжато клипов", "2, освобождено 0.4 ГБ") in card.details
+
+
 def test_processor_saves_the_scan_for_review(tmp_path: Path) -> None:
     video = tmp_path / "match.mkv"
     saved: list[tuple[Any, ...]] = []
@@ -494,6 +526,8 @@ def make_runner(
 
 def test_a_game_session_is_recorded_processed_and_obs_closed(tmp_path: Path) -> None:
     runner, clock, game, obs, running, submitted = make_runner(tmp_path)
+    encodes: list[int] = []
+    runner.processor.submit_encode = lambda: encodes.append(1)  # type: ignore[method-assign]
     runner.step()
     assert runner.snapshot()["phase"] == "idle" and not running
 
@@ -508,6 +542,7 @@ def test_a_game_session_is_recorded_processed_and_obs_closed(tmp_path: Path) -> 
     clock.t += 10
     runner.step()  # gone for 10 s: the session is over
     assert not obs.on() and submitted == [obs.file]
+    assert encodes == [1]  # clips are re-encoded once the game is closed
     assert runner.snapshot()["closing_in_s"] == 60
     clock.t += 59
     runner.step()

@@ -81,6 +81,9 @@ class ClipSidecar(BaseModel):
     source_end_s: float
     planned_start_s: float  # recognises the clip when the recording is processed again
     events: list[SidecarEvent]
+    # Set once the clip was re-encoded (`encode.py`), e.g. "av1_nvenc cq34"; None: as cut.
+    encoded: str | None = None
+    original_bytes: int | None = None  # its size as cut, before re-encoding
 
     def save(self, path: Path) -> None:
         tmp = path.with_name(path.name + ".tmp")

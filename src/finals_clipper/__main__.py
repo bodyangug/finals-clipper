@@ -114,6 +114,13 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
     pr.add_argument("--dry-run", action="store_true", help="list what would be deleted")
 
+    comp = sub.add_parser(
+        "compress",
+        help="re-encode the clips not re-encoded yet ([clip.encode]); the app does it too",
+    )
+    comp.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
+    comp.add_argument("--dry-run", action="store_true", help="count them, encode nothing")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -128,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_process(args)
         if args.command == "prune":
             return cmd_prune(args)
+        if args.command == "compress":
+            return cmd_compress(args)
         if args.command == "ui":
             return cmd_ui(args)
         if args.command == "session":
@@ -289,6 +298,7 @@ def run_app(
         runner = SessionRunner.from_config(config, output_dir=out)
         if runner.clipper is not None and live is not None:
             live.add_listener(runner.clipper.on_event)
+        runner.processor.submit_encode()  # clips left from before (skipped in a game: its exit)
         # Old recordings from earlier sessions: a scan of the folders, off the start-up path.
         threading.Thread(
             target=clean_up_recordings,
@@ -418,6 +428,37 @@ def cmd_session(args: argparse.Namespace) -> int:
         runner.stop()
         runner.processor.wait(timeout=3600)
     return 0
+
+
+def cmd_compress(args: argparse.Namespace) -> int:
+    from finals_clipper.encode import encode_pending, pending_clips
+    from finals_clipper.storage import GB
+
+    config = load_config(args.config)
+    out: Path = (args.out.resolve() if args.out else None) or config.clip.output_dir
+    enc = config.clip.encode
+    if enc.codec == "copy":
+        print('[clip.encode] codec = "copy": clips are kept as cut')
+        return 0
+    todo = pending_clips(out)
+    size = sum((p.parent / s.clip).stat().st_size for p, s in todo)
+    print(f"{len(todo)} clips not re-encoded yet in {out}, {size / GB:.1f} GB; with {enc.label}")
+    if args.dry_run or not todo:
+        return 0
+
+    def show(i: int, n: int) -> None:
+        print(f"\r  {i + 1}/{n}", end="", flush=True)
+
+    done = encode_pending(out, enc, progress=show)
+    print()
+    if done is None:
+        print("another pass is running (the app): try again once it is done")
+        return 1
+    print(
+        f"encoded {done.encoded}, kept as cut {done.kept}, failed {done.failed}: "
+        f"{done.before / GB:.1f} GB -> {done.after / GB:.1f} GB"
+    )
+    return 1 if done.failed else 0
 
 
 def cmd_prune(args: argparse.Namespace) -> int:

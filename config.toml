@@ -93,6 +93,18 @@ output_dir = "D:/Clips/TheFinals"
 # are .mp4 (.mkv if the codec does not fit mp4), replays keep the extension OBS wrote.
 filename = "{time}_{event}-x{count}_s{score}"
 
+# Clips are cut without re-encoding, so they keep OBS's bitrate (~150 Mbit/s at 1440p60,
+# ~250 MB for a 15 s clip). Once the game is closed (after a session's clips are cut, after
+# a live session, at app start) each clip not yet re-encoded is encoded with codec, which
+# makes it ~6x smaller: av1_nvenc cq 34 measured VMAF 94 against the cut. Starting the
+# game stops the pass between clips. "copy" keeps clips as cut. `finals-clipper compress`
+# does all of them by hand.
+[clip.encode]
+codec = "av1_nvenc"         # or hevc_nvenc / h264_nvenc (plays everywhere, ~2x larger)
+cq = 34                     # constant quality: higher is smaller and worse (30: ~55 MB, 38: ~33 MB)
+preset = "p6"
+keyframe_s = 2
+
 [clip.window.assist]
 pre_roll_s = 10
 post_roll_s = 3

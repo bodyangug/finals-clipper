@@ -316,10 +316,18 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         details.append(("сейчас", snapshot["view"]))
     proc = snapshot["processing"]
     busy = proc["busy"]
-    if busy:
+    if busy and busy["stage"] == "сжатие":
+        details.append(("сжатие клипов", f"{round(100 * busy['share'])}%"))
+    elif busy:
         details.append(
             ("нарезка", f"{busy['recording']}: {busy['stage']} {round(100 * busy['share'])}%")
         )
+    encoded = proc.get("encoded")
+    if encoded and (encoded["clips"] or encoded["failed"]):
+        text = f"{encoded['clips']}, освобождено {encoded['freed_gb']:g} ГБ"
+        if encoded["failed"]:
+            text += f"; не вышло: {encoded['failed']} (журнал)"
+        details.append(("сжато клипов", text))
     if proc["queued"]:
         label = "после выхода из игры" if proc.get("waiting_for_game") else "в очереди"
         details.append((label, ", ".join(proc["queued"])))
@@ -352,6 +360,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     elif phase == "recording" and snapshot["recording_s"] is not None:
         what = "матч" if snapshot.get("match_only") else "сессию"
         summary = f"пишет {what} {_clock(snapshot['recording_s'])}"
+    elif busy and busy["stage"] == "сжатие":
+        summary = f"сжимает клипы, {round(100 * busy['share'])}%"
     elif busy:
         summary = f"режет клипы из {busy['recording']}"
     else:
