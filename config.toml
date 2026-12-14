@@ -84,7 +84,8 @@ own_row_threshold = 0.65   # own events 0.81-1.00, spectated teammates' 0.14-0.4
 [clip]
 pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])
 post_roll_s = 4             # and after it
-max_extension_s = 40        # live mode only: events within 40 s of a clip's first event join it
+max_extension_s = 10        # scans: a moment to review groups events within 10 s of its first
+live_chain_s = 40           # live mode: a clip chains events (merge_gap_s) for at most 40 s
                             # (pre_roll + 40 + post_roll must fit OBS's 90 s replay buffer)
 merge_gap_s = 15            # recordings: an event < 15 s after the previous one joins its clip
 output_dir = "D:/Clips/TheFinals"
@@ -150,8 +151,8 @@ match_only = true
 # mode = "record": OBS records each match; clips are cut from the recording after the game,
 # and the recording can be reviewed. mode = "live": no recording. During a match OBS keeps
 # its replay buffer (90 s in the FinalsClipper profile) and the screen is watched at
-# capture.fps; a clip is saved from the buffer post_roll_s after its last event (events
-# within max_extension_s of the first join it) and cut to its window. dry_run = true
+# capture.fps; a clip chains events as recordings do (merge_gap_s, up to live_chain_s) and
+# is saved from the buffer once nothing more can join, then cut to its window. dry_run = true
 # only logs the clips it would save.
 mode = "record"
 dry_run = false
