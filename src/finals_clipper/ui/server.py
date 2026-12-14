@@ -152,6 +152,7 @@ class StatusApp:
         details = [
             ("источник", live["source"]),
             ("кадр", f"{size[0]}×{size[1]}" if size else "—"),
+            ("берётся", "полоса с надписями" if live.get("cropped") else "весь кадр, для превью"),
             ("кадров/с", f"{live['fps']:g}"),
             ("кадров всего", str(live["frames"])),
         ]

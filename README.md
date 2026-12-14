@@ -220,7 +220,10 @@ With `[session] mode = "live"` nothing is recorded. While a match is on (the sam
 death-bar rule), OBS keeps its replay buffer (the last 90 s, set in the `FinalsClipper`
 profile) and the app watches the screen at `capture.fps` with the same detector, the same
 death-bar gate and the same score-row check for own events seen while dead (it waits ~1.5 s
-for the row). An own event starts a clip and later ones join it as when cutting a recording
+for the row). While nobody watches the status page's preview, only the band of the screen
+the detectors read (popups down to the death bar, about a third of it) is copied off the
+GPU, and templates are matched at half size first, at full size only where something comes
+close: about 7 ms per frame. An own event starts a clip and later ones join it as when cutting a recording
 (each less than `merge_gap_s` after the previous), up to `live_chain_s` (40 s) after its first
 event so it fits the buffer. Once nothing more can join (`merge_gap_s` after the last event)
 the buffer is saved, the clip

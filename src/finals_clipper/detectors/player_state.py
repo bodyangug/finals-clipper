@@ -49,12 +49,18 @@ class BarReading:
 
 def edge_share(strip: NDArray[np.uint8], rows: range, gap: int) -> float:
     """Best share, over `rows`, of columns whose brightness steps from `y - gap` to `y + gap`."""
-    total = strip.astype(np.int32).sum(axis=2)
+    first = max(0, rows.start - gap)  # only the rows a comparison reads are summed
+    part = np.ascontiguousarray(strip[first : rows.stop + gap])
+    if part.size == 0:
+        return 0.0
+    b, g, r = cv2.split(part)
+    total = cv2.add(cv2.add(b, g, dtype=cv2.CV_16S), r, dtype=cv2.CV_16S)  # B + G + R
     best = 0.0
     for y in rows:
-        if y - gap < 0 or y + gap >= total.shape[0]:
+        if y - gap < 0 or y + gap >= strip.shape[0]:
             continue
-        step = np.abs(total[y + gap] - total[y - gap])
+        at = y - first
+        step = np.abs(total[at + gap] - total[at - gap])
         best = max(best, float((step > _MIN_STEP).mean()))
     return best
 

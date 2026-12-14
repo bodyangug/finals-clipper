@@ -15,6 +15,7 @@ import pytest
 from test_process import make_popup, write_clip
 from test_score_row import YELLOW, row_template, scene
 
+from finals_clipper.capture import crop_region
 from finals_clipper.config import load_config
 from finals_clipper.detectors.score_row import ScoreRow
 from finals_clipper.events import EventType, GameEvent
@@ -141,7 +142,11 @@ class ListSource:
         self._frames = frames
 
     def frames(self):  # type: ignore[no-untyped-def]
-        yield from self._frames
+        for t, f in self._frames:
+            yield t, f, None
+
+    def crop_to(self, box: object) -> None:
+        pass
 
 
 def popup_frames() -> list[tuple[float, np.ndarray]]:
@@ -210,6 +215,67 @@ def test_an_own_assist_after_death_is_kept_by_its_score_row(tmp_path: Path) -> N
     decided = [(round(e.t_s, 1), e.counted) for t, f in frames for e in live.process(t, f)]
     assert decided == [(1.0, True), (4.0, False)]
     assert [(e.kind, round(e.at.mono, 1)) for e in own] == [(ELIM, 1.0)]
+
+
+class BandSource:
+    """Crops like the screen source: from the frame after `crop_to`, only the band asked for."""
+
+    description = "полоса"
+
+    def __init__(self, frames: list[tuple[float, np.ndarray]]) -> None:
+        self._frames = frames
+        self.box: tuple[float, float, float, float] | None = None
+        self.asked: list[tuple[float, float, float, float] | None] = []
+
+    def crop_to(self, box: tuple[float, float, float, float] | None) -> None:
+        self.box = box
+        self.asked.append(box)
+
+    def frames(self):  # type: ignore[no-untyped-def]
+        for t, f in self._frames:
+            if self.box is None:
+                yield t, f, None
+                continue
+            h, w = f.shape[:2]
+            region, placement = crop_region((0, 0, w, h), self.box)
+            yield t, f[region[1] : region[3], region[0] : region[2]], placement
+
+
+def test_while_nobody_watches_only_the_band_the_detectors_read_is_captured(
+    tmp_path: Path,
+) -> None:
+    config = load_config(write_config(tmp_path))
+    row = ScoreRow({ELIM: row_template("ELIMINATION")}, 0.65, (2560, 1440))
+
+    def dead_frame(popup: bool, scored: bool) -> np.ndarray:
+        img = frame(popup)
+        img[670:, :] = (75, 49, 207)
+        if scored:
+            img[290:376, 490:790] = scene(720, "ELIMINATION", YELLOW)[:, :300]
+        return img
+
+    # As in the test above: the own popup at 1.0 s and a teammate's at 4.0 s, both while dead.
+    frames = [
+        (i / 10, dead_frame(10 <= i <= 12 or 40 <= i <= 42, 14 <= i <= 19)) for i in range(70)
+    ]
+    source = BandSource(frames)
+    live = LiveDetector(config, source, preview_every_s=0.0, score_row=row)
+    live.start()
+    live.join(10)
+    snap = live.snapshot()
+    assert [(e["t"], e["counted"]) for e in snap["events"]] == [(4.0, False), (1.0, True)]
+    assert snap["cropped"] and snap["frame_size"] == [1280, 720]
+    [band] = source.asked  # after the first frame, which showed the whole image
+    assert band is not None and band[3] > 0.99 and 0.3 < band[1] < 0.4  # popups to death bar
+
+    now = [0.0]
+    watched = BandSource(frames[:3])
+    live = LiveDetector(config, watched, preview_every_s=0.0, clock=lambda: now[0])
+    assert live.preview_jpeg() is None  # the page asks for the preview: whole frames
+    live.start()
+    live.join(10)
+    assert watched.asked == [] and not live.snapshot()["cropped"]
+    assert (live.preview_jpeg() or b"")[:2] == b"\xff\xd8"
 
 
 def test_live_detector_thread_runs_to_the_end(tmp_path: Path) -> None:

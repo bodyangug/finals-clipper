@@ -102,3 +102,23 @@ def test_size_factor_follows_the_screen_height() -> None:
     assert size_factor(1080, (2560, 1440)) == 0.75
     assert size_factor(1440, (2560, 1440)) == 1.0
     assert size_factor(1080, None) == 1.0
+
+
+def test_coarse_to_fine_gives_the_full_size_score_wherever_it_can_matter() -> None:
+    exact = TemplateDetector([popup()])
+    gated = TemplateDetector([popup()], coarse_gate=0.5)
+    popup_frame, noise = scene(True), scene(False)
+    assert gated.score(popup_frame) == exact.score(popup_frame) > 0.95  # refined at full size
+    rough = gated.score(noise)
+    assert rough < 0.5 and exact.score(noise) < 0.5  # under the gate: the half-size score
+    dim = (popup_frame * 0.4).astype(np.uint8)  # the popup, faded but still matching
+    assert gated.score(dim) == exact.score(dim)
+    assert gated.score(np.zeros((200, 400), dtype=np.uint8)) == 0.0
+
+
+def test_coarse_gate_sits_under_the_rules_lowest_bar() -> None:
+    from finals_clipper.config import DetectionConfig
+    from finals_clipper.detectors.template import COARSE_MARGIN, coarse_gate
+
+    rule = DetectionConfig(templates=[Path("t.png")], threshold=0.82, uncertain_low=0.78)
+    assert coarse_gate(rule) == pytest.approx(0.78 - COARSE_MARGIN)

@@ -1,8 +1,13 @@
 """The live detector behind the status page: frames in, scores, events and previews out.
 
-A `FrameSource` yields full BGR frames with their time. For now that is a recording played
-at real speed (`VideoFileSource`), which shows the whole live pipeline working without
-the game; the screen capture source plugs into the same protocol.
+A `FrameSource` yields BGR frames with their time: the screen (`ScreenSource`), or a
+recording played at real speed (`VideoFileSource`), which shows the whole live pipeline
+working without the game.
+
+The detectors read only a band of the image: the popups' region and the death bar. While
+nobody looks at the preview, the detector asks the source for just that band (`crop_to`),
+which spares copying and converting two thirds of every frame; the page's preview brings
+the whole frame back for as long as it is watched.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
+    from finals_clipper.capture import Box, Placement
     from finals_clipper.config import AppConfig
 
     BgrFrame = NDArray[np.uint8]
@@ -40,14 +46,23 @@ PREVIEW_WIDTH = 960
 # An event seen while dead waits this long after its popup for the yellow score row that
 # says it is the player's own (an assist credited after death); then it is a teammate's.
 ROW_WAIT_S = SAMPLES_S[-1] + 0.2
+WATCHED_S = 3.0  # the preview counts as watched this long after the page last fetched it
+BAND_MARGIN = 4  # pixels around the regions the band must hold, for rounding
 
 
 class FrameSource(Protocol):
     @property
     def description(self) -> str: ...
 
-    def frames(self) -> Iterator[tuple[float, BgrFrame]]:
-        """Yield `(seconds, BGR frame)`; closing the iterator releases the source."""
+    def frames(self) -> Iterator[tuple[float, BgrFrame, Placement | None]]:
+        """Yield `(seconds, BGR frame, placement)`; closing the iterator releases the source.
+
+        Placement None: the frame is the whole image; otherwise the part of it `crop_to` asked for.
+        """
+        ...
+
+    def crop_to(self, box: Box | None) -> None:
+        """Deliver only `box` (fractions of the image) from now on, or all of it; may ignore it."""
         ...
 
 
@@ -72,7 +87,10 @@ class VideoFileSource:
     def description(self) -> str:
         return f"запись {self.path.name}" + (f" с {_clock(self.start_s)}" if self.start_s else "")
 
-    def frames(self) -> Generator[tuple[float, BgrFrame]]:
+    def crop_to(self, box: Box | None) -> None:
+        """Ignored: ffmpeg decodes whole frames anyway."""
+
+    def frames(self) -> Generator[tuple[float, BgrFrame, Placement | None]]:
         info = probe(self.path)
         args = [find_tool("ffmpeg"), "-v", "error", "-nostdin"]
         if self.hwaccel:
@@ -94,7 +112,7 @@ class VideoFileSource:
                 index = 0
                 while len(chunk := proc.stdout.read(size)) == size:
                     frame = np.frombuffer(chunk, dtype=np.uint8).reshape(info.height, info.width, 3)
-                    yield self.start_s + index / self.fps, frame
+                    yield self.start_s + index / self.fps, frame, None
                     index += 1
                 finished = True
             finally:
@@ -186,6 +204,10 @@ class LiveDetector:
         self._dead = False
         self._dead_log: deque[tuple[float, bool]] = deque(maxlen=120)  # (t, dead), last seconds
         self._frame_size: tuple[int, int] | None = None
+        self._band: Box | None = None  # what the detectors need, once the size is known
+        self._asked: Box | None = None  # what the source was last asked for
+        self._watched_until = -1e9
+        self._cropped = False
         self._frames = 0
         self._times: deque[float] = deque(maxlen=30)
         self._last_t = 0.0
@@ -216,10 +238,11 @@ class LiveDetector:
     def _run(self) -> None:
         frames = self._source.frames()
         try:
-            for t, frame in frames:
+            for t, frame, placement in frames:
                 if self._stop.is_set():
                     break
-                self.process(t, frame)
+                self.process(t, frame, placement)
+                self._ask_source()
             else:
                 with self._lock:
                     self._finished = True
@@ -239,30 +262,42 @@ class LiveDetector:
         """`listener(event)` gets every own event once decided, on the detector's thread."""
         self._listeners.append(listener)
 
-    def process(self, t: float, frame: BgrFrame) -> list[LiveEvent]:
-        """One frame; returns the events decided on it (own or not), oldest first."""
-        height, width = frame.shape[:2]
-        if self._frame_size != (width, height):
-            self._layout(width, height)
-        gray = np.asarray(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), dtype=np.uint8)
+    def process(
+        self, t: float, frame: BgrFrame, placement: Placement | None = None
+    ) -> list[LiveEvent]:
+        """One frame; returns the events decided on it (own or not), oldest first.
+
+        `placement`: where the frame sits in the image, when it is only a part of it.
+        """
+        view = _View.of(frame, placement)
+        if self._frame_size != (view.width, view.height):
+            self._layout(view.width, view.height)
+        grays: dict[PixelRegion, NDArray[np.uint8]] = {}  # the tracks share their region
         scores: dict[EventType, float | None] = {}
         for kind, track in self._tracks.items():
             r = track.region
-            if track.detector is None or r is None or track.error:
+            crop = view.crop(r) if r is not None else None
+            if track.detector is None or r is None or crop is None or track.error:
                 scores[kind] = None
                 continue
-            scores[kind] = track.detector.score(gray[r.top : r.bottom, r.left : r.right])
-        dead = self._bar.is_dead(frame) if self._bar is not None else False
+            if r not in grays:
+                grays[r] = np.asarray(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), dtype=np.uint8)
+            scores[kind] = track.detector.score(grays[r])
+        dead = False
+        if self._bar is not None:
+            strip = view.crop(self._bar.region(view.width, view.height))
+            dead = strip is not None and self._bar.strip_is_dead(strip, view.height)
         self._dead_log.append((t, dead))
         for e in self._engine.feed(Timestamp(mono=t, wall=self._wall()), scores):
             was_dead = self._dead_at(e.at.mono)
             waits = was_dead and self._row_for(e.kind) is not None
             self._held.append(_Held(e, was_dead, e.at.mono + ROW_WAIT_S if waits else e.at.mono))
-        self._look_for_rows(t, frame)
+        self._look_for_rows(t, view)
         events = self._release(t)
 
         now = self._clock()
         with self._lock:
+            self._cropped = not view.whole
             self._frames += 1
             self._dead = dead
             self._times.append(now)
@@ -283,10 +318,19 @@ class LiveDetector:
                 )
                 for listener in self._listeners:
                     listener(own)
-        if now - self._last_preview >= self._preview_every:
+        if view.whole and now - self._last_preview >= self._preview_every:
             self._last_preview = now
             self._render(frame)
         return events
+
+    def _ask_source(self) -> None:
+        """Ask the source for the band only while nobody watches the preview."""
+        with self._lock:
+            watched = self._clock() < self._watched_until
+        want = None if watched else self._band
+        if want != self._asked:
+            self._asked = want
+            self._source.crop_to(want)
 
     def _row_for(self, kind: EventType) -> ScoreRow | None:
         """The score-row detector if it can tell this kind's own events; loaded once."""
@@ -297,17 +341,17 @@ class LiveDetector:
                 self._row_error = str(exc)
         return self._row if self._row is not None and self._row.knows(kind) else None
 
-    def _look_for_rows(self, t: float, frame: BgrFrame) -> None:
+    def _look_for_rows(self, t: float, view: _View) -> None:
         """Held events seen while dead: does this frame show their score row?"""
         for held in self._held:
             e = held.event
             if not held.dead or held.own or not (e.at.mono + SAMPLES_S[0] <= t <= held.until):
                 continue
             row, r = self._row_for(e.kind), self._tracks[e.kind].region
-            if row is None or r is None:
+            crop = view.crop(r) if r is not None else None
+            if row is None or crop is None:
                 continue
-            crop = frame[r.top : r.bottom, r.left : r.right]
-            if row.score(crop, e.kind, frame.shape[0]) >= row.threshold:
+            if row.score(crop, e.kind, view.height) >= row.threshold:
                 held.own = True
 
     def _release(self, t: float) -> list[LiveEvent]:
@@ -337,6 +381,18 @@ class LiveDetector:
                 track.error = None
             except (TemplateError, OSError) as exc:
                 track.detector, track.error = None, str(exc)
+        needed = [t.region for t in self._tracks.values() if t.region is not None]
+        if self._bar is not None:
+            needed.append(self._bar.region(width, height))
+        self._band = None
+        if needed:
+            m = BAND_MARGIN
+            self._band = (
+                max(0, min(r.left for r in needed) - m) / width,
+                max(0, min(r.top for r in needed) - m) / height,
+                min(width, max(r.right for r in needed) + m) / width,
+                min(height, max(r.bottom for r in needed) + m) / height,
+            )
 
     def _render(self, frame: BgrFrame) -> None:
         height, width = frame.shape[:2]
@@ -367,7 +423,9 @@ class LiveDetector:
     # --- what the page reads ---------------------------------------------------------------
 
     def preview_jpeg(self) -> bytes | None:
+        """The latest preview; asking for it brings whole frames back for a while."""
         with self._lock:
+            self._watched_until = self._clock() + WATCHED_S
             return self._preview
 
     def _dead_at(self, t: float) -> bool:
@@ -379,13 +437,15 @@ class LiveDetector:
 
     def crop_jpeg(self, kind: EventType) -> bytes | None:
         with self._lock:
+            self._watched_until = self._clock() + WATCHED_S
             track = self._tracks.get(kind)
             return track.crop_jpeg if track else None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             times = list(self._times)
-            fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 else 0.0
+            span = times[-1] - times[0] if times else 0.0
+            fps = (len(times) - 1) / span if span > 0 else 0.0
             if times and self._clock() - times[-1] > 3.0:
                 fps = 0.0
             return {
@@ -394,6 +454,7 @@ class LiveDetector:
                 "finished": self._finished,
                 "error": self._error,
                 "frame_size": list(self._frame_size) if self._frame_size else None,
+                "cropped": self._cropped,
                 "frames": self._frames,
                 "fps": round(fps, 1),
                 "t": round(self._last_t, 2),
@@ -420,6 +481,41 @@ class LiveDetector:
                     for e in reversed(self._events)
                 ],
             }
+
+
+@dataclass(frozen=True, slots=True)
+class _View:
+    """A frame and where it sits in a `width` x `height` image."""
+
+    frame: BgrFrame
+    width: int
+    height: int
+    left: int = 0
+    top: int = 0
+
+    @classmethod
+    def of(cls, frame: BgrFrame, placement: Placement | None) -> _View:
+        if placement is None:
+            return cls(frame, frame.shape[1], frame.shape[0])
+        p = placement
+        return cls(frame, p.width, p.height, p.left, p.top)
+
+    @property
+    def whole(self) -> bool:
+        return self.frame.shape[:2] == (self.height, self.width)
+
+    def crop(self, r: PixelRegion) -> BgrFrame | None:
+        """The region `r` of the image, or None when this frame does not hold all of it."""
+        h, w = self.frame.shape[:2]
+        x0, y0, x1, y1 = (
+            r.left - self.left,
+            r.top - self.top,
+            r.right - self.left,
+            r.bottom - self.top,
+        )
+        if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
+            return None
+        return self.frame[y0:y1, x0:x1]
 
 
 def _jpeg(image: NDArray[np.uint8], quality: int) -> bytes:

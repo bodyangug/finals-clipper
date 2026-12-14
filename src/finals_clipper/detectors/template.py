@@ -33,6 +33,25 @@ def read_gray(path: Path) -> GrayFrame:
 
 
 MIN_TEMPLATE_PX = 8
+# The first look is at half size, a sixteenth of the work (see `TemplateDetector`).
+COARSE = 0.5
+# Half size scored at most 0.12 under full size wherever full size reached 0.5 (37 000 frames
+# of 5 recordings, 2026-12-14), so the gate sits 0.2 under the lowest score that matters. There
+# the full-size match ran on 6-15 % of the frames for kills and assists, 23-49 % for revives.
+COARSE_MARGIN = 0.2
+
+
+def half_size(image: GrayFrame) -> GrayFrame:
+    h, w = image.shape
+    size = (max(1, round(w * COARSE)), max(1, round(h * COARSE)))
+    return np.asarray(cv2.resize(image, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
+
+
+def best_match(frame: GrayFrame, template: GrayFrame) -> float:
+    result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, _ = cv2.minMaxLoc(result)
+    value = float(max_val)
+    return value if math.isfinite(value) else 0.0  # a flat frame region yields NaN/inf
 
 
 def resize_template(tpl: GrayFrame, scale: float) -> GrayFrame:
@@ -50,9 +69,19 @@ class TemplateDetector:
     Each template is tried at every scale in `scales`: matching does not tolerate a size
     difference (a popup 10 % smaller scores ~0.55 instead of ~0.95), and the HUD's size
     depends on the screen resolution and the game's settings.
+
+    With a `coarse_gate`, coarse to fine: the ROI and the templates are first matched at
+    half size. Where that stays under the gate, its value is the score; otherwise the
+    full-size match is. Most frames without a popup stay under it, and every score that can
+    reach the gate's rule's bars is the full-size one (`coarse_gate`).
     """
 
-    def __init__(self, templates: Sequence[GrayFrame], scales: Sequence[float] = (1.0,)) -> None:
+    def __init__(
+        self,
+        templates: Sequence[GrayFrame],
+        scales: Sequence[float] = (1.0,),
+        coarse_gate: float | None = None,
+    ) -> None:
         if not templates:
             raise TemplateError("at least one template is required")
         if not scales or any(not (s > 0 and math.isfinite(s)) for s in scales):
@@ -73,12 +102,19 @@ class TemplateDetector:
                 variants.append(np.ascontiguousarray(sized))
         self.scales = tuple(scales)
         self._templates = variants
+        small = [half_size(t) for t in variants]
+        coarse_ok = coarse_gate is not None and all(min(t.shape) >= MIN_TEMPLATE_PX for t in small)
+        self._coarse = small if coarse_ok else []
+        self._gate = coarse_gate if coarse_gate is not None else 0.0
 
     @classmethod
     def from_files(
-        cls, paths: Sequence[Path], scales: Sequence[float] = (1.0,)
+        cls,
+        paths: Sequence[Path],
+        scales: Sequence[float] = (1.0,),
+        coarse_gate: float | None = None,
     ) -> TemplateDetector:
-        return cls([read_gray(p) for p in paths], scales)
+        return cls([read_gray(p) for p in paths], scales, coarse_gate)
 
     @property
     def max_size(self) -> tuple[int, int]:
@@ -97,18 +133,21 @@ class TemplateDetector:
             )
 
     def score(self, frame: GrayFrame) -> float:
-        best = 0.0
         for tpl in self._templates:
             if tpl.shape[0] > frame.shape[0] or tpl.shape[1] > frame.shape[1]:
                 raise TemplateError(
                     f"template {tpl.shape[::-1]} larger than frame {frame.shape[::-1]}"
                 )
-            result = cv2.matchTemplate(frame, tpl, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, _ = cv2.minMaxLoc(result)
-            value = float(max_val)
-            if math.isfinite(value):  # a flat frame region yields NaN/inf
-                best = max(best, value)
-        return min(best, 1.0)
+        if self._coarse:
+            small = half_size(frame)
+            fits = all(t.shape[0] <= small.shape[0] and t.shape[1] <= small.shape[1]
+                       for t in self._coarse)  # fmt: skip
+            if fits:
+                rough = max(best_match(small, t) for t in self._coarse)
+                if rough < self._gate:
+                    return max(0.0, rough)
+        best = max(best_match(frame, t) for t in self._templates)
+        return min(max(0.0, best), 1.0)
 
 
 def size_factor(frame_height: int, template_resolution: tuple[int, int] | None) -> float:
@@ -122,9 +161,15 @@ def size_factor(frame_height: int, template_resolution: tuple[int, int] | None) 
     return frame_height / template_resolution[1]
 
 
+def coarse_gate(rule: DetectionConfig) -> float:
+    """Half-size scores under this cannot be a full-size score at the rule's lowest bar."""
+    return max(0.0, rule.uncertain_low - COARSE_MARGIN)
+
+
 def detector_for(
     rule: DetectionConfig, frame_height: int, template_resolution: tuple[int, int] | None
 ) -> TemplateDetector:
     """The rule's templates at its scales, adjusted to this frame size."""
     factor = size_factor(frame_height, template_resolution)
-    return TemplateDetector.from_files(rule.templates, [s * factor for s in rule.scales])
+    scales = [s * factor for s in rule.scales]
+    return TemplateDetector.from_files(rule.templates, scales, coarse_gate(rule))

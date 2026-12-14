@@ -7,7 +7,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from finals_clipper.capture import RETRY_S, Monitor, ScreenSource, choose_target
+from finals_clipper.capture import (
+    RETRY_S,
+    Monitor,
+    Placement,
+    ScreenSource,
+    choose_target,
+    crop_region,
+)
 from finals_clipper.game import (
     GameState,
     Window,
@@ -156,7 +163,7 @@ class FakeCamera:
     def __init__(self, monitor: tuple[int, int], log: list[str]) -> None:
         self.monitor, self.log = monitor, log
 
-    def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray:
+    def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray | None:
         self.log.append(f"grab {self.monitor} {region}")
         if region is None:
             w, h = 64, 36
@@ -196,7 +203,7 @@ def test_screen_source_switches_monitor_when_the_game_moves(
     got = [next(frames) for _ in range(5)]
     frames.close()
 
-    assert [round(t, 1) for t, _ in got] == [0.0, 0.1, 0.2, 0.3, 0.4]
+    assert [round(t, 1) for t, *_ in got] == [0.0, 0.1, 0.2, 0.3, 0.4]
     assert got[0][1].shape == (36, 64, 3)  # whole primary monitor (fake size)
     assert got[-1][1].shape == (540, 960, 3)  # the game window on the second monitor
     assert log[0] == "create 0 BGR"
@@ -212,7 +219,7 @@ def test_screen_source_comes_back_after_the_display_mode_changes(
     failing = [0]  # grabs still to fail
 
     class Camera(FakeCamera):
-        def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray:
+        def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray | None:
             if failing[0]:
                 failing[0] -= 1
                 log.append("grab failed")
@@ -240,10 +247,77 @@ def test_screen_source_comes_back_after_the_display_mode_changes(
     frames = source.frames()
     assert next(frames)[0] == 0.0
     failing[0] = 2  # the mode change: this camera fails, and so does the first new one
-    t, frame = next(frames)
+    t, frame, _ = next(frames)
     assert "захват прервался" not in source.description  # back to the game's label
     frames.close()
 
     assert frame.shape == (36, 64, 3) and t >= 2 * RETRY_S
     assert log.count("create") == 3 and log.count("grab failed") == 2
     assert log.count("release (0, 0)") == 3  # each lost camera, then the last one on close
+
+
+def test_crop_region_rounds_outwards_and_stays_inside() -> None:
+    region, placement = crop_region((100, 50, 1380, 770), (0.3, 0.62, 0.56, 1.0))
+    assert region == (100 + 384, 50 + 446, 100 + 717, 770)
+    assert placement == Placement(1280, 720, 384, 446)
+    assert crop_region((0, 0, 10, 10), (1.2, -1.0, 2.0, 0.0))[0] == (9, 0, 10, 1)
+
+
+def test_screen_source_captures_only_the_band_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    fake = types.ModuleType("dxcam")
+    fake.create = lambda device_idx, output_idx, output_color: FakeCamera((0, 0), log)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dxcam", fake)
+    now = [0.0]
+    source = ScreenSource(
+        NAMES,
+        fps=10,
+        locate=lambda name: state(window((-1000, 0, -40, 540), MON2, DISPLAY2)),
+        monitors=lambda: MONITORS,
+        clock=lambda: now[0],
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )
+    frames = source.frames()
+    _, whole, placement = next(frames)
+    assert whole.shape == (540, 960, 3) and placement is None
+    source.crop_to((0.5, 0.5, 1.0, 1.0))
+    _, band, placement = next(frames)
+    assert band.shape == (270, 480, 3) and placement == Placement(960, 540, 480, 270)
+    source.crop_to(None)
+    assert next(frames)[1].shape == (540, 960, 3)
+    frames.close()
+
+
+def test_a_new_band_is_cut_from_the_last_frame_until_the_screen_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StillScreen(FakeCamera):  # like dxcam: no new frame, so nothing for a new region
+        grabs = 0
+
+        def grab(self, region: Any = None, new_frame_only: bool = True) -> np.ndarray | None:
+            StillScreen.grabs += 1
+            if StillScreen.grabs > 1:
+                return None
+            img = np.zeros((540, 960, 3), dtype=np.uint8)
+            img[270:, 480:] = 200
+            return img
+
+    fake = types.ModuleType("dxcam")
+    fake.create = lambda device_idx, output_idx, output_color: StillScreen((0, 0), [])  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dxcam", fake)
+    now = [0.0]
+    source = ScreenSource(
+        NAMES,
+        fps=10,
+        locate=lambda name: state(window((-1000, 0, -40, 540), MON2, DISPLAY2)),
+        monitors=lambda: MONITORS,
+        clock=lambda: now[0],
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )
+    frames = source.frames()
+    next(frames)
+    source.crop_to((0.5, 0.5, 1.0, 1.0))
+    _, band, placement = next(frames)
+    assert band.shape == (270, 480, 3) and (band == 200).all()
+    assert placement == Placement(960, 540, 480, 270)
+    frames.close()
