@@ -166,7 +166,7 @@ match_only = true
 # capture.fps; a clip chains events as recordings do (merge_gap_s, up to live_chain_s) and
 # is saved from the buffer once nothing more can join, then cut to its window. dry_run = true
 # only logs the clips it would save.
-mode = "record"
+mode = "live"
 dry_run = false
 match_start_s = 2
 match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)
