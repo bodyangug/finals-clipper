@@ -90,7 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         "--video", type=Path, help="feed the live detector from a recording instead of the screen"
     )
     ui.add_argument("--start", help="where to start the recording, e.g. 6:20")
-    ui.add_argument("--fps", type=float, default=10.0, help="frames analysed per second")
+    ui.add_argument(
+        "--fps",
+        type=float,
+        help="frames analysed per second (default: capture.fps in live mode, otherwise 10)",
+    )
     ui.add_argument("--hwaccel", help="ffmpeg hardware decoding for --video, e.g. cuda")
     ui.add_argument("--out", type=Path, help="clip folder (default: clip.output_dir)")
     ui.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
@@ -370,11 +374,11 @@ def cmd_ui(args: argparse.Namespace) -> int:
             raise ValueError(f"video not found: {video}")
         source = VideoFileSource(
             video,
-            fps=args.fps,
+            fps=args.fps or 10.0,
             start_s=parse_time(args.start) if args.start else 0.0,
             hwaccel=args.hwaccel,
         )
-    elif config is not None:
+    elif config is not None and args.fps:
         from finals_clipper.capture import ScreenSource
 
         source = ScreenSource(config.game.process_names, fps=args.fps)
@@ -532,6 +536,12 @@ def session_line(config: AppConfig) -> str:
     after = "cut clips" if s.process else "nothing"
     source = "delete the recording" if s.delete_source else "keep the recording"
     obs = "starts and closes OBS" if config.obs.process.manage else "uses an OBS you start"
+    if s.mode == "live":
+        saves = "logs the clips it would save (dry run)" if s.dry_run else "saves clips"
+        return (
+            f"live: replay buffer during a match, {saves} at {config.capture.fps} fps, "
+            f"{obs}; no recording; log {s.log_file}"
+        )
     return f"records the game, {obs}; after it: {after}, {source}; log {s.log_file}"
 
 

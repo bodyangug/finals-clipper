@@ -201,8 +201,10 @@ With `[session] mode = "live"` nothing is recorded. While a match is on (the sam
 death-bar rule), OBS keeps its replay buffer (the last 90 s, set in the `FinalsClipper`
 profile) and the app watches the screen at `capture.fps` with the same detector, the same
 death-bar gate and the same score-row check for own events seen while dead (it waits ~1.5 s
-for the row). An own event starts a clip; events within `max_extension_s` of its first event
-join it, and once `post_roll_s` has passed after the last one the buffer is saved, the clip
+for the row). An own event starts a clip and later ones join it as when cutting a recording
+(each less than `merge_gap_s` after the previous), up to `live_chain_s` (40 s) after its first
+event so it fits the buffer. Once nothing more can join (`merge_gap_s` after the last event)
+the buffer is saved, the clip
 window is cut out of the saved file without re-encoding (same name, score and sidecar as
 clips cut from recordings) and the saved buffer is deleted. When the match ends, what still
 waits is saved at once. If a saved buffer cannot be cut it is kept whole. `dry_run = true`

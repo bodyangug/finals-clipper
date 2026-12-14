@@ -73,6 +73,25 @@ def test_extension_is_capped_and_later_events_start_a_new_clip(make_event: MakeE
     assert second.started_at == ts(12)
 
 
+def test_with_a_merge_gap_events_chain_until_the_extension_ends(make_event: MakeEvent) -> None:
+    scheduler = ClipScheduler(ClipPolicy(post_roll_s=4.0, max_extension_s=40.0, merge_gap_s=15.0))
+    for t in (0, 9.5, 20):  # each within 15 s of the previous one: one clip
+        scheduler.add(make_event(t))
+    assert scheduler.pending_count == 1
+    assert scheduler.pop_due(ts(34.9).mono) == []  # a kill at 34.9 s could still join
+    [clip] = scheduler.pop_due(ts(35).mono)
+    assert clip.counts == {ELIM: 3}
+
+    for t in (100, 112, 124, 136):  # a chain longer than the 40 s extension
+        scheduler.add(make_event(t))
+    scheduler.add(make_event(145))  # within the gap, but past the extension
+    assert scheduler.pending_count == 2
+    [long] = scheduler.pop_due(ts(144).mono)  # 100 + 40 + 4: nothing can join any more
+    assert long.counts == {ELIM: 4}
+    scheduler.add(make_event(170))  # more than 15 s after 145: a clip of its own
+    assert scheduler.pending_count == 2
+
+
 def test_pop_all_returns_everything_waiting(make_event: MakeEvent) -> None:
     scheduler = ClipScheduler(POLICY)
     scheduler.add(make_event(0))

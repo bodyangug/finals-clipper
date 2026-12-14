@@ -2,8 +2,10 @@
 
 No recording of the whole match. While a match is on, OBS keeps its replay buffer (the last
 90 s, `RecRBTime` in the OBS profile) and the live detector watches the screen. Each own
-event is handed here; once nothing has joined it for `post_roll_s` (and at most
-`max_extension_s` after its first event, so the clip still fits the buffer), the buffer is
+event is handed here. Events join a clip as when cutting a recording (each less than
+`merge_gap_s` after the previous one), but only within `live_chain_s` of its first event,
+so the clip still fits the buffer. Once nothing can join any more (`merge_gap_s` after the
+last event, or the extension is over and its post roll filmed), the buffer is
 saved, and the clip window is cut out of the saved file without re-encoding, with the same
 naming, score and sidecar JSON as clips cut from recordings. The saved buffer is deleted.
 
@@ -81,7 +83,9 @@ class LiveClipper:
         self.dry_run = dry_run
         self._clock, self._now = clock, now
         self._prober, self._cutter = prober, cutter
-        self._policy = ClipPolicy(post_roll(config), config.clip.max_extension_s)
+        self._policy = ClipPolicy(
+            post_roll(config), config.clip.live_chain_s, config.clip.merge_gap_s
+        )
         self._scheduler = ClipScheduler(self._policy)
         self._lock = threading.Lock()  # the scheduler and the history
         self._saving = threading.Lock()  # one save at a time, in order

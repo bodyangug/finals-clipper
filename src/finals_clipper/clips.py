@@ -40,10 +40,14 @@ log = logging.getLogger(__name__)
 class ClipPolicy:
     post_roll_s: float
     max_extension_s: float
+    # With a gap, a chain as when cutting a recording: an event joins the clip if it comes
+    # less than merge_gap_s after the clip's previous one (and within max_extension_s of
+    # its first, so the clip fits the buffer), and the clip waits merge_gap_s for one.
+    merge_gap_s: float | None = None
 
     def __post_init__(self) -> None:
-        if self.post_roll_s < 0 or self.max_extension_s < 0:
-            raise ValueError("post_roll_s and max_extension_s must not be negative")
+        if self.post_roll_s < 0 or self.max_extension_s < 0 or (self.merge_gap_s or 0) < 0:
+            raise ValueError("post_roll_s, max_extension_s and merge_gap_s must not be negative")
 
     @classmethod
     def from_config(cls, cfg: ClipConfig) -> Self:
@@ -88,12 +92,19 @@ class _Pending:
     events: list[GameEvent] = field(default_factory=list)
 
     def accepts(self, event: GameEvent, policy: ClipPolicy) -> bool:
-        return event.at.mono <= self.events[0].at.mono + policy.max_extension_s
+        within = event.at.mono <= self.events[0].at.mono + policy.max_extension_s
+        if policy.merge_gap_s is None:
+            return within
+        return within and event.at.mono - self.events[-1].at.mono < policy.merge_gap_s
 
     def save_at(self, policy: ClipPolicy) -> float:
         # `accepts` keeps every event within max_extension_s of the first one,
         # so this is never later than first + max_extension_s + post_roll_s.
-        return self.events[-1].at.mono + policy.post_roll_s
+        last = self.events[-1].at.mono
+        if policy.merge_gap_s is None:
+            return last + policy.post_roll_s
+        latest = self.events[0].at.mono + policy.max_extension_s + policy.post_roll_s
+        return min(last + max(policy.post_roll_s, policy.merge_gap_s), latest)
 
 
 class ClipScheduler:

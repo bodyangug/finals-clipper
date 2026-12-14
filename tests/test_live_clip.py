@@ -72,16 +72,16 @@ def test_a_double_kill_is_one_clip_cut_from_the_saved_buffer(tmp_path: Path) -> 
     clipper.on_event(event(ELIM, first))
     now.advance(3.0)
     clipper.on_event(event(ELIM, first + timedelta(seconds=3)))
-    now.advance(3.0)
+    now.advance(14.0)
     clipper.tick()
-    assert saver.saved == []  # post roll (4 s) after the second kill not over yet
+    assert saver.saved == []  # another kill could still join (merge gap 15 s)
     now.advance(1.5)
     clipper.tick()
 
     [replay] = saver.saved
     assert not replay.exists()  # the saved buffer is deleted once cut
-    # Saved 7.8 s after the first kill: in the 90 s file it sits at 82.2 s, the second at 85.2.
-    assert cuts == [(82.2 - 12, 85.2 + 4)]
+    # Saved 18.8 s after the first kill: in the 90 s file it sits at 71.2 s, the second at 74.2.
+    assert cuts == [(71.2 - 12, 74.2 + 4)]
     [(_path, sidecar)] = list(read_sidecars(tmp_path / "clips"))
     assert sidecar.clip == "20-00-00_elim-x2.mp4" and sidecar.counts == {ELIM: 2}
     assert [round(e.t_s, 1) for e in sidecar.events] == [12.4, 15.4]  # from the keyframe
@@ -110,7 +110,7 @@ def test_dry_run_saves_nothing(tmp_path: Path) -> None:
     clipper, now, saver, _ = make(tmp_path, dry_run=True)
     clipper.arm()
     clipper.on_event(event(ELIM, now.wall))
-    now.advance(10)
+    now.advance(20)
     clipper.tick()
     assert saver.saved == []
     [entry] = clipper.snapshot()["saved"]
@@ -126,7 +126,7 @@ def test_a_buffer_that_cannot_be_cut_is_kept_whole(tmp_path: Path) -> None:
     clipper._cutter = broken
     clipper.arm()
     clipper.on_event(event(ELIM, now.wall))
-    now.advance(10)
+    now.advance(20)
     clipper.tick()
     [entry] = clipper.snapshot()["saved"]
     assert entry["clips"] == ["Replay 1.mkv"]

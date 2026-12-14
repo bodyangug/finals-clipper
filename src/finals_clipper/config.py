@@ -117,7 +117,10 @@ class ClipConfig(_Model):
     post_roll_s: Seconds = 4.0
     # Per event type, overriding pre_roll_s / post_roll_s above.
     window: dict[EventType, ClipWindow] = Field(default_factory=dict)
-    max_extension_s: Seconds = 10.0  # live mode (replay buffer): events after the first one
+    max_extension_s: Seconds = 10.0  # scans: a moment to review groups events this close
+    # Live mode: a clip chains events (merge_gap_s) up to this long after its first, so that
+    # pre roll + this + post roll fits OBS's replay buffer (90 s).
+    live_chain_s: Seconds = 40.0
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
     merge_gap_s: Seconds = 15.0
