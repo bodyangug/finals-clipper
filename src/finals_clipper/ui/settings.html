@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finals Clipper — настройки</title>
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --line: #2a2e37; --text: #e6e8ec; --dim: #8b93a1;
+    --ok: #3ecf6e; --warn: #f0b429; --error: #ef4e4e; --accent: #4ea1ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px 8px; }
+  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--dim); overflow-wrap: anywhere; }
+  main { padding: 8px 24px 120px; display: grid; gap: 16px; max-width: 980px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+            padding: 14px 16px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; color: var(--dim);
+       text-transform: uppercase; letter-spacing: .04em; }
+  .note { color: var(--dim); margin: -4px 0 10px; }
+  .field { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(0, 3fr); gap: 4px 16px;
+           padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
+  .field:first-of-type { border-top: 0; }
+  @media (max-width: 720px) { .field { grid-template-columns: 1fr; } }
+  .field label { padding-top: 5px; }
+  .field .help { grid-column: 2; color: var(--dim); font-size: 12px; }
+  @media (max-width: 720px) { .field .help { grid-column: 1; } }
+  .field.changed label::after { content: " •"; color: var(--warn); }
+  input[type=text], input[type=number], input[type=password], select, textarea {
+    width: 100%; background: #0d0f12; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 8px; font: inherit; }
+  input[type=number] { max-width: 160px; }
+  textarea { font: 12px/1.5 Consolas, "Cascadia Mono", monospace; resize: vertical; }
+  textarea.paths { min-height: 56px; font: inherit; }
+  textarea.raw { min-height: 480px; }
+  input[type=checkbox] { width: 18px; height: 18px; margin: 5px 0 0; accent-color: var(--accent); }
+  button { background: #262a32; color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+           padding: 6px 14px; font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06111f; font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px;
+          border: 1px solid var(--line); color: var(--dim); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #15181dee;
+         border-top: 1px solid var(--line); padding: 10px 24px; display: flex; gap: 12px;
+         align-items: center; backdrop-filter: blur(4px); }
+  .bar .msg { white-space: pre-wrap; flex: 1; }
+  .msg.error { color: var(--error); } .msg.ok { color: var(--ok); } .msg.warn { color: var(--warn); }
+  details summary { cursor: pointer; color: var(--dim); text-transform: uppercase;
+                    font-weight: 600; font-size: 15px; letter-spacing: .04em; }
+  details[open] summary { margin-bottom: 10px; }
+  code { background: #0d0f12; padding: 0 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header><h1>Настройки</h1><span class="sub" id="path"></span></header>
+<main>
+  <div id="sections"></div>
+
+  <section id="obs-password">
+    <h2>Пароль OBS WebSocket</h2>
+    <p class="note">Пароль из OBS: Инструменты → Настройки сервера WebSocket. Он хранится не в
+      файле, а в переменной Windows <code id="pw-name"></code> вашей учётной записи: его увидят и
+      это приложение сразу, и программы, запущенные позже. Обратно на страницу он не
+      показывается.</p>
+    <div class="row" style="margin-bottom:8px">
+      Сейчас: <span id="pw-here" class="pill"></span> <span id="pw-saved" class="pill"></span>
+    </div>
+    <div class="row">
+      <input type="password" id="pw" autocomplete="new-password" placeholder="новый пароль" style="max-width:320px">
+      <button id="pw-set">Сохранить пароль</button>
+      <button id="pw-clear">Убрать</button>
+    </div>
+  </section>
+
+  <section id="app">
+    <h2>Приложение</h2>
+    <div class="field">
+      <label for="autostart">Запускать вместе с Windows</label>
+      <div><input type="checkbox" id="autostart"></div>
+      <div class="help">Ярлык в папке «Автозагрузка»: приложение стартует в трее при входе в Windows.</div>
+    </div>
+    <div class="field">
+      <label>Перезапуск</label>
+      <div class="row"><button id="restart">Перезапустить приложение</button></div>
+      <div class="help" id="restart-help">Настройки читаются при запуске: сохранённые изменения
+        вступают в силу после перезапуска. Пароль OBS — сразу.</div>
+    </div>
+  </section>
+
+  <section>
+    <details id="raw-box">
+      <summary>Весь config.toml</summary>
+      <p class="note">Для всего, чего нет выше (пороги детектора, области экрана, очки).
+        Сохраняется только файл, который проходит проверку; прежний остаётся в
+        <code>config.toml.bak</code>.</p>
+      <textarea class="raw" id="raw" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="raw-save">Сохранить файл</button>
+        <button id="raw-reset">Вернуть как в файле</button>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div class="bar">
+  <span class="msg" id="msg"></span>
+  <button id="discard" disabled>Отменить</button>
+  <button class="primary" id="save" disabled>Сохранить</button>
+</div>
+
+<script src="/nav.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+let form = null;         // the last /api/settings answer
+const fields = {};       // key -> {item, el, read()}
+let restartHint = false; // something was saved and the app has not restarted since
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+function say(text, kind = "") {
+  $("msg").textContent = text;
+  $("msg").className = "msg " + kind;
+}
+
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+function control(item) {
+  const id = "f-" + item.key.replace(/\./g, "-");
+  let el, read;
+  switch (item.kind) {
+    case "bool":
+      el = Object.assign(document.createElement("input"), { type: "checkbox", id, checked: !!item.value });
+      read = () => el.checked;
+      break;
+    case "int": case "float":
+      el = Object.assign(document.createElement("input"), { type: "number", id, value: item.value ?? "" });
+      el.step = item.kind === "int" ? "1" : "any";
+      if (item.min !== null) el.min = item.min;
+      if (item.max !== null) el.max = item.max;
+      read = () => (el.value === "" ? el.value : Number(el.value));
+      break;
+    case "choice":
+      el = document.createElement("select");
+      el.id = id;
+      for (const [value, label] of item.choices) el.add(new Option(label, value));
+      el.value = item.value ?? "";
+      read = () => el.value;
+      break;
+    case "paths":
+      el = Object.assign(document.createElement("textarea"), { id, className: "paths" });
+      el.value = (item.value || []).join("\n");
+      el.rows = Math.max(2, (item.value || []).length + 1);
+      read = () => el.value.split("\n").map((s) => s.trim()).filter(Boolean);
+      break;
+    default:
+      el = Object.assign(document.createElement("input"), { type: "text", id, value: item.value ?? "" });
+      el.spellcheck = false;
+      read = () => el.value.trim();
+  }
+  return { el, read };
+}
+
+function original(item) {
+  if (item.kind === "paths") return item.value || [];
+  if (item.kind === "choice" || item.kind === "optional_path" || item.kind === "text" || item.kind === "path")
+    return item.value ?? "";
+  return item.value;
+}
+
+function changes() {
+  const out = {};
+  for (const [key, f] of Object.entries(fields)) {
+    const now = f.read();
+    if (!same(now, original(f.item))) out[key] = now;
+  }
+  return out;
+}
+
+function refreshDirty() {
+  const dirty = changes();
+  for (const [key, f] of Object.entries(fields)) f.row.classList.toggle("changed", key in dirty);
+  const n = Object.keys(dirty).length;
+  $("save").disabled = $("discard").disabled = n === 0;
+  if (n) say(`Изменено: ${n}`, "warn");
+  else if ($("msg").textContent.startsWith("Изменено")) say(restartHint ? "Сохранено." : "", restartHint ? "ok" : "");
+}
+
+function render(data) {
+  form = data;
+  $("path").textContent = data.path;
+  const box = $("sections");
+  box.innerHTML = "";
+  for (const k of Object.keys(fields)) delete fields[k];
+  for (const sec of data.sections) {
+    const s = document.createElement("section");
+    s.innerHTML = `<h2>${esc(sec.title)}</h2>` + (sec.note ? `<p class="note">${esc(sec.note)}</p>` : "");
+    for (const item of sec.items) {
+      const row = document.createElement("div");
+      row.className = "field";
+      const { el, read } = control(item);
+      row.innerHTML = `<label for="${el.id}">${esc(item.label)}</label><div></div>` +
+        (item.help ? `<div class="help">${esc(item.help)}</div>` : "");
+      row.children[1].appendChild(el);
+      el.addEventListener("input", refreshDirty);
+      el.addEventListener("change", refreshDirty);
+      fields[item.key] = { item, el, read, row };
+      s.appendChild(row);
+    }
+    box.appendChild(s);
+  }
+  // OBS password, autostart, restart
+  const pw = data.obs_password;
+  $("pw-name").textContent = pw.name;
+  $("pw-here").textContent = pw.here ? "приложение его знает" : "приложение его не знает";
+  $("pw-here").className = "pill " + (pw.here ? "ok" : "warn");
+  $("pw-saved").textContent = pw.saved ? "сохранён в Windows" : "не сохранён в Windows";
+  $("pw-saved").className = "pill " + (pw.saved ? "ok" : "warn");
+  $("pw-clear").disabled = !pw.here && !pw.saved;
+  $("autostart").checked = !!data.autostart;
+  $("autostart").disabled = data.autostart === null;
+  $("restart").disabled = !data.can_restart;
+  if (!data.can_restart)
+    $("restart-help").textContent = "Это приложение запущено так, что само не перезапускается: " +
+      "закройте его и запустите снова, чтобы применить сохранённое.";
+  if (!$("raw").dataset.edited) $("raw").value = data.text;
+  refreshDirty();
+}
+
+async function load() {
+  try { render(await api("/api/settings")); }
+  catch (e) { say("Не удалось прочитать настройки: " + e.message, "error"); }
+}
+
+function saved(data) {
+  restartHint = true;
+  delete $("raw").dataset.edited;
+  render(data);
+  say(form.can_restart
+    ? "Сохранено. Изменения вступят в силу после перезапуска приложения."
+    : "Сохранено. Изменения вступят в силу, когда приложение запустится снова.", "ok");
+}
+
+$("save").onclick = async () => {
+  const c = changes();
+  if (!Object.keys(c).length) return;
+  $("save").disabled = true;
+  try { saved(await api("/api/settings", { changes: c })); }
+  catch (e) { say("Не сохранено:\n" + e.message, "error"); $("save").disabled = false; }
+};
+$("discard").onclick = () => { render(form); say(""); };
+
+$("raw").addEventListener("input", () => { $("raw").dataset.edited = "1"; });
+$("raw-reset").onclick = () => { delete $("raw").dataset.edited; $("raw").value = form.text; };
+$("raw-save").onclick = async () => {
+  try { saved(await api("/api/settings/text", { text: $("raw").value })); }
+  catch (e) { say("Файл не сохранён:\n" + e.message, "error"); }
+};
+
+async function setPassword(value) {
+  try {
+    const { obs_password } = await api("/api/settings/obs-password", { password: value });
+    form.obs_password = obs_password;
+    $("pw").value = "";
+    render(form);
+    say(value ? "Пароль сохранён: OBS переподключится через пару секунд." : "Пароль убран.", "ok");
+  } catch (e) { say("Пароль не сохранён: " + e.message, "error"); }
+}
+$("pw-set").onclick = () => {
+  if (!$("pw").value) { say("Введите пароль.", "warn"); return; }
+  setPassword($("pw").value);
+};
+$("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pw-set").click(); });
+$("pw-clear").onclick = () => {
+  if (confirm("Убрать пароль OBS? Без него приложение не подключится к OBS, если там включена проверка.")) setPassword("");
+};
+
+$("autostart").onchange = async () => {
+  try {
+    const { autostart } = await api("/api/settings/autostart", { on: $("autostart").checked });
+    $("autostart").checked = autostart;
+    say(autostart ? "Приложение будет запускаться с Windows." : "Запуск с Windows выключен.", "ok");
+  } catch (e) { say(e.message, "error"); load(); }
+};
+
+$("restart").onclick = async () => {
+  if (Object.keys(changes()).length && !confirm("Есть несохранённые изменения. Перезапустить без них?")) return;
+  try { await api("/api/restart", {}); }
+  catch (e) { say(e.message, "error"); return; }
+  say("Перезапускается…", "warn");
+  $("restart").disabled = true;
+  // The new app takes a few seconds and may come up on another port: the old address
+  // answers again only if it does not. Show the status page as soon as something answers.
+  const started = Date.now();
+  const wait = async () => {
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      if (res.ok && Date.now() - started > 1500) { restartHint = false; say("Перезапущено.", "ok"); load(); return; }
+    } catch (_) { /* not up yet */ }
+    if (Date.now() - started > 30000) {
+      say("Приложение перезапустилось, но, видимо, на другом адресе: откройте его из значка в трее.", "warn");
+      return;
+    }
+    setTimeout(wait, 1000);
+  };
+  setTimeout(wait, 2000);
+};
+
+window.addEventListener("beforeunload", (e) => {
+  if (Object.keys(changes()).length) { e.preventDefault(); e.returnValue = ""; }
+});
+load();
+</script>
+</body>
+</html>

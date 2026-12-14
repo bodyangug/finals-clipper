@@ -12,6 +12,7 @@ Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the rec
 from __future__ import annotations
 
 import json
+import os
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -37,6 +38,7 @@ PAGES = {
     "/records": ("finals_clipper.review", "library.html"),
     "/rec": ("finals_clipper.review", "page.html"),
     "/clips": ("finals_clipper.review", "clips.html"),
+    "/settings": ("finals_clipper.ui", "settings.html"),
 }
 
 
@@ -107,7 +109,7 @@ def make_handler(
                 script = resources.files("finals_clipper.ui").joinpath("nav.js")
                 self._send(script.read_bytes(), "text/javascript; charset=utf-8")
             elif path.startswith(
-                ("/api/status", "/api/preview", "/api/roi/", "/api/obs", "/clips/")
+                ("/api/status", "/api/preview", "/api/roi/", "/api/obs", "/clips/", "/api/settings")
             ):
                 self._status(path)
             elif path == "/api/library":
@@ -163,11 +165,49 @@ def make_handler(
             elif path.startswith("/clips/"):
                 clip = status.clip_file(unquote(path.removeprefix("/clips/")))
                 self._file(clip, CLIP_TYPES[clip.suffix])
+            elif path == "/api/settings":
+                self._json(status.settings_payload())
             else:
                 raise NotFoundError(path)
 
+        def _settings_post(self, path: str, body: dict[str, Any]) -> None:
+            if status is None:
+                raise NotFoundError(path)
+            try:
+                if path == "/api/settings":
+                    changes = body.get("changes")
+                    if not isinstance(changes, dict):
+                        raise ApiError(HTTPStatus.BAD_REQUEST, "expected {changes: {...}}")
+                    status.save_settings(changes)
+                elif path == "/api/settings/text":
+                    text = body.get("text")
+                    if not isinstance(text, str):
+                        raise ApiError(HTTPStatus.BAD_REQUEST, "expected {text: ...}")
+                    status.save_config_text(text)
+                elif path == "/api/settings/obs-password":
+                    password = body.get("password")
+                    if not isinstance(password, str):
+                        raise ApiError(HTTPStatus.BAD_REQUEST, "expected {password: ...}")
+                    self._json({"obs_password": status.set_obs_password(password)})
+                    return
+                elif path == "/api/settings/autostart":
+                    self._json({"autostart": status.set_autostart(bool(body.get("on")))})
+                    return
+                elif path == "/api/restart":
+                    status.request_restart()
+                    self._json({"restarting": True})
+                    return
+                else:
+                    raise NotFoundError(path)
+            except (ValueError, OSError) as exc:  # SettingsError, a refused variable or link
+                raise ApiError(HTTPStatus.BAD_REQUEST, str(exc)) from None
+            self._json(status.settings_payload())
+
         def _post(self, path: str, q: dict[str, str]) -> None:
             body = self._body()
+            if path.startswith(("/api/settings", "/api/restart")):
+                self._settings_post(path, body)
+                return
             if path in ("/api/scan", "/api/repair", "/api/clips"):
                 self._json(app.start(self._arg(q, "r"), path.removeprefix("/api/")))
             elif path == "/api/candidate":
@@ -277,6 +317,10 @@ def make_handler(
     return Handler
 
 
+# Set by an app restarting itself, so that its pages find the new one at the same address.
+RESTART_PORT_ENV = "FINALS_CLIPPER_PORT"
+
+
 def start_server(
     app: LibraryApp, status: StatusApp | None = None, port: int = 0
 ) -> ThreadingHTTPServer:
@@ -304,12 +348,23 @@ def serve(
 ) -> None:
     """Serve until Ctrl+C, running the live detector meanwhile; opens `open_path` in a browser.
 
-    `on_ready(base)` is told the address once the server listens. With `foreground`, the
-    server runs on a thread of its own and `foreground(base)` holds this one (the tray
-    icon): when it returns, the app stops.
+    `on_ready(base)` is told the address once the server listens. The server runs on a
+    thread of its own; this one waits for Ctrl+C or `status.quit` (a restart from the
+    settings page), or with `foreground`, runs `foreground(base)` (the tray icon, which
+    returns on Quit or once `status.quit` is set). Then the app stops.
     """
-    server = start_server(app, status, port)
+    server = None
+    again = os.environ.pop(RESTART_PORT_ENV, "")
+    if port == 0 and again.isdigit():  # restarted from the settings page: the same address
+        try:
+            server = start_server(app, status, int(again))
+        except OSError:
+            server = None
+    if server is None:
+        server = start_server(app, status, port)
     base = f"http://127.0.0.1:{server.server_address[1]}"
+    if status is not None:
+        status.port = server.server_address[1]
     print(f"Finals Clipper: {base}/  (Ctrl+C to stop)", flush=True)
     if on_ready is not None:
         on_ready(base)
@@ -321,17 +376,19 @@ def serve(
         session.start()
     if open_browser:
         webbrowser.open(base + open_path)
+    quit = status.quit if status is not None else threading.Event()
+    thread = threading.Thread(target=server.serve_forever, name="web", daemon=True)
+    thread.start()
     try:
         if foreground is None:
-            server.serve_forever()
+            while not quit.wait(0.5):  # a short wait, so that Ctrl+C gets through on Windows
+                pass
         else:
-            thread = threading.Thread(target=server.serve_forever, name="web", daemon=True)
-            thread.start()
             foreground(base)
-            server.shutdown()
     except KeyboardInterrupt:
         pass
     finally:
+        server.shutdown()
         if live is not None:
             live.stop()
         if session is not None:

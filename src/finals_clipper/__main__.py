@@ -13,6 +13,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from datetime import datetime
@@ -268,6 +269,7 @@ def run_app(
     open_path: str = "/",
     session: bool = True,
     foreground: Callable[[str, StatusApp], None] | None = None,
+    restartable: bool = False,
 ) -> int:
     """The app: status page, recordings dashboard and recording pages on one local server.
 
@@ -334,6 +336,7 @@ def run_app(
             daemon=True,
         ).start()
     status = StatusApp(config_path, live, output_dir=out, session=runner)
+    status.can_restart = restartable
     if runner is not None:
         runner.before_obs_close = lambda: status.obs.hold(30.0)
     try:
@@ -349,7 +352,35 @@ def run_app(
     finally:
         if lock is not None:
             lock.release()
+    if status.restart_requested:
+        relaunch(windowless=foreground is not None, port=status.port)
     return 0
+
+
+def relaunch(*, windowless: bool, port: int = 0) -> None:
+    """Start this app again, with the same arguments, once this one has let go (settings).
+
+    The tray app comes back without a console (pythonw); the console app in a console of its
+    own, since this one's ends with this process.
+    """
+    import subprocess
+
+    from finals_clipper.web import RESTART_PORT_ENV
+
+    env = dict(os.environ)
+    if port:
+        env[RESTART_PORT_ENV] = str(port)
+    exe = Path(sys.executable)
+    flags = 0
+    if sys.platform == "win32":
+        if windowless:
+            quiet = exe.with_name("pythonw.exe")
+            exe = quiet if quiet.exists() else exe
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            flags = subprocess.CREATE_NEW_CONSOLE
+    args = [str(exe), "-m", "finals_clipper", *sys.argv[1:]]
+    subprocess.Popen(args, cwd=Path.cwd(), env=env, creationflags=flags, close_fds=True)
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -452,6 +483,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
         out=args.out.resolve() if args.out else None,
         port=args.port,
         open_browser=not args.no_browser,
+        restartable=True,
         session=not args.no_session,
     )
 
@@ -480,12 +512,13 @@ def cmd_tray(args: argparse.Namespace) -> int:
                 status.status_payload,
                 config_path=config_path,
                 clip_dir=status.output_dir,
+                quit=status.quit,
             )
         except Exception:
             logging.getLogger("finals_clipper").exception("the tray icon failed")
             raise
 
-    return run_app(config_path, config, open_browser=False, foreground=tray)
+    return run_app(config_path, config, open_browser=False, foreground=tray, restartable=True)
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:

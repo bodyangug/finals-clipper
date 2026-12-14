@@ -138,7 +138,13 @@ multi-kills, kills, assists or revives, with a player (← → for the neighbour
 next one plays when a clip ends), its events to jump to, a link to its place in the
 recording, and **Переименовать** / **Удалить** (also ✎ / 🗑 on a card under the mouse). A
 renamed clip keeps its sidecar and shows its new name as its title; both wait while the clips
-are being re-encoded, which rewrites them by name. On the recording pages the top bar keeps the game, OBS and detector lights in
+are being re-encoded, which rewrites them by name. **Настройки** edits the common settings of
+`config.toml` as a form (session mode, clip length and name, re-encoding, how long clips and
+recordings are kept, OBS) and the whole file as text for the rest; it writes into the file and
+keeps its comments, saves nothing that would not load and keeps the previous file as
+`config.toml.bak`. It also sets the OBS WebSocket password as your user environment variable
+(`obs.password_env`, never a file, never shown back), turns starting with Windows on or off, and
+restarts the app so that saved settings take effect. On the recording pages the top bar keeps the game, OBS and detector lights in
 view. The status page is read-only, with a traffic light per part:
 
 - **Game**: is the game running (`Discovery-d.exe`; `Discovery.exe` is only its launcher), its window, image size, fullscreen or windowed,

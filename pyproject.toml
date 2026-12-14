@@ -15,6 +15,7 @@ dependencies = [
     "psutil>=7.2.2",
     "pydantic>=2.14.4",
     "pystray>=0.19",
+    "tomlkit>=0.13",
     "websocket-client>=1.9.2",
 ]
 
@@ -61,6 +62,7 @@ known-first-party = ["finals_clipper", "conftest"]
 # The status page speaks Russian: Cyrillic letters are not confusables there.
 "src/finals_clipper/ui/**" = ["RUF001"]
 "src/finals_clipper/tray.py" = ["RUF001"]
+"src/finals_clipper/settings.py" = ["RUF001"]
 "src/finals_clipper/capture.py" = ["RUF001"]
 "src/finals_clipper/obs.py" = ["RUF001"]
 "src/finals_clipper/obs_launcher.py" = ["RUF001"]

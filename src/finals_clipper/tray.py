@@ -86,8 +86,9 @@ def run_tray(
     *,
     config_path: Path,
     clip_dir: Callable[[], Path | None],
+    quit: threading.Event | None = None,
 ) -> None:
-    """Show the icon until Quit; `base` is the app's local address."""
+    """Show the icon until Quit (or `quit` is set); `base` is the app's local address."""
     import pystray
 
     def toggle_autostart(icon: Any, item: Any) -> None:
@@ -105,6 +106,7 @@ def run_tray(
         pystray.MenuItem("Записи", lambda: webbrowser.open(base + "/records")),
         pystray.MenuItem("Клипы", lambda: webbrowser.open(base + "/clips")),
         pystray.MenuItem("Папка клипов", lambda: open_folder(clip_dir())),
+        pystray.MenuItem("Настройки", lambda: webbrowser.open(base + "/settings")),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
             "Запускать с Windows", toggle_autostart, checked=lambda item: autostart.is_enabled()
@@ -130,6 +132,10 @@ def run_tray(
     def setup(icon: Any) -> None:
         icon.visible = True
         threading.Thread(target=refresh, name="tray", daemon=True).start()
+        if quit is not None:  # a restart from the settings page takes the icon down too
+            threading.Thread(
+                target=lambda: quit.wait() and icon.stop(), name="tray-quit", daemon=True
+            ).start()
 
     try:
         icon.run(setup=setup)

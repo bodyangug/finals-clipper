@@ -334,19 +334,23 @@ def load_config(path: Path) -> AppConfig:
     so the app behaves the same whatever the current directory is.
     """
     try:
-        with path.open("rb") as fh:
-            raw = tomllib.load(fh)
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise ConfigError(f"config file not found: {path}") from exc
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path}: invalid TOML: {exc}") from exc
+    return parse_config(text, path.parent.resolve(), name=str(path))
 
+
+def parse_config(text: str, base: Path, *, name: str = "config") -> AppConfig:
+    """Validate a config's TOML text; relative paths are resolved against `base`."""
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{name}: invalid TOML: {exc}") from exc
     try:
         config = AppConfig.model_validate(raw)
     except ValidationError as exc:
-        raise ConfigError(f"{path}: {exc}") from exc
-
-    return _resolve_paths(config, path.parent.resolve())
+        raise ConfigError(f"{name}: {exc}") from exc
+    return _resolve_paths(config, base)
 
 
 def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:

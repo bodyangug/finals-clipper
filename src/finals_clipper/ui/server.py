@@ -7,12 +7,13 @@ the page only shows its state.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
-from finals_clipper.config import GameConfig
+from finals_clipper.config import GameConfig, ObsConfig
 from finals_clipper.game import GameState, find_game
 from finals_clipper.obs import ObsMonitor
 from finals_clipper.process import ClipSidecar
@@ -57,6 +58,10 @@ class _Cached:
                 self._value, self._at = self._fn(), now
             return self._value
 
+    def clear(self) -> None:
+        with self._lock:
+            self._at = -1e9
+
 
 class StatusApp:
     def __init__(
@@ -81,6 +86,68 @@ class StatusApp:
         self._obs = _Cached(3.0, self._check_obs)
         self._clips = _Cached(5.0, self._check_clips)
         self._game = _Cached(2.0, self._check_game)
+        self.quit = threading.Event()  # set: the app stops (a restart, or the tray's Quit)
+        self.restart_requested = False
+        self.port = 0  # the server's, once it listens: a restart asks for it again
+        self.can_restart = False  # set by the app that knows how to start itself again
+
+    # --- settings page ------------------------------------------------------------------
+
+    def _password_env(self) -> str:
+        config = self.config
+        return config.obs.password_env if config else ObsConfig().password_env
+
+    def settings_payload(self) -> dict[str, Any]:
+        from finals_clipper import autostart, userenv
+        from finals_clipper.settings import read_settings
+
+        form = read_settings(self.config_path)
+        name = self._password_env()
+        form["obs_password"] = {"name": name, **userenv.describe(name)}
+        form["autostart"] = autostart.is_enabled() if sys.platform == "win32" else None
+        form["can_restart"] = self.can_restart
+        return form
+
+    def save_settings(self, changes: dict[str, Any]) -> None:
+        from finals_clipper.settings import save_changes
+
+        save_changes(self.config_path, changes)
+        self._config.clear()
+
+    def save_config_text(self, text: str) -> None:
+        from finals_clipper.settings import save_text
+
+        save_text(self.config_path, text)
+        self._config.clear()
+
+    def set_obs_password(self, password: str) -> dict[str, bool]:
+        """Store the WebSocket password as a user variable; the page never gets it back."""
+        from finals_clipper import userenv
+
+        name = self._password_env()
+        userenv.set_user_var(name, password)
+        self._obs.clear()  # the monitor reconnects with it on the next poll
+        return userenv.describe(name)
+
+    def set_autostart(self, on: bool) -> bool:
+        from finals_clipper import autostart
+
+        try:
+            if on:
+                autostart.enable(self.config_path)
+            else:
+                autostart.disable()
+        except autostart.AutostartError as exc:
+            raise ValueError(str(exc)) from None
+        return autostart.is_enabled()
+
+    def request_restart(self) -> None:
+        if not self.can_restart:
+            raise ValueError(
+                "это приложение не умеет перезапускаться само: закройте и запустите его"
+            )
+        self.restart_requested = True
+        self.quit.set()
 
     @property
     def config(self) -> AppConfig | None:
