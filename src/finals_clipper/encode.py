@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from finals_clipper.filelock import FileLock
-from finals_clipper.media import MediaError, Runner, find_tool, probe
+from finals_clipper.media import NO_WINDOW, MediaError, Runner, find_tool, probe
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ def _run_low(
     args: Sequence[str], *, capture_output: bool = False, check: bool = False
 ) -> subprocess.CompletedProcess[bytes]:
     """ffmpeg below normal priority: whatever else runs comes first."""
-    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
+    flags = (subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0) | NO_WINDOW
     return subprocess.run(args, capture_output=capture_output, check=check, creationflags=flags)
 
 

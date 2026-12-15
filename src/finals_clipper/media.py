@@ -11,6 +11,7 @@ import contextlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
@@ -37,10 +38,15 @@ class Runner(Protocol):
     ) -> subprocess.CompletedProcess[bytes]: ...
 
 
+# ffmpeg and ffprobe are console programs: started from an app without a console (the tray
+# app runs on pythonw) each would open a console window of its own, over the game.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+
 def _run(
     args: Sequence[str], *, capture_output: bool, check: bool
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, capture_output=capture_output, check=check)
+    return subprocess.run(args, capture_output=capture_output, check=check, creationflags=NO_WINDOW)
 
 
 def find_tool(name: str) -> str:
@@ -221,7 +227,9 @@ def read_roi_frames(
     # stderr goes to a temp file, not a pipe: a damaged recording can make ffmpeg print an
     # error per frame, and a full stderr pipe would block it while we wait on stdout.
     with tempfile.TemporaryFile() as err_file:
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err_file)
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=err_file, creationflags=NO_WINDOW
+        )
         assert proc.stdout is not None
         finished = False
         leftover = 0
@@ -342,7 +350,9 @@ def remux(
         "-map", "0", "-c", "copy", "-progress", "pipe:1", "-nostats", str(dest),
     ]  # fmt: skip
     with tempfile.TemporaryFile() as err_file:
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err_file)
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=err_file, creationflags=NO_WINDOW
+        )
         assert proc.stdout is not None
         for raw in proc.stdout:
             key, _, value = raw.decode("ascii", "replace").strip().partition("=")

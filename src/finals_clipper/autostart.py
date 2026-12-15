@@ -54,7 +54,8 @@ def launch_command(config_path: Path) -> tuple[Path, list[str], Path]:
 
 
 def _run(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, capture_output=True, check=False, env=env)
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # PowerShell
+    return subprocess.run(args, capture_output=True, check=False, env=env, creationflags=flags)
 
 
 def enable(config_path: Path, *, folder: Path | None = None, run: Run = _run) -> Path:

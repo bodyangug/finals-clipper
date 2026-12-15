@@ -29,7 +29,7 @@ from finals_clipper.detectors.score_row import SAMPLES_S, ScoreRow
 from finals_clipper.detectors.template import TemplateDetector, TemplateError, detector_for
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, GameEvent, Timestamp
-from finals_clipper.media import MediaError, PixelRegion, find_tool, probe
+from finals_clipper.media import NO_WINDOW, MediaError, PixelRegion, find_tool, probe
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -105,7 +105,9 @@ class VideoFileSource:
         ]  # fmt: skip
         size = info.width * info.height * 3
         with tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err)
+            proc = subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=err, creationflags=NO_WINDOW
+            )
             assert proc.stdout is not None
             finished = False
             try:
