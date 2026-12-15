@@ -44,6 +44,7 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 CREATE_NO_WINDOW = 0x08000000
+_CONSOLE_ENCODING = "oem" if os.name == "nt" else "utf-8"  # what taskkill writes in
 
 
 class ObsLaunchError(Exception):
@@ -96,12 +97,15 @@ def end_process(pid: int) -> None:
 
 def request_close(pid: int) -> None:
     """Ask a GUI process to close (WM_CLOSE to its windows), as its close button would."""
-    subprocess.run(
+    done = subprocess.run(
         ["taskkill", "/PID", str(pid)],
         capture_output=True,
         check=False,
         creationflags=CREATE_NO_WINDOW,
     )
+    if done.returncode != 0:  # OBS once ignored the request (2026-12-16); keep the reason
+        reason = (done.stderr or done.stdout).decode(_CONSOLE_ENCODING, "replace").strip()
+        log.warning("close request to pid %s refused (%s): %s", pid, done.returncode, reason)
 
 
 class ObsLauncher:

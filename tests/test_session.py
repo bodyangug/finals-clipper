@@ -22,6 +22,7 @@ from finals_clipper.obs_launcher import (
     ObsLauncher,
     ObsLaunchError,
     crashed_last_time,
+    request_close,
     spawn_detached,
 )
 from finals_clipper.process import ClipResult, ProcessResult
@@ -118,6 +119,19 @@ def test_launcher_closes_gently(tmp_path: Path) -> None:
     launcher, _, _, closed = make_launcher(tmp_path, clock)
     launcher.ensure_running()
     assert launcher.close() is True and closed == [4242] and launcher.launched is None
+
+
+def test_a_refused_close_request_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args, 1, b"", b"ERROR: can only be terminated forcefully"
+        )
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    request_close(4242)
+    assert "close request to pid 4242 refused (1): ERROR: can only be terminated" in caplog.text
 
 
 def test_launcher_never_kills_an_obs_that_has_not_begun_its_shutdown(tmp_path: Path) -> None:
