@@ -54,6 +54,15 @@ def test_bar_across_the_bottom_means_dead() -> None:
     assert red_share(np.zeros((0, 0, 3), dtype=np.uint8)) == 0.0
 
 
+def test_obs_screenshots_with_alpha_read_the_same() -> None:
+    # The session follows the match on OBS screenshots, which are BGRA.
+    for kind in ({"bar": True}, {}, {"red_floor": True}):
+        bgr = screen(**kind)  # type: ignore[arg-type]
+        bgra = np.dstack([bgr, np.full(bgr.shape[:2], 255, np.uint8)])
+        assert BAR.read(bgra) == BAR.read(bgr)
+        assert BAR.is_dead(bgra) == bool(kind.get("bar"))
+
+
 def test_bar_region_and_strip() -> None:
     region = BAR.region(2560, 1440)
     assert (region.left, region.right, region.bottom) == (77, 2483, 1427)

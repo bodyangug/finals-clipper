@@ -53,7 +53,7 @@ def edge_share(strip: NDArray[np.uint8], rows: range, gap: int) -> float:
     part = np.ascontiguousarray(strip[first : rows.stop + gap])
     if part.size == 0:
         return 0.0
-    b, g, r = cv2.split(part)
+    b, g, r = cv2.split(part)[:3]  # OBS screenshots come with an alpha channel
     total = cv2.add(cv2.add(b, g, dtype=cv2.CV_16S), r, dtype=cv2.CV_16S)  # B + G + R
     best = 0.0
     for y in rows:
