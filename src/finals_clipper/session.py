@@ -40,7 +40,6 @@ from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, ObsRequestErro
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
 from finals_clipper.process import GB, process_recording, prune
 from finals_clipper.review.library import save_scan
-from finals_clipper.sound import play_saved
 from finals_clipper.storage import VIDEO_SUFFIXES, Recording, prune_recordings
 
 if TYPE_CHECKING:
@@ -631,7 +630,6 @@ class SessionRunner:
                     recorder,
                     output_dir=output_dir,
                     dry_run=s.dry_run,
-                    on_saved=chime(config) if config.clip.sound else None,
                 )
                 if live
                 else None
@@ -865,12 +863,6 @@ class SessionRunner:
         data["processing"] = self.processor.snapshot()
         data["live"] = self.clipper.snapshot() if self.clipper is not None else None
         return data
-
-
-def chime(config: AppConfig) -> Callable[[], None]:
-    """The sound a saved live clip makes."""
-    sound_file = config.clip.sound_file
-    return lambda: play_saved(sound_file)
 
 
 def setup_logging(path: Path) -> None:

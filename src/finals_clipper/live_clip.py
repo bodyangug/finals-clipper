@@ -76,7 +76,6 @@ class LiveClipper:
         prober: Callable[[Path], VideoInfo] = probe,
         cutter: Callable[[Path, Path, float, float], float] = cut_copy,
         background: bool = True,
-        on_saved: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self._saver = saver
@@ -95,7 +94,6 @@ class LiveClipper:
         self._thread: threading.Thread | None = None
         self._background = background  # tick on a thread of its own (tests tick by hand)
         self.history: list[SavedClip] = []  # newest last
-        self._on_saved = on_saved  # after each save that made clips (the chime)
 
     # --- the match ------------------------------------------------------------------------
 
@@ -174,8 +172,6 @@ class LiveClipper:
                     log.info("dry run: would save a clip of %s", _describe(request.events))
                 else:
                     entry.clips = self._cut(request)
-                    if entry.clips and self._on_saved is not None:
-                        self._on_saved()
             except Exception as exc:  # reported on the page; the next clip may work
                 log.exception("could not save a live clip")
                 entry.error = str(exc)

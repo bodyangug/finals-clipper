@@ -92,8 +92,6 @@ output_dir = "D:/Clips/TheFinals"
 # Placeholders: {date} {time} {event} {count} {events} {score}. No extension: cut clips
 # are .mp4 (.mkv if the codec does not fit mp4), replays keep the extension OBS wrote.
 filename = "{time}_{event}-x{count}_s{score}"
-# Live mode chimes when a clip is saved: `sound = false` turns it off, and
-# sound_file = "C:/Windows/Media/Windows Notify.wav" plays a WAV of your own instead.
 
 # Clips are cut without re-encoding, so they keep OBS's bitrate (~150 Mbit/s at 1440p60,
 # ~250 MB for a 15 s clip). Once the game is closed (after a session's clips are cut, after

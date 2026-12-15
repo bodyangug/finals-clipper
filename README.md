@@ -237,8 +237,7 @@ event so it fits the buffer. Once nothing more can join (`merge_gap_s` after the
 the buffer is saved, the clip
 window is cut out of the saved file without re-encoding (same name, score and sidecar as
 clips cut from recordings) and the saved buffer is deleted. When the match ends, what still
-waits is saved at once. A saved clip plays a short chime (`[clip] sound = false` turns it
-off, `sound_file` plays a WAV of your own). If a saved buffer cannot be cut it is kept whole. `dry_run = true`
+waits is saved at once. If a saved buffer cannot be cut it is kept whole. `dry_run = true`
 only logs the clips it would save. The status page's **Session** card shows the buffer and
 the clips saved. Without recordings there is nothing to review: use `mode = "record"` for
 that.

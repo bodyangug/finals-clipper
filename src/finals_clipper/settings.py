@@ -33,7 +33,7 @@ class SettingsError(ValueError):
 class Setting:
     key: str  # dotted path in the TOML file, e.g. "clip.encode.cq"
     label: str
-    kind: str  # bool, int, float, text, path, optional_path, paths, choice
+    kind: str  # bool, int, float, text, path, paths, choice
     help: str = ""
     choices: tuple[tuple[str, str], ...] = ()  # (value, label)
     minimum: float | None = None
@@ -108,10 +108,6 @@ SECTIONS = (
                 "Имя файла клипа",
                 "text",
                 "Подстановки: {date} {time} {event} {count} {events} {score}.",
-            ),
-            Setting("clip.sound", "Звук при сохранении клипа", "bool"),
-            Setting(
-                "clip.sound_file", "Свой звук (WAV)", "optional_path", "Пусто: встроенный сигнал."
             ),
             Setting(
                 "clip.encode.codec",
@@ -298,13 +294,11 @@ def coerce(setting: Setting, value: Any) -> Any:
             if setting.maximum is not None and number > setting.maximum:
                 raise SettingsError(f"{label}: не больше {setting.maximum:g}")
             return number
-        case "text" | "path" | "optional_path":
+        case "text" | "path":
             if not isinstance(value, str):
                 raise SettingsError(f"{label}: ожидается текст")
             text = value.strip()
             if not text:
-                if setting.kind == "optional_path":
-                    return None
                 raise SettingsError(f"{label}: не может быть пустым")
             return text
         case "paths":

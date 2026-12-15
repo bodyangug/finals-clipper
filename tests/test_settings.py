@@ -44,19 +44,21 @@ mode = "live"
 def test_changes_keep_comments_and_untouched_lines() -> None:
     out = apply_changes(
         COMMENTED,
-        {"clip.encode.cq": "30", "clip.sound": False, "session.dry_run": True, "obs.port": 4456},
+        {
+            "clip.encode.cq": "30",
+            "session.delete_source": True,
+            "session.dry_run": True,
+            "obs.port": 4456,
+        },
     )
     assert "# Top comment stays." in out and "# where clips go" in out
     assert "cq = 30                # quality" in out
-    assert "sound = false" in out and "dry_run = true" in out
+    assert "delete_source = true" in out and "dry_run = true" in out
     assert "[obs]" in out and "port = 4456" in out
     assert 'mode = "live"' in out and "pre_roll_s = 12.0" in out
 
 
 def test_empty_optional_values_remove_their_key() -> None:
-    text = COMMENTED.replace("pre_roll_s = 12.0", 'pre_roll_s = 12.0\nsound_file = "a.wav"')
-    out = apply_changes(text, {"clip.sound_file": "  "})
-    assert "sound_file" not in out
     out = apply_changes(COMMENTED + '\n[review]\nhwaccel = "cuda"\n', {"review.hwaccel": ""})
     assert "hwaccel" not in out
 
@@ -69,7 +71,7 @@ def test_empty_optional_values_remove_their_key() -> None:
         ("clip.pre_roll_s", "abc", "не число"),
         ("clip.pre_roll_s", "nan", "не число"),
         ("clip.pre_roll_s", -1, "не меньше 0"),
-        ("clip.sound", "yes", "да/нет"),
+        ("session.dry_run", "yes", "да/нет"),
         ("session.mode", "turbo", "можно только"),
         ("clip.output_dir", "", "не может быть пустым"),
         ("obs.port", True, "число"),
@@ -109,7 +111,6 @@ def test_the_form_shows_the_file_or_the_defaults(tmp_path: Path) -> None:
     assert set(items) == set(SETTINGS)
     assert items["clip.output_dir"]["value"] == "clips"  # from the file, as written
     assert items["clip.encode.cq"]["value"] == 34  # not in the file: the default
-    assert items["clip.sound_file"]["value"] is None
     assert items["review.hwaccel"]["value"] == ""
     assert form["text"] == path.read_text(encoding="utf-8")
 

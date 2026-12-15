@@ -179,7 +179,7 @@ function control(item) {
 
 function original(item) {
   if (item.kind === "paths") return item.value || [];
-  if (item.kind === "choice" || item.kind === "optional_path" || item.kind === "text" || item.kind === "path")
+  if (item.kind === "choice" || item.kind === "text" || item.kind === "path")
     return item.value ?? "";
   return item.value;
 }
