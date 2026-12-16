@@ -670,6 +670,7 @@ class SessionRunner:
                     recorder,
                     output_dir=output_dir,
                     dry_run=s.dry_run,
+                    left_list=s.log_file.with_name("left-buffers.txt"),
                     inputs=(
                         InputRecorder.for_game(config.game.process_names)
                         if config.clip.keys
@@ -875,6 +876,8 @@ class SessionRunner:
         if self.clipper is not None:
             self.clipper.disarm()  # save what waits while the buffer still runs
         path = self.recorder.stop()
+        if self.clipper is not None:  # a save of the last seconds, written after the stop
+            self.clipper.after_stop(self.recorder.record_dir)
         if path is None:
             return
         self._note(f"записано: {path.name}")

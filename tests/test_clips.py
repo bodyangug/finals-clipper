@@ -254,3 +254,20 @@ def test_failed_save_does_not_leave_a_stale_request(make_event: MakeEvent) -> No
     with pytest.raises(ConnectionError):
         manager.tick(ts(10).mono)
     assert manager.awaiting_file_count == 0
+
+
+def test_a_move_that_fails_midway_leaves_no_half_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "Replay.mkv"
+    src.write_bytes(b"x" * 100)
+    dest = tmp_path / "clips" / "Replay.mkv"
+
+    def full_disk(a: Path, b: Path) -> None:
+        Path(b).write_bytes(b"x" * 10)  # copied part of it, then the drive filled up
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("finals_clipper.clips.shutil.move", full_disk)
+    with pytest.raises(OSError, match="space"):
+        move_clip(src, dest)
+    assert src.read_bytes() == b"x" * 100 and not dest.exists()

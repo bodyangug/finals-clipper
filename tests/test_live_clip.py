@@ -81,9 +81,9 @@ def make(
         dest.write_bytes(b"clip")
         return start_s - 0.4  # the keyframe before
 
+    kw.setdefault("prober", lambda p: VideoInfo(2560, 1440, BUFFER_S, 60.0, "h264"))
     clipper = LiveClipper(
         config, saver, clock=lambda: now.mono, now=lambda: now.wall,
-        prober=lambda p: VideoInfo(2560, 1440, BUFFER_S, 60.0, "h264"),
         cutter=cutter, background=False, **kw,
     )  # fmt: skip
     return clipper, now, saver, cuts
@@ -338,4 +338,51 @@ def test_a_save_of_ours_written_late_is_not_taken_for_a_press(tmp_path: Path) ->
     now.advance(2)
     clipper.tick()  # the hotkey poll now sees that file
     assert cuts == []  # no "saved with F8" clip for a key nobody pressed
-    assert [bool(h.error) for h in clipper.history] == [True]  # only our failed save
+    assert [bool(h.error) for h in clipper.history] == [True, False]  # failed, then kept
+    [_kept] = (tmp_path / "clips").rglob("Replay 1.mkv")  # whole: its events are gone
+    assert not (tmp_path / "Replay 1.mkv").exists()
+
+
+def test_a_press_in_the_last_seconds_is_found_after_the_buffer_stops(
+    tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    clipper, _now, saver, cuts = make(tmp_path, sleep=lambda s: None)
+    saver.hotkey("Replay before.mkv")  # an earlier match's: left alone
+    clipper.arm()
+    clipper.disarm()  # the match ends; OBS has not reported the save yet
+    saver.last = None  # and can no longer be asked: the buffer is stopped
+    (tmp_path / "Replay pressed.mkv").write_bytes(b"replay")  # written after the stop
+    (tmp_path / "2026-12-16 19-00-00.mkv").write_bytes(b"own recording")  # not a replay
+    clipper.after_stop(tmp_path)
+    assert cuts == [(BUFFER_S - 30, BUFFER_S)]
+    assert not (tmp_path / "Replay pressed.mkv").exists()
+    assert (tmp_path / "Replay before.mkv").exists()
+    assert (tmp_path / "2026-12-16 19-00-00.mkv").exists()
+    assert shown[-1] == ("Клип сохранён", "по F8: последние 30 с")
+    clipper.after_stop(tmp_path)
+    assert len(cuts) == 1  # once
+
+
+def test_a_buffer_that_cannot_be_moved_is_moved_after_a_later_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = tmp_path / "logs" / "left-buffers.txt"
+    clipper, now, saver, _cuts = make(
+        tmp_path, left_list=left, prober=lambda p: (_ for _ in ()).throw(MediaError("bad"))
+    )
+
+    def full_disk(src: Path, dest: Path) -> Path:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("finals_clipper.live_clip.move_clip", full_disk)
+        clipper.arm()
+        clipper.on_event(event(ELIM, now.wall))
+        now.advance(20)
+        clipper.tick()
+    [replay] = saver.saved
+    assert replay.exists() and left.read_text(encoding="utf-8") == f"{replay}\n"
+    clipper.disarm()
+    clipper.after_stop(None)  # the next match's end: there is room now
+    assert not replay.exists() and not left.exists()
+    assert list((tmp_path / "clips").rglob(replay.name))

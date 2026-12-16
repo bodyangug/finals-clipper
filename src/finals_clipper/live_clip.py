@@ -12,7 +12,13 @@ naming, score and sidecar JSON as clips cut from recordings. The saved buffer is
 The player can save a moment too, with OBS's own "save replay" hotkey (`[obs] save_hotkey`,
 bound by the OBS set-up): no key is read here. Every second the clipper asks OBS for the
 file it saved last; one it did not save itself is the player's, and its last `hotkey_s` are
-cut into a clip of a `manual` event. When the match ends, a notification sums up its clips.
+cut into a clip of a `manual` event. OBS can be asked only while the buffer runs, so a save
+made in the match's last seconds is found in OBS's folder once the buffer has stopped. When
+the match ends, a notification sums up its clips.
+
+A saved buffer that cannot be cut is kept whole among the clips; one that cannot even be
+moved there (a full disk) is noted and moved at the end of a later match, so the 1-2 GB
+files do not pile up in OBS's folder.
 
 Times: an event carries the wall time of its popup's first frame. The saved file ends when
 the save was asked for, so it starts `duration` before that; event times inside it follow.
@@ -26,6 +32,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from finals_clipper import notify
@@ -34,10 +41,10 @@ from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.media import MediaError, cut_copy, probe
 from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
 from finals_clipper.process import cut_clip, plan
+from finals_clipper.storage import VIDEO_SUFFIXES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from finals_clipper.clips import ClipRequest
     from finals_clipper.config import AppConfig
@@ -52,6 +59,14 @@ TICK_S = 0.25
 # game's popups (another HUD scale, resolution or language): the player is told.
 QUIET_MATCH_S = 300.0
 HOTKEY_POLL_S = 1.0  # how often OBS is asked whether the player saved the buffer
+REPLAY_PREFIX = "Replay"  # OBS names its replay buffer saves "Replay <date> <time>.mkv"
+WRITTEN_SETTLE_S = 0.5  # a file this long the same size is written
+WRITTEN_TIMEOUT_S = 20.0
+
+
+def _created(path: Path) -> float:
+    st = path.stat()
+    return float(getattr(st, "st_birthtime", st.st_ctime))
 
 
 class ReplaySaver(Protocol):
@@ -114,6 +129,8 @@ class LiveClipper:
         cutter: Callable[[Path, Path, float, float], float] = cut_copy,
         background: bool = True,
         inputs: InputRecorder | None = None,
+        left_list: Path | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.config = config
         self._inputs = inputs  # the keys held, for the overlay ([clip] keys)
@@ -122,6 +139,8 @@ class LiveClipper:
         self.dry_run = dry_run
         self._clock, self._now = clock, now
         self._prober, self._cutter = prober, cutter
+        self._left_list = left_list  # saved buffers a failure left in OBS's folder
+        self._sleep = sleep
         self._policy = ClipPolicy(
             post_roll(config), config.clip.live_chain_s, config.clip.merge_gap_s
         )
@@ -134,6 +153,8 @@ class LiveClipper:
         self._background = background  # tick on a thread of its own (tests tick by hand)
         self.history: list[SavedClip] = []  # newest last
         self._seen: Path | None = None  # the last saved buffer known not to be the player's
+        self._handled: set[Path] = set()  # saved buffers of this match already dealt with
+        self._armed_epoch = 0.0  # time.time() at arm: files OBS saved since are this match's
         self._last_poll = -1e9
         self._clips = 0  # this match's clips, for the notification at its end
         self._kinds: Counter[EventType] = Counter()
@@ -153,11 +174,14 @@ class LiveClipper:
             self._scheduler = ClipScheduler(self._policy)
             self._clips, self._kinds = 0, Counter()
             self._events, self._armed_at = 0, self._clock()
+        self._armed_epoch = time.time()
         try:  # what OBS saved before this match is not a hotkey save of this one
             self._seen = self._saver.last_replay()
         except Exception as exc:
             log.debug("last replay unknown: %s", exc)
             self._seen = None
+        self._handled = {self._seen} if self._seen is not None else set()
+        self._unclaimed = False
         self._last_poll = self._clock()
         if self._inputs is not None:
             self._inputs.start()
@@ -262,43 +286,51 @@ class LiveClipper:
         except Exception as exc:  # OBS busy or gone: the session loop sees to that
             log.debug("could not ask OBS for its last replay: %s", exc)
             return
-        if last is None or last == self._seen:
+        if last is None or last == self._seen or last in self._handled:
             return
+        self._take(last)
+
+    def _take(self, last: Path) -> None:
+        """A saved buffer we did not ask for: the player's (cut its last seconds), or the
+        save of ours that timed out, written after all (kept whole: its events are gone)."""
         self._seen = last
-        if self._unclaimed:  # the save of ours that timed out, written after all: not a press
-            self._unclaimed = False
-            log.warning("a late save of ours (%s) is left in OBS's folder", last.name)
-            return
+        self._handled.add(last)
+        late, self._unclaimed = self._unclaimed, False
         entry = SavedClip(self._now().strftime("%H:%M:%S"), 1)
         try:
             if self.dry_run or not last.is_file():
-                log.info("hotkey save %s: dry run or gone, no clip", last.name)
+                log.info("save %s: dry run or gone, no clip", last.name)
                 return
-            entry.clips = self._cut_hotkey(last)
+            if late:
+                log.warning("a late save of ours (%s): kept whole", last.name)
+                entry.clips = [self._keep_whole(last, self._now())]
+            else:
+                entry.clips = self._cut_hotkey(last)
         except Exception as exc:
             log.exception("could not cut the clip saved with the hotkey")
             entry.error = str(exc)
         with self._lock:
             self.history = [*self.history[-49:], entry]
-        if entry.clips and self.config.session.notify:
+        if entry.clips and not late and self.config.session.notify:
             key = self.config.obs.save_key or "клавише"
             notify.notify("Клип сохранён", f"по {key}: последние {self.config.clip.hotkey_s:.0f} с")
 
     def _cut_hotkey(self, replay: Path) -> list[str]:
         """The last `hotkey_s` of a buffer the player saved, as a clip of a `manual` event."""
         saved = self._saved_at(replay)
-        info = self._prober(replay)
-        starts = saved - timedelta(seconds=info.duration_s)
-        press = GameEvent(
-            EventType.MANUAL, Timestamp(mono=info.duration_s, wall=saved), confidence=1.0
-        )
-        [clip] = plan_clips(
-            [press],
-            max_extension_s=0.0,
-            default_window=Window(self.config.clip.hotkey_s, 0.0),
-            bounds=(0.0, info.duration_s),
-        )
-        return self._cut_planned(replay, [clip], starts)
+
+        def last_seconds(info: VideoInfo) -> list[PlannedClip]:
+            press = GameEvent(
+                EventType.MANUAL, Timestamp(mono=info.duration_s, wall=saved), confidence=1.0
+            )
+            return plan_clips(
+                [press],
+                max_extension_s=0.0,
+                default_window=Window(self.config.clip.hotkey_s, 0.0),
+                bounds=(0.0, info.duration_s),
+            )
+
+        return self._cut_planned(replay, saved, last_seconds)
 
     def _run(self) -> None:
         while not self._stop.wait(TICK_S):
@@ -331,23 +363,27 @@ class LiveClipper:
             self._unclaimed = True  # OBS may still write it: not to be taken for a press
             raise
         self._seen = replay  # ours, not the player's (even if it cannot be read below)
-        info = self._prober(replay)
-        starts = asked - timedelta(seconds=info.duration_s)
-        # Where each event sits in the file, on the monotonic clock: the wall clock may jump
-        # (summer time, a time sync) and would move every event out of the buffer.
-        events = [
-            GameEvent(
-                kind=e.kind,
-                at=Timestamp(mono=info.duration_s - (asked_mono - e.at.mono), wall=e.at.wall),
-                confidence=e.confidence,
-            )
-            for e in request.events
-        ]
-        if events[0].at.mono < 0:
-            log.warning(
-                "the buffer is shorter than the clip: it starts %.1f s late", -events[0].at.mono
-            )
-        return self._cut_planned(replay, plan(events, self.config, info.duration_s), starts)
+        self._handled.add(replay)
+
+        def clips(info: VideoInfo) -> list[PlannedClip]:
+            # Where each event sits in the file, on the monotonic clock: the wall clock may
+            # jump (summer time, a time sync) and would move every event out of the buffer.
+            events = [
+                GameEvent(
+                    kind=e.kind,
+                    at=Timestamp(mono=info.duration_s - (asked_mono - e.at.mono), wall=e.at.wall),
+                    confidence=e.confidence,
+                )
+                for e in request.events
+            ]
+            if events[0].at.mono < 0:
+                log.warning(
+                    "the buffer is shorter than the clip: it starts %.1f s late",
+                    -events[0].at.mono,
+                )
+            return plan(events, self.config, info.duration_s)
+
+        return self._cut_planned(replay, asked, clips)
 
     def _saved_at(self, replay: Path) -> datetime:
         """When the player pressed the save key: OBS creates the file then, and reports it
@@ -360,10 +396,20 @@ class LiveClipper:
             return now
         return created if timedelta(0) <= now - created <= timedelta(seconds=30) else now
 
-    def _cut_planned(self, replay: Path, clips: list[PlannedClip], starts: datetime) -> list[str]:
-        """Cut `clips` out of a saved buffer, then delete it (kept whole if cutting fails)."""
+    def _cut_planned(
+        self,
+        replay: Path,
+        ends: datetime,
+        make: Callable[[VideoInfo], list[PlannedClip]],
+    ) -> list[str]:
+        """Cut the clips `make` plans out of a saved buffer that ended at `ends`, then delete
+        it. If it cannot be read or cut, it is kept whole among the clips instead."""
         made: list[str] = []
+        starts = ends
         try:
+            info = self._prober(replay)
+            starts = ends - timedelta(seconds=info.duration_s)
+            clips = make(info)  # ValueError: a buffer of no length
             if not clips:  # nothing fits the buffer (it is shorter than thought): keep it
                 raise MediaError("no clip fits the saved buffer")
             for clip in clips:
@@ -378,18 +424,126 @@ class LiveClipper:
                     self._clips += 1
                     self._kinds.update(e.kind for e in clip.events)
                 log.info("live clip %s (%s)", final, _describe(clip.events))
-        except (MediaError, OSError):
-            if made:
-                raise
-            # Cutting failed: keep the whole saved buffer as the clip rather than nothing.
-            dest = self._out / starts.strftime("%Y-%m-%d") / replay.name
-            final = move_clip(replay, dest)
-            log.warning("could not cut the replay; kept it whole as %s", final)
-            with self._lock:
-                self._clips += 1
-            return [final.name]
+        except (MediaError, OSError, ValueError) as exc:
+            # Cutting failed: keep the whole saved buffer rather than lose what is not cut.
+            log.warning("could not cut %s (%s)", replay.name, exc)
+            return [*made, self._keep_whole(replay, starts)]
         replay.unlink(missing_ok=True)
         return made
+
+    def _keep_whole(self, replay: Path, starts: datetime) -> str:
+        """Move a saved buffer whole into the clips (its day's folder). One that cannot be
+        moved is noted, to be moved at the end of a later match."""
+        dest = self._out / starts.strftime("%Y-%m-%d") / replay.name
+        try:
+            final = move_clip(replay, dest)
+        except OSError:
+            self._note_left(replay)
+            raise
+        log.warning("saved buffer kept whole as %s", final)
+        with self._lock:
+            self._clips += 1
+        return final.name
+
+    # --- after the buffer stopped ---------------------------------------------------------
+
+    def after_stop(self, folder: Path | None) -> None:
+        """The match's buffer has stopped: OBS can no longer be asked for its saves, so a
+        save the player made in the match's last seconds (written only now) is looked for
+        in `folder`, OBS's. Buffers an earlier failure left there are moved now too."""
+        if self.dry_run:
+            return
+        with self._saving:
+            if folder is not None:
+                try:
+                    fresh = self._fresh_saves(folder)
+                except OSError as exc:
+                    log.warning("cannot look into %s: %s", folder, exc)
+                    fresh = []
+                for replay in fresh:
+                    if self._written(replay):
+                        self._take(replay)
+                    else:
+                        log.warning("%s is still being written: left in OBS's folder", replay)
+            self._move_left()
+
+    def _fresh_saves(self, folder: Path) -> list[Path]:
+        """Replay buffer saves in `folder` made during this match and not dealt with."""
+        found: list[tuple[float, Path]] = []
+        for p in folder.iterdir():
+            if not p.name.startswith(REPLAY_PREFIX) or p.suffix.lower() not in VIDEO_SUFFIXES:
+                continue
+            if p in self._handled or p == self._seen:
+                continue
+            try:
+                created = _created(p)
+            except OSError:
+                continue
+            if created >= self._armed_epoch - 2.0:
+                found.append((created, p))
+        return [p for _, p in sorted(found)]
+
+    def _written(self, path: Path) -> bool:
+        """Wait until `path` stops growing (OBS writes a save for a second or two)."""
+        waited, size = 0.0, -1
+        while waited <= WRITTEN_TIMEOUT_S:
+            try:
+                now = path.stat().st_size
+            except OSError:
+                return False
+            if now == size and now > 0:
+                return True
+            size = now
+            self._sleep(WRITTEN_SETTLE_S)
+            waited += WRITTEN_SETTLE_S
+        return False
+
+    def _note_left(self, replay: Path) -> None:
+        if self._left_list is None:
+            return
+        try:
+            known = self._left_files()
+            if replay not in known:
+                self._left_list.parent.mkdir(parents=True, exist_ok=True)
+                with self._left_list.open("a", encoding="utf-8") as f:
+                    f.write(f"{replay}\n")
+        except OSError as exc:
+            log.warning("could not note %s as left: %s", replay, exc)
+
+    def _left_files(self) -> list[Path]:
+        if self._left_list is None or not self._left_list.is_file():
+            return []
+        text = self._left_list.read_text(encoding="utf-8")
+        return [Path(line) for line in text.splitlines() if line.strip()]
+
+    def _move_left(self) -> None:
+        """Move into the clips the buffers a failure left in OBS's folder (noted then)."""
+        try:
+            left = self._left_files()
+        except OSError as exc:
+            log.warning("could not read %s: %s", self._left_list, exc)
+            return
+        if not left or self._left_list is None:
+            return
+        still: list[Path] = []
+        for replay in left:
+            if not replay.is_file():
+                continue  # moved or deleted meanwhile
+            try:
+                day = datetime.fromtimestamp(replay.stat().st_mtime)
+                final = move_clip(replay, self._out / day.strftime("%Y-%m-%d") / replay.name)
+            except OSError as exc:
+                log.warning("left buffer %s still not moved: %s", replay, exc)
+                still.append(replay)
+            else:
+                log.info("left buffer moved into the clips: %s", final)
+        try:
+            if still:
+                self._left_list.write_text("".join(f"{p}\n" for p in still), encoding="utf-8")
+            else:
+                self._left_list.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not update %s: %s", self._left_list, exc)
 
     def _attach_inputs(self, clip: Path, sidecar: ClipSidecar) -> None:
         """The keys held during the clip go into its sidecar, for the overlay."""

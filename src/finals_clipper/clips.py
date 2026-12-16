@@ -15,6 +15,7 @@ which arrive on another thread) must be handed to the main loop before calling
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import time
@@ -188,6 +189,12 @@ def move_clip(
                 raise
             log.debug("clip %s is locked, retry %d/%d", src, attempt, attempts)
             sleep(delay_s)
+        except OSError:
+            # Another drive filling up mid-copy: the source is still whole; no half copy.
+            if src.exists():
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
+            raise
     raise AssertionError("unreachable")
 
 

@@ -645,6 +645,9 @@ class StubClipper:
     def disarm(self, *, flush: bool = True) -> None:
         self.calls.append(("disarm", flush))
 
+    def after_stop(self, folder: Path | None) -> None:
+        self.calls.append("after_stop")
+
     def snapshot(self) -> dict[str, Any]:
         return {"armed": True, "dry_run": False, "waiting": 0, "saved": [], "clips": 3}
 
@@ -672,7 +675,7 @@ def test_live_mode_keeps_the_replay_buffer_during_a_match(tmp_path: Path) -> Non
     runner.step()
     clock.t += 30
     runner.step()  # the match is over: what waits is saved, then the buffer stops
-    assert clipper.calls == ["arm", ("disarm", True)] and not obs.buffering()
+    assert clipper.calls == ["arm", ("disarm", True), "after_stop"] and not obs.buffering()
     assert submitted == []  # nothing recorded, nothing to process
     assert obs.calls.index("StopReplayBuffer") > 0
 
