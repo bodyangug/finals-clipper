@@ -293,7 +293,11 @@ def test_pages_and_library(server: tuple[int, Path]) -> None:
     assert call(port, "GET", "/")[2] == call(port, "GET", "/records")[2]  # no status part here
     status, headers, script = call(port, "GET", "/nav.js")
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
-    assert b"/records" in script
+    assert b"/records" in script and b"/logo.svg" in script
+    for path in ("/logo.svg", "/favicon.svg"):
+        status, headers, logo = call(port, "GET", path)
+        assert status == 200 and headers["Content-Type"] == "image/svg+xml"
+        assert logo.startswith(b"<svg")
     for path in ("/api/status", "/api/obs.jpg", "/api/preview.jpg", "/clips/a.mp4"):
         assert call(port, "GET", path)[0] == 404
     library = call_json(port, "GET", "/api/library")

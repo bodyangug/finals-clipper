@@ -6,7 +6,9 @@
     .fc-nav { display: flex; align-items: center; gap: 4px; padding: 0 16px; height: 42px;
               background: #0c0e11; border-bottom: 1px solid #262a32;
               font: 14px/1 "Segoe UI", system-ui, sans-serif; }
-    .fc-nav .brand { font-weight: 700; margin-right: 14px; color: #e6e8ec; letter-spacing: .01em; }
+    .fc-nav .brand { display: flex; align-items: center; gap: 8px; font-weight: 700;
+                     margin-right: 14px; color: #e6e8ec; letter-spacing: .01em; }
+    .fc-nav .brand img { width: 24px; height: 24px; }
     .fc-nav > a { color: #8b93a1; text-decoration: none; padding: 13px 12px 11px;
                   border-bottom: 2px solid transparent; }
     .fc-nav > a:hover { color: #e6e8ec; }
@@ -27,7 +29,14 @@
   const tab = (href, label, on) => `<a href="${href}"${on ? ' class="on"' : ""}>${label}</a>`;
   const nav = document.createElement("nav");
   nav.className = "fc-nav";
-  nav.innerHTML = `<span class="brand">Finals Clipper</span>` +
+  if (!document.querySelector("link[rel=icon]")) {
+    const icon = document.createElement("link");
+    icon.rel = "icon";
+    icon.type = "image/svg+xml";
+    icon.href = "/logo.svg";
+    document.head.appendChild(icon);
+  }
+  nav.innerHTML = `<span class="brand"><img src="/logo.svg" alt="">Finals Clipper</span>` +
     tab("/", "Состояние", here === "/") +
     tab("/records", "Записи", here === "/records" || here === "/rec") +
     tab("/clips", "Клипы", here === "/clips") +

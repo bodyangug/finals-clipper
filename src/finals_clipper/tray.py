@@ -10,6 +10,7 @@ the app (a recording or a replay buffer in progress is stopped as when closing t
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import webbrowser
@@ -35,6 +36,10 @@ COLORS = {
     "clipping": (230, 50, 50),
     "attention": (240, 150, 30),
 }
+AMBER = (245, 184, 61)  # the mark's colours (the UI's accent)
+TRACK = (106, 113, 128)
+RING_R = 23  # the mark's ring, in a 64 x 64 grid
+SUPERSAMPLE = 4
 
 
 def tray_state(payload: dict[str, Any]) -> tuple[str, str]:
@@ -57,20 +62,34 @@ def tray_state(payload: dict[str, Any]) -> tuple[str, str]:
 
 
 def make_icon(state: str, size: int = 64) -> Image.Image:
-    """A dark tile with a film frame and a dot in the state's colour."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    """The app's mark for the tray, and a dot in the state's colour.
+
+    The mark ("Момент", 2026-12-16): a ring, the replay buffer running all match, with an
+    amber arc, a moment saved from it. In the tray it goes without its tile, ticks and play
+    sign, which do not survive 16 px. Drawn 4x larger and scaled down: PIL's arcs have no
+    anti-aliasing of their own.
+    """
+    big = size * SUPERSAMPLE
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    s = size / 64
-    d.rounded_rectangle((2 * s, 2 * s, 62 * s, 62 * s), radius=12 * s, fill=(28, 30, 36, 255))
-    d.rounded_rectangle(
-        (10 * s, 16 * s, 46 * s, 48 * s),
-        radius=4 * s,
-        outline=(235, 235, 235, 255),
-        width=round(4 * s),
-    )
-    d.polygon([(22 * s, 24 * s), (22 * s, 40 * s), (35 * s, 32 * s)], fill=(235, 235, 235, 255))
-    d.ellipse((40 * s, 36 * s, 60 * s, 56 * s), fill=(*COLORS.get(state, COLORS["idle"]), 255))
-    return img
+    u = big / 64  # drawn in a 64 x 64 grid
+
+    def arc(start: float, end: float, width: float, colour: tuple[int, int, int]) -> None:
+        outer = (RING_R + width / 2) * u  # PIL lays the width inwards from the box
+        box = (32 * u - outer, 32 * u - outer, 32 * u + outer, 32 * u + outer)
+        d.arc(box, start, end, fill=(*colour, 255), width=round(width * u))
+
+    def disc(x: float, y: float, r: float, fill: tuple[int, int, int, int]) -> None:
+        d.ellipse(((x - r) * u, (y - r) * u, (x + r) * u, (y + r) * u), fill=fill)
+
+    arc(72, 286, 7, TRACK)  # from under the dot round to the amber arc
+    arc(195, 295, 15, AMBER)
+    for angle in (195, 295):  # round ends
+        a = math.radians(angle)
+        disc(32 + RING_R * math.cos(a), 32 + RING_R * math.sin(a), 7.5, (*AMBER, 255))
+    disc(50, 46, 13, (0, 0, 0, 0))  # a clear margin round the dot
+    disc(50, 46, 10, (*COLORS.get(state, COLORS["idle"]), 255))
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def open_folder(path: Path | None) -> None:
