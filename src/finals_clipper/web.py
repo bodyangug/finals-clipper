@@ -107,9 +107,11 @@ def make_handler(
                     package, name = PAGES["/records"]
                 page = resources.files(package).joinpath(name)
                 self._send(page.read_bytes(), "text/html; charset=utf-8")
-            elif path == "/nav.js":
-                script = resources.files("finals_clipper.ui").joinpath("nav.js")
-                self._send(script.read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/nav.js":  # the language and its translator go first
+                from finals_clipper import i18n
+
+                script = resources.files("finals_clipper.ui").joinpath("nav.js").read_bytes()
+                self._send(i18n.script().encode() + script, "text/javascript; charset=utf-8")
             elif path == "/theme.css":
                 sheet = resources.files("finals_clipper.ui").joinpath("theme.css")
                 self._send(sheet.read_bytes(), "text/css; charset=utf-8")

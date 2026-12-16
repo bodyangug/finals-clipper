@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from finals_clipper.config import SAVE_HOTKEYS
+from finals_clipper.i18n import tr
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -418,7 +419,7 @@ def _capture_source(machine: Machine) -> dict[str, Any]:
     return {
         "id": "game_capture",
         "versioned_id": "game_capture",
-        "name": CAPTURE_NAME,
+        "name": tr(CAPTURE_NAME),
         "uuid": str(uuid.uuid4()),
         "enabled": True,
         "settings": {
@@ -454,7 +455,7 @@ def _collection(root: Path, name: str, machine: Machine, done: list[str]) -> Non
         scene: dict[str, Any] | None = {
             "id": "scene",
             "versioned_id": "scene",
-            "name": SCENE_NAME,
+            "name": tr(SCENE_NAME),
             "uuid": str(uuid.uuid4()),
             "enabled": True,
             "settings": {
@@ -465,9 +466,9 @@ def _collection(root: Path, name: str, machine: Machine, done: list[str]) -> Non
         }
         data = {
             "name": name,
-            "current_scene": SCENE_NAME,
-            "current_program_scene": SCENE_NAME,
-            "scene_order": [{"name": SCENE_NAME}],
+            "current_scene": tr(SCENE_NAME),
+            "current_program_scene": tr(SCENE_NAME),
+            "scene_order": [{"name": tr(SCENE_NAME)}],
             "sources": [capture, scene],
             "groups": [],
             "transitions": [],

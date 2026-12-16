@@ -34,6 +34,13 @@ if TYPE_CHECKING:
 APP_LOCK = "app.lock"  # in the log folder: one app per user, and the running one's address
 
 
+def _use_language(config: AppConfig | None) -> None:
+    """The config's language for the pages, notifications and tray (auto: as Windows)."""
+    from finals_clipper import i18n
+
+    i18n.set_language(config.app.language if config else "auto")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="finals-clipper", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
@@ -475,6 +482,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"warning: no live detector until the config is fixed ({exc})", file=sys.stderr)
         config = None
+    _use_language(config)
     source: FrameSource | None = None
     if config is not None and args.video:
         video: Path = args.video.resolve()
@@ -514,6 +522,7 @@ def cmd_tray(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"warning: no live detector until the config is fixed ({exc})", file=sys.stderr)
         config = None
+    _use_language(config)
     if config is not None:
         from finals_clipper.session import setup_logging
 
@@ -569,6 +578,7 @@ def cmd_session(args: argparse.Namespace) -> int:
     from finals_clipper.session import SessionRunner, setup_logging
 
     config = load_config(args.config)
+    _use_language(config)
     lock = FileLock(config.session.log_file.parent / APP_LOCK)
     if not lock.acquire():
         print(f"Finals Clipper is already running: {lock.read().strip() or 'elsewhere'}")

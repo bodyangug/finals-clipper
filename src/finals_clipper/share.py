@@ -27,7 +27,8 @@ AUDIO_KBPS = 96
 MIN_VIDEO_KBPS = 250  # below this a clip is mush: too long for 10 MB
 DISCORD_FOLDER = "Discord"
 # H.264 plays everywhere Discord does (AV1 and HEVC do not embed on every client).
-H264_ORDER = ("h264_nvenc", "h264_qsv", "h264_amf", "libx264")
+# libx264 is in a GPL ffmpeg; the exe's LGPL one has libopenh264 instead.
+H264_ORDER = ("h264_nvenc", "h264_qsv", "h264_amf", "libx264", "libopenh264")
 
 
 class ShareError(Exception):
@@ -73,6 +74,8 @@ def video_args(encoder: str, kbps: int) -> list[str]:
         return ["-c:v", encoder, "-preset", "medium", *rate]
     if encoder == "h264_amf":
         return ["-c:v", encoder, "-rc", "cbr", *rate]
+    if encoder == "libopenh264":
+        return ["-c:v", encoder, "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k"]
     return ["-c:v", "libx264", "-preset", "veryfast", *rate]
 
 

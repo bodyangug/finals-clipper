@@ -129,7 +129,7 @@ def test_check_clips_lists_newest_first(tmp_path: Path) -> None:
     write_clip(out / "2026-12-12", "b", 4, datetime(2026, 12, 12, 16, 0))
     assert [c.path for c in recent_clips(out)] == ["2026-12-12/b.mp4", "2026-12-11/a.mp4"]
     check, _ = check_clips(out)
-    assert "2 клипов" in check.summary
+    assert "2 клипа," in check.summary
 
 
 # --- live detector -------------------------------------------------------------------------

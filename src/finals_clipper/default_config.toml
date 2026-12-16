@@ -5,6 +5,7 @@
 [app]
 # true: show the developer's tools (recordings, what the detector sees, every setting).
 developer = false
+language = "auto"   # "ru", "en"; auto: Russian when Windows' language, format or a keyboard is
 
 [game]
 # Discovery.exe is the launcher; the game itself runs as Discovery-d.exe.

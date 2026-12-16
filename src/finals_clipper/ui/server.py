@@ -120,12 +120,21 @@ class StatusApp:
 
         save_changes(self.config_path, changes)
         self._config.clear()
+        self.apply_language()
 
     def save_config_text(self, text: str) -> None:
         from finals_clipper.settings import save_text
 
         save_text(self.config_path, text)
         self._config.clear()
+        self.apply_language()
+
+    def apply_language(self) -> None:
+        """The config's language for the pages and notifications from now on."""
+        from finals_clipper import i18n
+
+        config = self.config
+        i18n.set_language(config.app.language if config else "auto")
 
     def set_obs_password(self, password: str) -> dict[str, bool]:
         """Store the WebSocket password as a user variable; the page never gets it back."""

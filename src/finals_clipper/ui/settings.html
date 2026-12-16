@@ -221,13 +221,14 @@ async function api(path, body) {
 }
 
 // The bar at the top: amber while something is unsaved or under way, red for errors, green when done.
+let showsDirty = false; // the bar says how many fields are changed (not its text: translated)
 function showBar() {
   const kind = $("msg").dataset.kind || "";
   const dirty = !$("save").disabled;
   const bar = $("bar");
   bar.className = "notice" + (kind === "error" || kind === "ok" ? " " + kind : "") + (dirty ? " sticky" : "");
   $("bar-acts").hidden = !dirty;
-  $("msg-sub").hidden = !(dirty && kind === "warn" && $("msg").textContent.startsWith("Изменено"));
+  $("msg-sub").hidden = !(dirty && kind === "warn" && showsDirty);
   bar.hidden = !dirty && !$("msg").textContent;
 }
 
@@ -336,8 +337,10 @@ function refreshDirty() {
   }
   const n = Object.keys(dirty).length;
   $("save").disabled = $("discard").disabled = n === 0;
+  const wasDirty = showsDirty;
+  showsDirty = n > 0;
   if (n) say(`Изменено: ${n} ${plural(n, "поле", "поля", "полей")}`, "warn");
-  else if ($("msg").textContent.startsWith("Изменено")) say(restartHint ? "Сохранено." : "", restartHint ? "ok" : "");
+  else if (wasDirty) say(restartHint ? "Сохранено." : "", restartHint ? "ok" : "");
   else showBar();
 }
 

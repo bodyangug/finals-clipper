@@ -3,7 +3,7 @@ from __future__ import annotations
 import functools
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
 import pytest
@@ -25,6 +25,17 @@ def no_real_obs_files(
     monkeypatch.setattr(obs_setup, "default_root", lambda: root)
     monkeypatch.setattr(obs_setup, "find_obs_exe", lambda exe: exe if exe.is_file() else None)
     monkeypatch.setattr(obs_setup, "obs_running", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def russian(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Tests read the app's own (Russian) texts, whatever this Windows' language."""
+    from finals_clipper import i18n
+
+    monkeypatch.setattr(i18n, "system_language", lambda: "ru")
+    i18n.set_language("ru")
+    yield
+    i18n.set_language("ru")
 
 
 @functools.cache

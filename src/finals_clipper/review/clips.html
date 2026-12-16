@@ -148,6 +148,7 @@
 
 <script>
 "use strict";
+const LOCALE = window.FC_LANG === "en" ? "en-GB" : "ru-RU";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -191,8 +192,8 @@ function fmt(t) {
 const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + " ГБ" : Math.round(n / 1e6) + " МБ";
 function when(iso, sep = " ") {
   const d = new Date(iso);
-  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(/\.$/, "") + sep +
-         d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }).replace(/\.$/, "") + sep +
+         d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 }
 function title(c) {
   if (c.title) return c.title;
@@ -408,7 +409,7 @@ async function renameClip(c) {
   render();
   if (playing) open(shown.indexOf(c), false);
 }
-const mb = (n) => (n / 1e6).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " МБ";
+const mb = (n) => (n / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 }) + " МБ";
 async function share(action) {
   const c = all[current];
   if (!c) return;

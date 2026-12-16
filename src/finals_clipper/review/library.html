@@ -98,6 +98,7 @@
 
 <script>
 "use strict";
+const LOCALE = window.FC_LANG === "en" ? "en-GB" : "ru-RU";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -125,10 +126,10 @@ function fmt(t) {
            : `${m}:${String(s).padStart(2, "0")}`;
 }
 const gb = (n) => (n / 1e9).toFixed(1) + " ГБ";
-const day = (d) => d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(/\.$/, "");
+const day = (d) => d.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }).replace(/\.$/, "");
 function when(iso) {
   const d = new Date(iso);
-  return day(d) + " · " + d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  return day(d) + " · " + d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 }
 // 1 спорный, 2–4 спорных, 5+ спорных (21 спорный, 11 спорных).
 const doubtful = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "спорный" : "спорных"}`;

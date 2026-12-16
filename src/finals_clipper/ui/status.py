@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from finals_clipper.config import ConfigError, load_config
 from finals_clipper.detectors.template import TemplateDetector, TemplateError
 from finals_clipper.game import find_processes
+from finals_clipper.notify import plural
 from finals_clipper.obs import CAPTURE_MODES, ObsError
 from finals_clipper.obs_launcher import crashed_last_time, sentinel_dir
 from finals_clipper.process import read_sidecars
@@ -356,7 +357,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     quiet = live.get("quiet_matches", 0) if live is not None else 0
     if quiet >= 2 and phase != "recording":
         summary = (
-            f"{quiet} матча подряд без событий: детектор, похоже, не видит плашки игры "
+            f"{quiet} {plural(quiet, 'матч', 'матча', 'матчей')} подряд без событий: "
+            "детектор, похоже, не видит плашки игры "
             "(масштаб интерфейса, разрешение, язык)"
         )
         return Check("session", title, Level.WARN, summary, details)
@@ -394,5 +396,6 @@ def check_clips(output_dir: Path, *, min_free_gb: float = 20.0) -> tuple[Check, 
     if free_gb < min_free_gb:
         summary = f"мало места: {free_gb:.0f} ГБ"
         return Check("clips", "Клипы", Level.WARN, summary, details), clips
-    summary = f"{total} клипов, свободно {free_gb:.0f} ГБ" if total else "клипов пока нет"
+    clips_word = plural(total, "клип", "клипа", "клипов")
+    summary = f"{total} {clips_word}, свободно {free_gb:.0f} ГБ" if total else "клипов пока нет"
     return Check("clips", "Клипы", Level.OK, summary, details), clips

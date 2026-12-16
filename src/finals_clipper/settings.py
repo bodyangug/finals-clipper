@@ -97,6 +97,13 @@ SECTIONS = (
                 advanced=True,
             ),
             Setting(
+                "app.language",
+                "Язык",
+                "choice",
+                "Язык страниц, уведомлений и меню в трее. Меню трея меняется после перезапуска.",
+                choices=(("auto", "как в Windows"), ("ru", "русский"), ("en", "English")),
+            ),
+            Setting(
                 "app.developer",
                 "Режим разработчика",
                 "bool",

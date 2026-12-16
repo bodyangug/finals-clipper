@@ -359,6 +359,8 @@ class AppSection(_Model):
     # Show the developer's tools: recordings and their labelling, what the detector sees,
     # every setting and the raw config.toml. Off: what a player needs.
     developer: bool = False
+    # "auto": as Windows (Russian if its language, format or a keyboard is Russian-speaking).
+    language: Literal["auto", "ru", "en"] = "auto"
 
 
 class AppConfig(_Model):

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from PIL import Image, ImageDraw
 
 from finals_clipper import autostart, notify
+from finals_clipper.i18n import tr
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -55,7 +56,7 @@ def tray_state(payload: dict[str, Any]) -> tuple[str, str]:
         state = "game"
     else:
         state = "idle"
-    tip = f"{TITLE}: {summary}"
+    tip = f"{TITLE}: {tr(summary)}"
     if len(tip) > TOOLTIP_MAX:
         tip = tip[: TOOLTIP_MAX - 1] + "…"
     return state, tip
@@ -126,7 +127,7 @@ def run_tray(
                 autostart.enable(config_path)
         except (autostart.AutostartError, OSError) as exc:
             log.warning("starting with Windows: %s", exc)
-            icon.notify(str(exc), TITLE)
+            icon.notify(tr(str(exc)), TITLE)
 
     def make_report(icon: Any) -> None:
         if report is None:
@@ -135,22 +136,24 @@ def run_tray(
             report()  # shown in Explorer
         except Exception as exc:
             log.exception("tray: no problem report")
-            icon.notify(f"Отчёт не собран: {exc}", TITLE)
+            icon.notify(tr(f"Отчёт не собран: {exc}"), TITLE)
 
     menu = pystray.Menu(
-        pystray.MenuItem("Открыть", lambda: webbrowser.open(base + "/"), default=True),
+        pystray.MenuItem(tr("Открыть"), lambda: webbrowser.open(base + "/"), default=True),
         pystray.MenuItem(
-            "Записи", lambda: webbrowser.open(base + "/records"), visible=lambda item: developer()
+            tr("Записи"),
+            lambda: webbrowser.open(base + "/records"),
+            visible=lambda item: developer(),
         ),
-        pystray.MenuItem("Клипы", lambda: webbrowser.open(base + "/clips")),
-        pystray.MenuItem("Папка клипов", lambda: open_folder(clip_dir())),
-        pystray.MenuItem("Настройки", lambda: webbrowser.open(base + "/settings")),
-        pystray.MenuItem("Сообщить о проблеме", make_report, visible=report is not None),
+        pystray.MenuItem(tr("Клипы"), lambda: webbrowser.open(base + "/clips")),
+        pystray.MenuItem(tr("Папка клипов"), lambda: open_folder(clip_dir())),
+        pystray.MenuItem(tr("Настройки"), lambda: webbrowser.open(base + "/settings")),
+        pystray.MenuItem(tr("Сообщить о проблеме"), make_report, visible=report is not None),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
-            "Запускать с Windows", toggle_autostart, checked=lambda item: autostart.is_enabled()
+            tr("Запускать с Windows"), toggle_autostart, checked=lambda item: autostart.is_enabled()
         ),
-        pystray.MenuItem("Выход", lambda icon: icon.stop()),
+        pystray.MenuItem(tr("Выход"), lambda icon: icon.stop()),
     )
     icon = pystray.Icon("finals-clipper", make_icon("idle"), TITLE, menu)
     stop = threading.Event()

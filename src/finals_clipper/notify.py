@@ -27,7 +27,10 @@ def set_sink(sink: Callable[[str, str], None] | None) -> None:
 
 
 def notify(title: str, text: str) -> None:
+    from finals_clipper.i18n import tr
+
     log.info("notification: %s: %s", title, text)
+    title, text = tr(title), tr(text)
     with _lock:
         sink = _sink
     if sink is None:

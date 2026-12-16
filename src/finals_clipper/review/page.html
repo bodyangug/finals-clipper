@@ -435,7 +435,7 @@ function renderPanel() {
     const chip = document.createElement("span");
     chip.className = "ev";
     chip.innerHTML = `<span class="tag ${mk.kind}">${esc(word(mk.kind).short)}</span> ${fmt(mk.t)} <span class="x" title="удалить" role="button" aria-label="удалить">${ICON_X}</span>`;
-    chip.onclick = (ev) => (ev.target.title === "удалить" ? deleteMissed(mk.kind, mk.i) : seek(mk.t - 3));
+    chip.onclick = (ev) => (ev.target.closest(".x") ? deleteMissed(mk.kind, mk.i) : seek(mk.t - 3));
     $("missed").append(chip);
   }
   for (const kind of LANES) $(`add-${kind}`).disabled = !rec.sessions[kind];

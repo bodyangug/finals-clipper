@@ -267,7 +267,9 @@ class LibraryApp:
         from finals_clipper import share
 
         clip = self.clip_in_folder(file)
-        caption = self.library.share_caption()
+        from finals_clipper.i18n import tr
+
+        caption = tr(self.library.share_caption())  # the default one in the player's language
         try:
             if action == "reveal":
                 share.reveal(clip)
