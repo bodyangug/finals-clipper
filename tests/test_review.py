@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 import pytest
 
+from conftest import h264
 from finals_clipper.config import AppConfig, Roi
 from finals_clipper.events import EventType
 from finals_clipper.media import (
@@ -554,7 +555,7 @@ def synthetic_video(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Pat
             "-filter_complex",
             f"[0][1]overlay={POPUP_AT[0]}:{POPUP_AT[1]}:enable='{enable}'",
             "-c:v",
-            "libx264",
+            h264(),
             "-preset",
             "veryfast",
             "-pix_fmt",

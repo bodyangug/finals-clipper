@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import MakeEvent
+from conftest import MakeEvent, h264
 from finals_clipper.__main__ import main
 from finals_clipper.config import AppConfig, ClipConfig, ScoringConfig
 from finals_clipper.events import EventType
@@ -222,7 +222,7 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         "-f", "lavfi", "-i", "sine=frequency=440:duration=32",
         "-i", str(root / "ELIMINATED.png"), "-i", str(root / "ASSIST.png"),
         "-filter_complex", graph,
-        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-c:v", h264(), "-preset", "veryfast", "-pix_fmt", "yuv420p",
         "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
         "-c:a", "aac", "-shortest", str(video),
     ]  # fmt: skip

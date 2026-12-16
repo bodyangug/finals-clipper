@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import h264
 from finals_clipper.media import (
     MediaError,
     PixelRegion,
@@ -67,7 +68,7 @@ def test_probe_reads_a_recording_cut_off_mid_write(tmp_path: Path) -> None:
     args = [
         "ffmpeg", "-v", "error", "-y",
         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=6",
-        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-f", "matroska", "pipe:1",
+        "-c:v", h264(), "-preset", "ultrafast", "-g", "30", "-f", "matroska", "pipe:1",
     ]  # fmt: skip
     data = subprocess.run(args, check=True, capture_output=True).stdout
     cut = tmp_path / "cut.mkv"

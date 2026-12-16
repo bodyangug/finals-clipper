@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from conftest import h264
 from finals_clipper.config import ClipEncode
 from finals_clipper.encode import Encoded, encode_args, encode_clip, encode_pending, pending_clips
 from finals_clipper.events import EventType
@@ -106,10 +107,11 @@ def test_a_clip_that_would_grow_is_kept_and_failures_are_counted(tmp_path: Path)
 @pytest.mark.skipif(not nvenc("av1_nvenc"), reason="no NVENC AV1 encoder here")
 def test_a_real_clip_gets_smaller_and_keeps_its_length(tmp_path: Path) -> None:
     clip = tmp_path / "clip.mp4"
+    fat = ["-qp", "5"] if h264() == "libx264" else ["-b:v", "20M"]  # a bitrate like OBS's
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=3",
-            "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-qp", "5", "-c:a", "aac",
+            "-f", "lavfi", "-i", "sine=d=3", "-c:v", h264(), *fat, "-c:a", "aac",
             "-shortest", str(clip),
         ],
         check=True,

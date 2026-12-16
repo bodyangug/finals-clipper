@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import functools
+import shutil
+import subprocess
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -9,6 +12,22 @@ from finals_clipper.events import EventType, GameEvent, Timestamp
 
 # 2026-12-11 16:20:05 local time, so the expected clip names are easy to read in tests.
 BASE_WALL = datetime(2026, 12, 11, 16, 20, 5)
+
+
+@functools.cache
+def h264() -> str:
+    """An H.264 encoder for test videos: libx264 (GPL ffmpeg) or libopenh264 (the LGPL one).
+
+    The exe comes with an LGPL ffmpeg, so the tests must pass with either on PATH.
+    """
+    exe = shutil.which("ffmpeg")
+    if exe is None:
+        return "libx264"
+    listed = subprocess.run(
+        [exe, "-hide_banner", "-encoders"], capture_output=True, check=False
+    ).stdout.decode("utf-8", "replace")
+    return "libx264" if " libx264 " in listed else "libopenh264"
+
 
 MakeTs = Callable[[float], Timestamp]
 MakeEvent = Callable[..., GameEvent]

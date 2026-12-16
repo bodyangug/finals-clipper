@@ -30,3 +30,5 @@ logs/
 config.toml.bak
 config.toml.tmp
 packaging/icon.ico
+packaging/ffmpeg/
+packaging/.cache/

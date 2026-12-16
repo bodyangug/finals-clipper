@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from conftest import h264
 from finals_clipper.config import AppConfig, load_config
 from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, VideoInfo, probe
@@ -157,7 +158,7 @@ def match(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=30",
         "-i", str(root / "elimination.png"), "-i", str(root / "assist.png"),
         "-filter_complex", graph,
-        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30", str(video),
+        "-c:v", h264(), "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30", str(video),
     ]  # fmt: skip
     subprocess.run(args, check=True)
     config = root / "config.toml"
@@ -271,7 +272,7 @@ def test_repair_remuxes_a_cut_off_recording(tmp_path: Path) -> None:
     args = [
         "ffmpeg", "-v", "error", "-y",
         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=6",
-        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-f", "matroska", "pipe:1",
+        "-c:v", h264(), "-preset", "ultrafast", "-g", "30", "-f", "matroska", "pipe:1",
     ]  # fmt: skip
     data = subprocess.run(args, check=True, capture_output=True).stdout
     video = tmp_path / "cut.mkv"

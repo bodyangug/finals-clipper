@@ -50,18 +50,22 @@ def _run(
 
 
 def find_tool(name: str) -> str:
-    """ffmpeg/ffprobe: on PATH, else next to the app (the exe's folder or its ffmpeg folder)."""
-    path = shutil.which(name)
-    if path is not None:
-        return path
+    """ffmpeg/ffprobe: the exe's own copy (ffmpeg\\ next to it), else PATH, else the user's.
+
+    The exe prefers the copy it was built and tested with to whatever PATH has.
+    """
     from finals_clipper.paths import app_home, frozen
 
     exe = f"{name}.exe" if sys.platform == "win32" else name
-    folders = [app_home() / "ffmpeg", app_home() / "ffmpeg" / "bin"]
     if frozen():
         here = Path(sys.executable).parent
-        folders = [here, here / "ffmpeg", here / "ffmpeg" / "bin", *folders]
-    for folder in folders:
+        for folder in (here / "ffmpeg", here):
+            if (folder / exe).is_file():
+                return str(folder / exe)
+    path = shutil.which(name)
+    if path is not None:
+        return path
+    for folder in (app_home() / "ffmpeg", app_home() / "ffmpeg" / "bin"):
         if (folder / exe).is_file():
             return str(folder / exe)
     raise MediaError(f"{name} not found on PATH or next to the app")

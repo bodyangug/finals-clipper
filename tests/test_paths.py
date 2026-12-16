@@ -89,3 +89,16 @@ def test_ffmpeg_next_to_the_app(home: Path, monkeypatch: pytest.MonkeyPatch) -> 
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
     assert media.find_tool("ffmpeg") == str(exe)
+
+
+def test_the_exe_prefers_its_own_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from finals_clipper import media
+
+    exe_dir = tmp_path / "FinalsClipper"
+    own = exe_dir / "ffmpeg" / "ffprobe.exe"
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe_dir / "FinalsClipper.exe"))
+    monkeypatch.setattr("shutil.which", lambda name: "C:/elsewhere/ffprobe.exe")
+    assert media.find_tool("ffprobe") == str(own)
