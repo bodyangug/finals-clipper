@@ -234,7 +234,8 @@ class StatusApp:
         out = self.output_dir()
         if out is None:
             return Check("clips", "Клипы", Level.OFF, "нет конфига"), []
-        return check_clips(out)
+        config = self.config
+        return check_clips(out, min_free_gb=config.session.min_free_gb if config else 20.0)
 
     def status_payload(self) -> dict[str, Any]:
         config, config_check = self._config.get()

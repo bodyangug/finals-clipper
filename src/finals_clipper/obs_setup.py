@@ -509,6 +509,13 @@ def _websocket(
 ) -> None:
     path = websocket_file(root)
     ws = read_json(path) or {}
+    if ws.get("server_enabled") and ws.get("auth_required") is False:
+        # The player runs it without a password on purpose (other tools connect that way):
+        # left so. The clipper connects without one too.
+        ws.update({"server_port": port, "first_load": False})
+        path.write_text(json.dumps(ws, indent=4), encoding="utf-8")
+        done.append(f"WebSocket: на порту {port}, без пароля, как и был")
+        return
     password = str(ws.get("server_password") or "")
     if not password:
         password = secrets.token_urlsafe(18)

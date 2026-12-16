@@ -803,3 +803,18 @@ def test_session_card(tmp_path: Path) -> None:
     assert card.summary == "режет клипы из s.mkv"
     assert ("нарезка", "s.mkv: scan 40%") in card.details
     assert ("20:01 a.mkv", "клипов 4") in card.details
+
+
+def test_low_space_on_the_clips_drive_is_noted_at_a_match_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finals_clipper import notify
+
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(notify, "_sink", lambda title, text: shown.append((title, text)))
+    runner, _clock, game, _obs, _running, _ = make_runner(tmp_path)
+    runner._free = lambda p: 5 * 10**9  # 5 GB on every drive
+    game[0] = True
+    runner.step()
+    assert any("мало места" in line for line in runner.snapshot()["log"])
+    assert len(shown) == 1 and shown[0][0] == "Мало места на диске"  # one drive, said once

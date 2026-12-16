@@ -31,6 +31,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from finals_clipper import notify
 from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.encode import EncodePass, encode_pending
@@ -361,6 +362,11 @@ class SessionProcessor:
         self._pending: list[str] = []
         self.history: list[ProcessedSession] = []  # newest last
         self._thread: threading.Thread | None = None
+
+    @property
+    def output_dir(self) -> Path | None:
+        """The clips' folder when not the config's."""
+        return self._output_dir
 
     def submit(self, path: Path) -> None:
         with self._lock:
@@ -830,13 +836,31 @@ class SessionRunner:
             self.processor.submit(path)
 
     def _check_space(self) -> None:
-        folder = self.recorder.record_dir
-        if folder is None or not folder.exists():
-            return
-        free_gb = self._free(folder) / 1e9
-        if free_gb < self.config.session.min_free_gb:
-            log.warning("only %.1f GB free on %s", free_gb, folder)
-            self._note(f"мало места: {free_gb:.0f} ГБ свободно на {folder}")
+        """Warn when OBS's folder or the clips' drive runs low (a match start)."""
+        clips = self.processor.output_dir or self.config.clip.output_dir
+        folders = [self.recorder.record_dir, clips]
+        seen: set[str] = set()
+        for folder in folders:
+            if folder is None:
+                continue
+            probe = folder if folder.exists() else Path(folder.anchor or folder)
+            drive = probe.anchor.lower() or str(probe)
+            if drive in seen or not probe.exists():
+                continue
+            seen.add(drive)
+            try:
+                free_gb = self._free(probe) / 1e9
+            except OSError:
+                continue
+            if free_gb < self.config.session.min_free_gb:
+                log.warning("only %.1f GB free on %s", free_gb, folder)
+                self._note(f"мало места: {free_gb:.0f} ГБ свободно на {folder}")
+                if self.config.session.notify:
+                    notify.notify(
+                        "Мало места на диске",
+                        f"{free_gb:.0f} ГБ свободно на {probe.anchor or folder}: "
+                        "клипы до сжатия занимают ~250 МБ каждый",
+                    )
 
     def _note(self, text: str) -> None:
         stamp = datetime.fromtimestamp(self._wall()).strftime("%H:%M:%S")

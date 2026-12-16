@@ -186,3 +186,16 @@ def test_the_status_page_points_to_the_set_up(tmp_path: Path) -> None:
     [obs] = [c for c in app.status_payload()["checks"] if c["key"] == "obs"]
     assert obs["level"] == "warn" and "Настройка OBS" in obs["summary"]
     assert app.obs_setup_state()["problems"]
+
+
+def test_a_websocket_without_a_password_is_left_so(setup: dict[str, object]) -> None:
+    root: Path = setup["root"]  # type: ignore[assignment]
+    ws_file = root / "plugin_config" / "obs-websocket" / "config.json"
+    ws_file.parent.mkdir(parents=True)
+    ws_file.write_text('{"server_enabled": true, "auth_required": false, "server_port": 4455}')
+    result = run(setup)
+    ws = json.loads(ws_file.read_text())
+    assert ws["auth_required"] is False and "server_password" not in ws and ws["server_port"] == 1
+    assert setup["saved"] == {}  # no password to keep
+    assert any("без пароля" in line for line in result.done)
+    assert inspect(setup["config"], root).ready  # type: ignore[arg-type]

@@ -353,6 +353,13 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
     phase = snapshot["phase"]
     if phase == "error":
         return Check("session", title, Level.WARN, snapshot["error"] or "ошибка", details)
+    quiet = live.get("quiet_matches", 0) if live is not None else 0
+    if quiet >= 2 and phase != "recording":
+        summary = (
+            f"{quiet} матча подряд без событий: детектор, похоже, не видит плашки игры "
+            "(масштаб интерфейса, разрешение, язык)"
+        )
+        return Check("session", title, Level.WARN, summary, details)
     if phase == "recording" and snapshot["foreign"]:
         summary = "OBS уже писал до игры: эту запись клиппер не трогает"
     elif phase == "recording" and live is not None:

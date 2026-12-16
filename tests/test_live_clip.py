@@ -231,3 +231,27 @@ def test_match_summary_forms() -> None:
     assert match_summary(5, Counter({EventType.REVIVE: 5})) == "5 клипов: 5 ревайвов"
     assert match_summary(21, Counter({ASSIST: 22})) == "21 клип: 22 ассиста"
     assert match_summary(2, Counter({ELIM: 1, EventType.MANUAL: 1})) == "2 клипа: 1 килл, кнопкой 1"
+
+
+def test_a_long_match_without_events_is_reported(
+    tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    clipper, now, _, _ = make(tmp_path)
+    clipper.arm()
+    now.advance(60)
+    clipper.disarm()  # a short match (left early): nothing said
+    assert shown == [] and clipper.quiet_matches == 0
+
+    for n in (1, 2):
+        clipper.arm()
+        now.advance(600)
+        clipper.disarm()
+        assert clipper.quiet_matches == n
+    assert shown[-1][0] == "Матч закончился: событий не найдено" and len(shown) == 2
+    assert clipper.snapshot()["quiet_matches"] == 2
+
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(600)
+    clipper.disarm()
+    assert clipper.quiet_matches == 0  # it sees the game after all

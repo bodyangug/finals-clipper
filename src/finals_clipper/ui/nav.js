@@ -58,6 +58,7 @@
     tab("/clips", "Клипы", here === "/clips") +
     tab("/records", "Записи", here === "/records" || here === "/rec") +
     tab("/settings", "Настройки", here === "/settings") +
+    tab("/about", "О программе", here === "/about") +
     `</div><div class="right"><span class="lights"></span></div></div>`;
   document.body.prepend(nav);
 

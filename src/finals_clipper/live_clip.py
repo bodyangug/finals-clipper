@@ -46,6 +46,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TICK_S = 0.25
+# A match this long without one own event most likely means the detector does not see the
+# game's popups (another HUD scale, resolution or language): the player is told.
+QUIET_MATCH_S = 300.0
 HOTKEY_POLL_S = 1.0  # how often OBS is asked whether the player saved the buffer
 
 
@@ -130,6 +133,9 @@ class LiveClipper:
         self._last_poll = -1e9
         self._clips = 0  # this match's clips, for the notification at its end
         self._kinds: Counter[EventType] = Counter()
+        self._events = 0  # own events this match
+        self._armed_at = 0.0
+        self.quiet_matches = 0  # long matches in a row without one event
 
     # --- the match ------------------------------------------------------------------------
 
@@ -141,6 +147,7 @@ class LiveClipper:
             self._armed = True
             self._scheduler = ClipScheduler(self._policy)
             self._clips, self._kinds = 0, Counter()
+            self._events, self._armed_at = 0, self._clock()
         try:  # what OBS saved before this match is not a hotkey save of this one
             self._seen = self._saver.last_replay()
         except Exception as exc:
@@ -173,10 +180,31 @@ class LiveClipper:
         elif waiting:
             log.warning("buffer gone: %d clips not saved", len(waiting))
         with self._lock:
-            clips, kinds = self._clips, self._kinds
+            clips, kinds, events = self._clips, self._kinds, self._events
             self._clips, self._kinds = 0, Counter()
-        if clips and self.config.session.notify:
+            length = self._clock() - self._armed_at
+        if not flush:
+            return
+        if events or clips:
+            self.quiet_matches = 0
+        elif length >= QUIET_MATCH_S:
+            self.quiet_matches += 1
+            log.warning(
+                "a %.0f min match without one own event (%d in a row): does the detector see "
+                "the game's popups?",
+                length / 60,
+                self.quiet_matches,
+            )
+        if not self.config.session.notify:
+            return
+        if clips:
             notify.notify("Матч закончился", match_summary(clips, kinds))
+        elif events == 0 and length >= QUIET_MATCH_S:
+            notify.notify(
+                "Матч закончился: событий не найдено",
+                "Ни килла, ни ассиста, ни ревайва. Если они были, откройте «Обзор»: "
+                "детектор мог не узнать интерфейс игры.",
+            )
 
     @property
     def armed(self) -> bool:
@@ -193,6 +221,7 @@ class LiveClipper:
         with self._lock:
             if not self._armed:
                 return
+            self._events += 1
             try:
                 self._scheduler.add(stamped)
             except ValueError:  # out of order by a hair: it still belongs to the last clip
@@ -336,6 +365,7 @@ class LiveClipper:
                     for s in self.history[-10:]
                 ],
                 "clips": sum(len(s.clips) for s in self.history),
+                "quiet_matches": self.quiet_matches,
             }
 
 

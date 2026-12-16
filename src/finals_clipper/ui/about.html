@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finals Clipper — что делает и чего не делает</title>
+<link rel="stylesheet" href="/theme.css">
+<style>
+  .about { max-width: 860px; display: flex; flex-direction: column; gap: 20px; }
+  .about h1 { font-size: 28px; font-weight: 700; margin: 0; }
+  .about .lead { color: var(--text-2); font-size: 15px; line-height: 1.6; margin: 0; }
+  .about h2 { font-size: 18px; margin: 0 0 12px; }
+  .about ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px;
+              color: var(--text-2); line-height: 1.55; }
+  .about li strong { color: var(--text); font-weight: 600; }
+  .about p { color: var(--text-2); line-height: 1.6; margin: 0 0 10px; }
+  .about p:last-child { margin-bottom: 0; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
+  .yes h2::before { content: "✓ "; color: var(--ok); }
+  .no h2::before { content: "✕ "; color: var(--error); }
+</style>
+</head>
+<body>
+<script src="/nav.js"></script>
+<div class="fc-page">
+<div class="about">
+  <h1>Что делает Finals Clipper и чего не делает</h1>
+  <p class="lead">Клиппер смотрит на экран так же, как его видит стример, и сохраняет моменты
+    через OBS. В процесс игры он не заходит, её память не читает и ничего в неё не
+    рисует.</p>
+
+  <div class="cols">
+    <section class="panel yes">
+      <h2>Что делает</h2>
+      <ul>
+        <li><strong>Смотрит на экран</strong> средствами Windows (DXGI Desktop Duplication),
+          как программы записи и трансляции, и ищет на картинке плашки килла, ассиста и
+          ревайва.</li>
+        <li><strong>Управляет OBS</strong> через его официальный WebSocket: включает буфер
+          повтора на время матча и просит сохранить его, когда случилось событие.</li>
+        <li><strong>Режет и сжимает клипы</strong> программой ffmpeg, когда игра уже
+          закрыта.</li>
+        <li><strong>Запускает и закрывает OBS</strong> вместе с игрой, свёрнутым в трей.</li>
+      </ul>
+    </section>
+    <section class="panel no">
+      <h2>Чего не делает</h2>
+      <ul>
+        <li><strong>Не внедряется</strong> в процесс игры и не загружает в него свои
+          библиотеки.</li>
+        <li><strong>Не читает и не меняет память</strong> игры и её файлы.</li>
+        <li><strong>Не рисует поверх игры</strong>: никаких оверлеев.</li>
+        <li><strong>Не нажимает клавиши и не двигает мышь</strong> за игрока и не читает
+          клавиатуру: клавишу сохранения момента слушает OBS.</li>
+        <li><strong>Не отправляет данные в интернет.</strong> Клипы, настройки и журнал
+          остаются на этом компьютере; страница приложения открыта только для него
+          (127.0.0.1).</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Античит</h2>
+    <p>The Finals защищена Easy Anti-Cheat. Клиппер устроен так, чтобы ничем не отличаться
+      от записи экрана: он только смотрит на готовую картинку.</p>
+    <p>Внутрь игры заходит один компонент — «Захват игры» OBS: это подписанный модуль, с
+      которым работают стримеры, и Easy Anti-Cheat его пропускает, как и захват NVIDIA
+      ShadowPlay или Medal. Клиппер ничего к нему не добавляет.</p>
+    <p>Гарантий от разработчиков игры у клиппера нет: решения античита принимают они. Он
+      делает только то же, что делает любая программа записи игр.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Где что лежит</h2>
+    <ul>
+      <li>Клипы — в папке из настроек, рядом с каждым — файл <code>.json</code> с его
+        событиями и очками.</li>
+      <li>Настройки и журнал — в <code>config.toml</code> и папке <code>logs</code>
+        (путь — в Настройках).</li>
+      <li>Пароль OBS WebSocket — только в переменной Windows вашей учётной записи, не в
+        файлах.</li>
+    </ul>
+  </section>
+</div>
+</div>
+</body>
+</html>
