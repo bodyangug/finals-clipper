@@ -17,7 +17,8 @@ inside) that clips The Finals matches by itself.
   moment by moment and cut by the answers (developer mode).
 - Clips are scored (multi-kills first), named after their events, and re-encoded on the GPU
   (AV1 / HEVC / H.264 by what the card can do) once the game is closed, ~6x smaller.
-- Screens from 1080p to 4K: templates are scaled to the HUD.
+- Other screen sizes: templates are scaled to the HUD (tuned at 1440p, checked on 1080p
+  recordings; native 1080p, ultrawide and other HUD scales not checked yet).
 
 **The app**
 - Tray icon with the state as a coloured dot; one local page (127.0.0.1 only): overview,

@@ -1,8 +1,9 @@
 Third-party software in Finals Clipper
 =====================================
 
-Finals Clipper is built with the software below. Each keeps its own licence; the full
-texts are at the addresses given, and in each package's source distribution.
+Finals Clipper is built with the software below. Each keeps its own licence. The full
+licence texts are in the licenses\ folder next to this file (one folder per package, as
+the package ships them); ffmpeg's is in ffmpeg\LICENSE.txt.
 
 FFmpeg 9.1 (ffmpeg\ folder)
   LGPL v2.1 or later. Shared-library build by BtbN/FFmpeg-Builds; see ffmpeg\LICENSE.txt
@@ -12,6 +13,8 @@ FFmpeg 9.1 (ffmpeg\ folder)
 
 Python 3.12 (python312.dll and the standard library)
   Python Software Foundation License 2.0. https://www.python.org
+  Its bundled parts: OpenSSL 3 (libssl, libcrypto; Apache 2.0), libffi (MIT), bzip2, xz,
+  zlib, expat, SQLite (licences in licenses\python\LICENSE.txt).
 
 pystray 0.19.5
   LGPL v3. Bundled as unmodified Python source in _internal\pystray (it may be replaced).
@@ -22,7 +25,8 @@ websocket-client 1.9.2                 Apache 2.0    https://github.com/websocke
 NumPy 2.5.5                            BSD-3-Clause (and bundled parts under 0BSD, MIT,
                                        Zlib, CC0-1.0)  https://numpy.org
 psutil 7.2.2                           BSD-3-Clause  https://github.com/giampaolo/psutil
-Pillow 13.0.0                          MIT-CMU       https://python-pillow.org
+Pillow 13.0.0                          MIT-CMU (and the image libraries it bundles,
+                                       listed in its licence file)  https://python-pillow.org
 DXcam 0.3.0                            MIT           https://github.com/ra1nty/DXcam
 comtypes 1.5.0                         MIT           https://github.com/enthought/comtypes
 pydantic 2.14.4, pydantic-core 2.50.5  MIT           https://github.com/pydantic/pydantic
@@ -31,6 +35,9 @@ typing-inspection 0.4.5                MIT           https://github.com/pydantic
 tomlkit 0.15.3                         MIT           https://github.com/python-poetry/tomlkit
 six 1.17.0                             MIT           https://github.com/benjaminp/six
 typing-extensions 4.16.0               PSF-2.0       https://github.com/python/typing_extensions
+
+Microsoft Visual C++ runtime (VCRUNTIME140*.dll, api-ms-win-*.dll): redistributed under
+Microsoft's terms for these files.
 
 The program is packaged with PyInstaller (GPL v2 with the bootloader exception, which
 allows distributing the built program under any licence). https://pyinstaller.org

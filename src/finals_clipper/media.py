@@ -257,7 +257,9 @@ def read_roi_frames(
         below, right = info.height - outer.bottom, info.width - outer.right
         args += ["-c:v", decoder, "-crop", f"{outer.top}x{below}x{outer.left}x{right}"]
         crop = ""
-    elif hwaccel:
+    elif hwaccel and hwaccel != "cuda":
+        # "cuda" with no NVIDIA decoder for this file (another GPU, no GPU): the CPU decodes;
+        # passing -hwaccel cuda there would fail where no CUDA device exists.
         args += ["-hwaccel", hwaccel]
     args += [
         "-i", str(path), "-an", "-sn", "-dn",

@@ -13,7 +13,7 @@ tuned, and [CHANGELOG.md](CHANGELOG.md) for what is in a release.
 ## For players
 
 Download `FinalsClipper-<version>.zip`, unzip it anywhere and run `FinalsClipper.exe`; a
-set-up wizard opens in the browser and sets OBS up. You need Windows 10/11 and OBS Studio 30
+set-up wizard opens in the browser and sets OBS up. You need Windows 10/11 and OBS Studio 31
 or newer. The player's guide (Russian and English) is
 [packaging/README.txt](packaging/README.txt); it ships next to the exe.
 
@@ -76,7 +76,7 @@ Three events are detected so far: **elimination** (the `ELIMINATED <name>` popup
    uv run finals-clipper review "D:\Recordings\match.mkv"   # straight to one recording
    ```
 
-   It shows the videos in `[review] recordings_dirs` (`D:/video` and `recordings`) as tiles
+   It shows the videos in `[review] recordings_dirs` (set by the OBS set-up to OBS's folder) as tiles
    with a preview frame (the surest kill once scanned, cached in `.cache/`): length, size,
    how far each is reviewed, and whether OBS is still writing it. **Scan** runs the
    detector over a recording in the background, one pass for every event kind, at a
@@ -172,9 +172,10 @@ are being re-encoded, which rewrites them by name. **Настройки** edits 
 recordings are kept, OBS) and the whole file as text for the rest; it writes into the file and
 keeps its comments, saves nothing that would not load and keeps the previous file as
 `config.toml.bak`. It also sets the OBS WebSocket password as your user environment variable
-(`obs.password_env`, never a file, never shown back), turns starting with Windows on or off, and
+(`obs.password_env`; the clipper's files never hold it and the page never shows it back),
+sets OBS up (profile, scenes, WebSocket), turns starting with Windows on or off, and
 restarts the app so that saved settings take effect. On the recording pages the top bar keeps the game, OBS and detector lights in
-view. The status page is read-only, with a traffic light per part:
+view. The overview shows a traffic light per part:
 
 - **Game**: is the game running (`Discovery-d.exe`; `Discovery.exe` is only its launcher), its window, image size, fullscreen or windowed,
   which monitor, whether it has focus, and how much the templates are scaled when the
@@ -188,9 +189,9 @@ view. The status page is read-only, with a traffic light per part:
 - **OBS**: installed, running, WebSocket reachable, and, over the WebSocket (protocol v5,
   password from `OBS_WS_PASSWORD`, never shown), its scene, whether it is recording and
   whether its game capture has a picture, i.e. **whether OBS captures the game**. A small
-  frame of that capture is shown under the detector. Read-only: the page never starts or
-  stops anything in OBS.
-- **Session** (when `[session] enabled = true`, see below): waiting for the game, recording
+  frame of that capture is shown under the detector (developer mode). The overview only
+  reads from OBS; the OBS set-up in Settings and the wizard is what changes it.
+- **Session** (`[session] enabled`, on by default): waiting for the game, recording
   (for how long), cutting clips from the last recording, and the last few sessions.
 - **Clips** (with a player), **config**.
 
@@ -207,10 +208,11 @@ uv run finals-clipper tray            # the same app, in the notification area
 `tray` runs the app with no page opened: an icon in the notification area whose dot shows
 what it does (grey: no game; blue: the game is on; red: a match is being clipped; orange:
 look at the status page) and whose tooltip is the session's summary. Its menu opens the
-status page, the recordings and the clips, opens the clip folder, turns **Запускать с
-Windows** on and off, and quits. The Startup shortcut runs `pythonw -m finals_clipper
---config <this config> tray`, so no console window opens at sign-in; `OBS_WS_PASSWORD` must
-then be a user environment variable, not one set in a terminal.
+overview, the clips (and the recordings in developer mode), the clip folder and the
+settings, builds a problem report, turns **Запускать с Windows** on and off, and quits. The
+Startup shortcut runs the exe (or `pythonw -m finals_clipper` from source) with `--config
+<this config> tray`, so no console window opens at sign-in; `OBS_WS_PASSWORD` is a user
+environment variable (the OBS set-up makes it), not one set in a terminal.
 
 Only one app runs per user while session mode is on (`logs/app.lock`): starting a second
 one (`ui`, `tray` or `session`) opens the first one's page instead, so two apps never fight
@@ -218,8 +220,9 @@ over OBS.
 
 ## Session mode: record every game, clips after it
 
-Turn it on in `config.toml` (`[session] enabled = true`), then keep the app running
-(`finals-clipper ui`, or `finals-clipper session` for a console without the page):
+It is on by default (`[session] enabled`; Settings → «Работать с игрой»); with
+`mode = "record"` the app records whole matches instead of keeping a replay buffer. Keep
+the app running (the exe, `finals-clipper tray`, or `finals-clipper session` for a console):
 
 1. The game starts (seen for `start_after_s`): if OBS is not running, the clipper starts it
    minimised to the tray, with the `FinalsClipper` profile and scenes, detached from any
@@ -248,8 +251,9 @@ Turn it on in `config.toml` (`[session] enabled = true`), then keep the app runn
 If OBS stops writing mid-game (it crashed), what it wrote is processed and recording starts
 again. If OBS crashed last time, it would ask about safe mode on its next start, a question
 a hidden OBS cannot show: the clipper then does not start it and the status page says to
-open OBS once yourself. Messages go to `logs/session.log`. Needs `OBS_WS_PASSWORD` in the
-environment the app starts in.
+open OBS once yourself. Messages go to `logs/session.log`. The WebSocket password comes
+from `OBS_WS_PASSWORD` (set by the OBS set-up); OBS answering slowly or once not at all is
+asked again before the recording is given up.
 
 ### Live mode: clips from the replay buffer, no recording
 
@@ -274,9 +278,10 @@ that.
 ### Smaller clips
 
 A clip is cut without re-encoding, so it keeps OBS's bitrate: ~150 Mbit/s at 1440p60, about
-250 MB for 15 s. With `[clip.encode] codec = "av1_nvenc"` each clip is re-encoded on the GPU
-(NVENC) at constant quality `cq` (34): ~6x smaller, VMAF 94 against the cut clip, ~7 s a
-clip. It runs only while the game is closed, on the session's worker: after a session's
+250 MB for 15 s. With `[clip.encode] codec = "auto"` (the default) each clip is re-encoded
+on the GPU with the best encoder it has (AV1, else HEVC, else H.264, on NVENC, AMF or Quick
+Sync) at constant quality `cq` (34): with AV1 ~6x smaller, VMAF 94 against the cut clip,
+~7 s a clip. Without a GPU encoder clips stay as cut. It runs only while the game is closed, on the session's worker: after a session's
 clips are cut, when the game exits (live mode clips) and at app start (clips left from
 before); starting the game stops it between clips. A clip keeps its name and timeline;
 its sidecar records `encoded` and `original_bytes`, so it is never encoded twice, and a
@@ -312,7 +317,8 @@ uv run finals-clipper check   # validate config.toml and print a summary
 
 ## Status
 
-- [x] Detector: templates for eliminations, assists and revives, 1080p to 4K, death-bar
+- [x] Detector: templates for eliminations, assists and revives (tuned at 1440p, scaled for
+      other heights), death-bar
       and score-row checks for events seen while dead (`detectors/`, `engine.py`)
 - [x] Review, `eval` and `calibrate` tools for tuning it against real matches
 - [x] Record mode: OBS records each match, clips are cut after the game (`session.py`)

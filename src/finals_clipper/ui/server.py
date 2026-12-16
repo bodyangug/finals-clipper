@@ -157,6 +157,7 @@ class StatusApp:
     def setup_obs(self) -> dict[str, Any]:
         """Make OBS's profile, scenes and WebSocket for the clipper (OBS closed)."""
         from finals_clipper import obs_setup
+        from finals_clipper.i18n import tr
         from finals_clipper.paths import default_clip_dir
         from finals_clipper.settings import save_changes
 
@@ -164,7 +165,10 @@ class StatusApp:
         if config is None:
             raise ValueError("сначала исправьте config.toml")
         dirs = config.review.recordings_dirs
-        rec_dir = dirs[0] if dirs else default_clip_dir().with_name("Finals Clipper - записи")
+        # OBS's own files (saved buffers, recordings) beside the clips, on the drive the
+        # player chose for them: "<clips> - записи".
+        clips = config.clip.output_dir if config.clip.output_dir.name else default_clip_dir()
+        rec_dir = dirs[0] if dirs else clips.with_name(f"{clips.name} - {tr('записи')}")
         try:
             result = obs_setup.apply(config, rec_dir=rec_dir)
         except obs_setup.SetupError as exc:

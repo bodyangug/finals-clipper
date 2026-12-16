@@ -94,10 +94,47 @@ def main() -> int:
     print(f"ffmpeg from {ffmpeg} -> {DIST / 'ffmpeg'}")
     for doc in DOCS:  # the player's guide and the licences, next to the exe
         shutil.copy2(HERE / doc, DIST / doc)
+    copied = copy_licences(DIST / "licenses")
+    print(f"licences: {copied} files in {DIST / 'licenses'}")
     if args.zip:
         made = make_zip(DIST, ROOT / "dist" / f"FinalsClipper-{version()}.zip")
         print(f"zip: {made} ({made.stat().st_size / 2**20:.0f} MB)")
     return 0
+
+
+# The packages inside the exe, whose licence texts go with it (THIRD-PARTY-NOTICES.txt).
+BUNDLED = (
+    "numpy", "opencv-python", "pillow", "psutil", "pydantic", "pydantic-core", "pystray",
+    "tomlkit", "websocket-client", "dxcam", "comtypes", "six", "typing-extensions",
+    "annotated-types", "typing-inspection",
+)  # fmt: skip
+LICENCE_NAMES = ("licen", "copying", "notice", "authors")
+
+
+def copy_licences(into: Path) -> int:
+    """Every bundled package's licence files, and Python's, into `into`/<name>/."""
+    from importlib import metadata
+
+    if into.exists():
+        shutil.rmtree(into)
+    count = 0
+    for name in BUNDLED:
+        dist = metadata.distribution(name)
+        folder = into / f"{name}-{dist.version}"
+        for file in dist.files or []:
+            if not any(mark in file.name.lower() for mark in LICENCE_NAMES):
+                continue
+            source = Path(str(file.locate()))
+            if source.is_file():
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, folder / file.name)
+                count += 1
+    python = Path(sys.base_prefix) / "LICENSE.txt"
+    if python.is_file():
+        (into / "python").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(python, into / "python" / "LICENSE.txt")
+        count += 1
+    return count
 
 
 def version() -> str:

@@ -52,9 +52,37 @@ def default_config_path() -> Path:
     return app_home() / CONFIG_NAME
 
 
+def videos_dir() -> Path:
+    """The user's Videos folder where Windows keeps it (it may be moved to another drive or
+    to OneDrive), else ~/Videos."""
+    if sys.platform == "win32":
+        import ctypes
+        import uuid
+        from ctypes import wintypes
+
+        guid = uuid.UUID("18989B1D-99B5-455B-841C-AB7C74E4DDFC")  # FOLDERID_Videos
+        folder_id = (ctypes.c_byte * 16).from_buffer_copy(guid.bytes_le)
+        found = ctypes.c_wchar_p()
+        try:
+            ok = (
+                ctypes.windll.shell32.SHGetKnownFolderPath(
+                    ctypes.byref(folder_id), 0, wintypes.HANDLE(0), ctypes.byref(found)
+                )
+                == 0
+            )
+            if ok and found.value:
+                return Path(found.value)
+        except OSError:
+            pass
+        finally:
+            if found:
+                ctypes.windll.ole32.CoTaskMemFree(found)
+    return Path.home() / "Videos"
+
+
 def default_clip_dir() -> Path:
     """Where a new config puts the clips: the user's Videos folder."""
-    return Path.home() / "Videos" / APP_NAME
+    return videos_dir() / APP_NAME
 
 
 def inside(base: Path, relative: str) -> Path | None:

@@ -13,6 +13,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 import time
@@ -41,7 +42,18 @@ def _use_language(config: AppConfig | None) -> None:
     i18n.set_language(config.app.language if config else "auto")
 
 
+def _utf8_output() -> None:
+    """Print Cyrillic paths and texts whatever the console's code page (the exe ignores
+    PYTHONIOENCODING): a redirected or old console would fail on the first one."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="finals-clipper", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )

@@ -9,5 +9,6 @@
   "Выход": "Quit",
   "Отчёт не собран: {why}": "No report made: {why}",
   "Захват игры": "Game Capture",
-  "Сцена": "Scene"
+  "Сцена": "Scene",
+  "записи": "recordings"
 }
