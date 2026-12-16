@@ -176,11 +176,17 @@ class LiveClipper:
             self._events, self._armed_at = 0, self._clock()
         self._armed_epoch = time.time()
         try:  # what OBS saved before this match is not a hotkey save of this one
-            self._seen = self._saver.last_replay()
+            last = self._saver.last_replay()
         except Exception as exc:
             log.debug("last replay unknown: %s", exc)
-            self._seen = None
-        self._handled = {self._seen} if self._seen is not None else set()
+            last = None
+        # OBS answers "none" while its buffer is still starting, then names its last save
+        # again: the saves already seen (earlier matches of this OBS) are kept, not forgotten.
+        if last is not None:
+            self._seen = last
+            self._handled.add(last)
+        if len(self._handled) > 500:  # a long session: the oldest no longer matter
+            self._handled = {p for p in self._handled if p == self._seen}
         self._unclaimed = False
         self._last_poll = self._clock()
         if self._inputs is not None:

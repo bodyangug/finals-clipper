@@ -386,3 +386,20 @@ def test_a_buffer_that_cannot_be_moved_is_moved_after_a_later_match(
     clipper.after_stop(None)  # the next match's end: there is room now
     assert not replay.exists() and not left.exists()
     assert list((tmp_path / "clips").rglob(replay.name))
+
+
+def test_an_earlier_matchs_save_is_not_taken_for_a_press(tmp_path: Path) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(20)
+    clipper.tick()  # our save of that kill
+    clipper.disarm()
+    [ours] = saver.saved
+    ours.write_bytes(b"still there")  # say it was not deleted
+    saver.last = None  # the next match: OBS's buffer is still starting, it names no save...
+    clipper.arm()
+    saver.last = ours  # ...then names the earlier match's save again
+    now.advance(2)
+    clipper.tick()
+    assert len(cuts) == 1 and len(clipper.history) == 1  # no "saved with F8" from it

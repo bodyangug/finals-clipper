@@ -485,6 +485,7 @@ class SessionProcessor:
                 config.clip.encode,
                 stop=self._game,
                 progress=lambda i, n: self._report("сжатие", i, n),
+                keys_position=config.clip.keys_burn_position(),
             )
             if result is not None:
                 with self._lock:

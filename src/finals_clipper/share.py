@@ -149,11 +149,13 @@ def discord_args(
     ]  # fmt: skip
 
 
-def _run_fed(args: Sequence[str], frames: Iterable[bytes]) -> subprocess.CompletedProcess[bytes]:
+def run_fed(
+    args: Sequence[str], frames: Iterable[bytes], *, creationflags: int = NO_WINDOW
+) -> subprocess.CompletedProcess[bytes]:
     """Run ffmpeg with `frames` written to its stdin."""
     proc = subprocess.Popen(
         args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        creationflags=NO_WINDOW,
+        creationflags=creationflags,
     )  # fmt: skip
     errors: list[bytes] = []
     reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)  # type: ignore[union-attr]
@@ -184,7 +186,7 @@ def for_discord(
     run: Callable[[Sequence[str]], subprocess.CompletedProcess[bytes]] = _run,
     run_fed: Callable[
         [Sequence[str], Iterable[bytes]], subprocess.CompletedProcess[bytes]
-    ] = _run_fed,
+    ] = run_fed,
     encoder: str | None = None,
     keys: Keys | None = None,
 ) -> Path:

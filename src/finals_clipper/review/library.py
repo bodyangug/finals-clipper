@@ -376,12 +376,13 @@ class Library:
         return self.output_dir or self.config().clip.output_dir
 
     def clip_keys(self, clip: Path) -> list[tuple[float, str, bool]]:
-        """The keys held during a clip (its sidecar's), [] if it has none."""
+        """The keys held during a clip (its sidecar's) for an overlay over it; [] if it has
+        none, or has them in its video already."""
         try:
             sidecar = ClipSidecar.model_validate_json(clip.with_suffix(".json").read_bytes())
         except (ValidationError, OSError):
             return []
-        return list(sidecar.inputs or [])
+        return [] if sidecar.keys_burned else list(sidecar.inputs or [])
 
     def keys_position(self) -> str:
         try:
@@ -452,7 +453,8 @@ class Library:
                     "source": source.name,
                     "source_key": keys.get(same_path(source)),
                     "source_start_s": sidecar.source_start_s,
-                    "keys": bool(sidecar.inputs),  # the key overlay can be laid on it
+                    # The key overlay can go over it (not if it is in the video already).
+                    "keys": bool(sidecar.inputs) and not sidecar.keys_burned,
                     "events": [
                         {"kind": e.kind.value, "t": round(e.t_s, 2)} for e in sidecar.events
                     ],

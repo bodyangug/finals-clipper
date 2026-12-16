@@ -417,7 +417,7 @@ def test_clips_are_encoded_only_while_the_game_is_closed(tmp_path: Path) -> None
     game = [True]
     passes: list[Path] = []
 
-    def encode(out: Path, enc: Any, *, stop: Any, progress: Any) -> EncodePass:
+    def encode(out: Path, enc: Any, *, stop: Any, progress: Any, **_: Any) -> EncodePass:
         passes.append(out)
         progress(0, 2)
         return EncodePass(encoded=2, before=500 * 2**20, after=100 * 2**20)

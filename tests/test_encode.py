@@ -225,3 +225,50 @@ def test_one_pass_per_folder_across_processes(tmp_path: Path) -> None:
         other.wait()
     done = encode_pending(tmp_path, AV1, encode=fake_encode(lambda b: b // 5))
     assert done is not None and done.encoded == 1  # the other process let go
+
+
+@pytest.mark.skipif(not nvenc("av1_nvenc"), reason="no NVENC AV1 encoder here")
+def test_the_keys_go_into_the_clip_when_it_is_encoded(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=2",
+            "-f", "lavfi", "-i", "sine=d=2", "-c:v", h264(), "-c:a", "aac", "-shortest",
+            str(clip),
+        ],
+        check=True,
+    )  # fmt: skip
+    make_clip(tmp_path, "clip.mp4", clip.read_bytes())
+    [(sidecar_path, sidecar)] = list(read_sidecars(tmp_path))
+    sidecar.inputs = [(0.0, "W", True), (1.0, "W", False)]
+    sidecar.save(sidecar_path)
+    result = encode_clip(clip, sidecar_path, sidecar, AV1, keys_position="middle-left")
+    assert result.after > 0 and not result.kept  # replaced even if it did not shrink
+    [(_, marked)] = list(read_sidecars(tmp_path))
+    assert marked.keys_burned and marked.encoded == "av1_nvenc cq34"
+    assert abs(probe(clip).duration_s - 2.0) < 0.15
+
+    # The W key is lit (the app's amber) for the first second, not after.
+    from finals_clipper.key_overlay import KeyOverlay, layout, overlay_height, placement
+
+    pic = KeyOverlay(overlay_height(360))
+    x0, y0 = placement((640, 360), pic.size, "middle-left")
+    [w] = [b for b in layout()[0] if b.name == "W"]
+    px = round(x0 + (w.x + w.w * 0.15) * pic.unit)
+    py = round(y0 + (w.y + w.h * 0.15) * pic.unit)
+
+    def pixel(at: float) -> tuple[int, ...]:
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(clip), "-frames:v", "1",
+             "-vf", f"crop=2:2:{px // 2 * 2}:{py // 2 * 2}", "-f", "rawvideo",
+             "-pix_fmt", "rgb24", "-"],
+            capture_output=True, check=True,
+        ).stdout  # fmt: skip
+        return tuple(raw[:3])
+
+    lit, dark = pixel(0.5), pixel(1.5)
+    assert lit[0] > 180 and lit[1] > 120 and lit[2] < 110, lit  # amber
+    assert max(dark) < 90, dark  # the key up again: grey on black
+    # Burned in: no second overlay over it in the player.
+    again = encode_clip(clip, sidecar_path, marked, AV1, keys_position="middle-left")
+    assert again.after > 0

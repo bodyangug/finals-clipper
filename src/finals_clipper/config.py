@@ -158,12 +158,19 @@ class ClipConfig(_Model):
     # message); "" for none.
     share_caption: str = "Клип сделан с помощью Finals Clipper"  # noqa: RUF001
     # Live mode: note the game keys and mouse buttons held during a match (only while the
-    # game is in front), for the key overlay on a clip's copy.
+    # game is in front), for the key overlay over a clip in the player and on its copies.
     keys: bool = False
+    # ...and lay the overlay on the clip file itself when it is compressed after the game.
+    keys_on_clip: bool = True
     keys_position: Literal[
         "middle-left", "middle-right", "bottom-left", "bottom-right", "top-left", "top-right"
     ] = "middle-left"
     encode: ClipEncode = Field(default_factory=ClipEncode)
+
+    def keys_burn_position(self) -> str | None:
+        """Where the encode lays the key overlay on a clip; None: it does not."""
+        return self.keys_position if self.keys and self.keys_on_clip else None
+
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
     merge_gap_s: Seconds = 15.0

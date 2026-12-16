@@ -89,6 +89,7 @@ class ClipSidecar(BaseModel):
     failed_encodes: list[str] = Field(default_factory=list)
     # The keys held during the clip ([clip] keys): [seconds from its start, key, down].
     inputs: list[tuple[float, str, bool]] | None = None
+    keys_burned: bool = False  # the key overlay is in the video itself (encode.py)
 
     def save(self, path: Path) -> None:
         tmp = path.with_name(path.name + ".tmp")

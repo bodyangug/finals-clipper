@@ -6,9 +6,11 @@ A clip is cut without re-encoding, so it keeps OBS's bitrate: ~150 Mbit/s at 144
 the CPU, so this waits until the game is closed and stops between clips when it starts.
 
 The clip keeps its name and timeline; its sidecar records the encoding (`encoded`) and the
-size it had, so a clip is never encoded twice. A clip that would not get smaller is kept as
-it was, and marked all the same. A clip ffmpeg fails on is tried again on the next pass, and
-left as cut after `MAX_FAILURES` failures with the same encoding.
+size it had, so a clip is never encoded twice. A clip with the keys held during it ([clip]
+keys, live mode) gets the key overlay laid on in the same encode ([clip] keys_on_clip), so
+the file itself shows them; its sidecar notes `keys_burned`. A clip that would not get
+smaller is kept as it was, and marked all the same. A clip ffmpeg fails on is tried again
+on the next pass, and left as cut after `MAX_FAILURES` failures with the same encoding.
 
 `codec = "auto"` takes the first encoder this machine's GPU and ffmpeg can run (NVIDIA, then
 AMD, then Intel; AV1, then HEVC, then H.264), found with a few frames' test encode. `cq` is on
@@ -19,6 +21,7 @@ with VMAF on a 1440p60 game recording: AV1 cq 34 = 97, 35 MB per 10 s; HEVC NVEN
 
 from __future__ import annotations
 
+import functools
 import logging
 import subprocess
 import sys
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from finals_clipper.config import ClipEncode
+    from finals_clipper.media import VideoInfo
     from finals_clipper.process import ClipSidecar
 
 log = logging.getLogger(__name__)
@@ -84,12 +88,29 @@ def video_args(enc: ClipEncode, gop: int) -> list[str]:
     return [*args, "-g", str(gop)]
 
 
-def encode_args(ffmpeg: str, src: Path, dest: Path, enc: ClipEncode, fps: float) -> list[str]:
+def encode_args(
+    ffmpeg: str,
+    src: Path,
+    dest: Path,
+    enc: ClipEncode,
+    fps: float,
+    overlay: tuple[tuple[int, int], tuple[int, int]] | None = None,
+) -> list[str]:
+    """ffmpeg's arguments; with `overlay` ((width, height), (x, y)) raw RGBA frames of the
+    key overlay come on stdin at `fps` and are laid over the video."""
     gop = max(1, round(fps * enc.keyframe_s))
-    args = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-        "-map", "0:v:0", "-map", "0:a?", *video_args(enc, gop),
-    ]  # fmt: skip
+    args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src)]
+    if overlay is None:
+        args += ["-map", "0:v:0"]
+    else:
+        (w, h), (x, y) = overlay
+        args += [
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w}x{h}", "-r", f"{fps:g}",
+            "-i", "pipe:0",
+            "-filter_complex", f"[0:v:0][1:v]overlay={x}:{y}:eof_action=pass[v]",
+            "-map", "[v]",
+        ]  # fmt: skip
+    args += ["-map", "0:a?", *video_args(enc, gop)]
     args += ["-c:a", "copy"]
     if dest.suffix.lower() == ".mp4":
         args += ["-movflags", "+faststart"]  # plays in the browser before it is all loaded
@@ -101,10 +122,11 @@ class Encoded:
     clip: Path
     before: int
     after: int  # = before when the original was kept
+    keys: bool = False  # the key overlay was laid on: replaced whatever its size
 
     @property
     def kept(self) -> bool:
-        return self.after >= self.before
+        return not self.keys and self.after >= self.before
 
 
 def encode_clip(
@@ -116,14 +138,23 @@ def encode_clip(
     ffmpeg: str | None = None,
     ffprobe: str | None = None,
     run: Runner = _run_low,
+    keys_position: str | None = None,
 ) -> Encoded:
-    """Re-encode one clip in place and mark its sidecar. Raises `MediaError`."""
+    """Re-encode one clip in place and mark its sidecar. Raises `MediaError`.
+
+    With `keys_position`, a clip with its keys gets the key overlay laid on there.
+    """
     before = clip.stat().st_size
     part = clip.with_name(f"{clip.stem}.encoding{clip.suffix}")
     part.unlink(missing_ok=True)
     source = probe(clip, ffprobe=ffprobe, run=run)
     exe = ffmpeg or find_tool("ffmpeg")
-    result = run(encode_args(exe, clip, part, enc, source.fps), capture_output=True, check=False)
+    keys = sidecar.inputs if keys_position and not sidecar.keys_burned else None
+    if keys:
+        result = _encode_with_keys(exe, clip, part, enc, source, keys, keys_position or "")
+    else:
+        args = encode_args(exe, clip, part, enc, source.fps)
+        result = run(args, capture_output=True, check=False)
     if result.returncode != 0:
         part.unlink(missing_ok=True)
         _failed(sidecar, sidecar_path, enc)
@@ -137,7 +168,7 @@ def encode_clip(
                 f"{clip.name}: encoded {length:.1f} s long, the clip is {source.duration_s:.1f} s"
             )
         after = part.stat().st_size
-        if after < before:
+        if after < before or keys:  # with the keys on it, it is the clip now, whatever its size
             part.replace(clip)  # refused while a player holds the clip: tried again next time
         else:
             after = before
@@ -147,8 +178,33 @@ def encode_clip(
         part.unlink(missing_ok=True)
     sidecar.encoded = enc.label
     sidecar.original_bytes = before
+    if keys:
+        sidecar.keys_burned = True
     sidecar.save(sidecar_path)
-    return Encoded(clip, before, after)
+    return Encoded(clip, before, after, keys=bool(keys))
+
+
+def _encode_with_keys(
+    ffmpeg: str,
+    clip: Path,
+    part: Path,
+    enc: ClipEncode,
+    source: VideoInfo,
+    keys: Sequence[tuple[float, str, bool]],
+    position: str,
+) -> subprocess.CompletedProcess[bytes]:
+    """The encode with the key overlay's frames fed to ffmpeg, below normal priority."""
+    from finals_clipper.key_overlay import KeyOverlay, frames, overlay_height, placement
+    from finals_clipper.share import run_fed
+
+    pic = KeyOverlay(overlay_height(source.height))
+    spot = placement((source.width, source.height), pic.size, position)
+    args = encode_args(ffmpeg, clip, part, enc, source.fps, (pic.size, spot))
+    flags = (subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0) | NO_WINDOW
+    try:
+        return run_fed(args, frames(keys, source.duration_s, source.fps, pic), creationflags=flags)
+    except OSError as exc:  # no ffmpeg
+        return subprocess.CompletedProcess(args, -1, b"", str(exc).encode())
 
 
 def _failed(sidecar: ClipSidecar, sidecar_path: Path, enc: ClipEncode) -> None:
@@ -263,8 +319,13 @@ def encode_pending(
     stop: Callable[[], bool] = lambda: False,
     progress: Callable[[int, int], None] | None = None,
     encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded] = encode_clip,
+    keys_position: str | None = None,
 ) -> EncodePass | None:
-    """Re-encode every clip not re-encoded yet; None if another pass is running."""
+    """Re-encode every clip not re-encoded yet; None if another pass is running.
+
+    With `keys_position`, the key overlay goes on the clips that have their keys."""
+    if keys_position is not None and encode is encode_clip:
+        encode = functools.partial(encode_clip, keys_position=keys_position)
     done = EncodePass()
     if enc.codec == "copy":
         return done

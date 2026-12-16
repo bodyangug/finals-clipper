@@ -643,7 +643,7 @@ def cmd_compress(args: argparse.Namespace) -> int:
     def show(i: int, n: int) -> None:
         print(f"\r  {i + 1}/{n}", end="", flush=True)
 
-    done = encode_pending(out, enc, progress=show)
+    done = encode_pending(out, enc, progress=show, keys_position=config.clip.keys_burn_position())
     print()
     if done is None:
         print("another pass is running (the app): try again once it is done")
