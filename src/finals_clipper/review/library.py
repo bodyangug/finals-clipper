@@ -29,6 +29,7 @@ from finals_clipper.encode import folder_lock
 from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, probe, remux, render_thumbnail
 from finals_clipper.naming import clean_stem, free_name, move, remove
+from finals_clipper.paths import inside
 from finals_clipper.process import (
     ClipSidecar,
     clips_from,
@@ -258,7 +259,7 @@ class Library:
 
     def resolve(self, folder: int, name: str) -> Path:
         """The recording `name` in folder number `folder`; KeyError for anything else."""
-        if not 0 <= folder < len(self.dirs) or "/" in name or "\\" in name:
+        if not 0 <= folder < len(self.dirs) or any(c in name for c in "/\\:\0"):
             raise KeyError(name)
         path = self.dirs[folder] / name
         if path.suffix.lower() not in VIDEO_SUFFIXES or not path.is_file():
@@ -463,9 +464,8 @@ class Library:
     def clip_in_folder(self, file: str) -> Path:
         """A clip in the clip folder by its relative path, if a sidecar describes it;
         KeyError for anything else (outside the folder, not a clip)."""
-        out = self.clip_dir().resolve()
-        clip = (out / file).resolve()
-        if not clip.is_relative_to(out) or clip.suffix.lower() not in VIDEO_SUFFIXES:
+        clip = inside(self.clip_dir(), file)
+        if clip is None or clip.suffix.lower() not in VIDEO_SUFFIXES:
             raise KeyError(file)
         sidecar_path = clip.with_suffix(".json")
         if not clip.is_file() or not sidecar_path.is_file():

@@ -128,8 +128,6 @@
   "запущен, но WebSocket выключен: запись вручную работает, управлять OBS клиппер не сможет (Инструменты → Настройки сервера WebSocket)": "running, but WebSocket is off: manual recording works, but Finals Clipper can't control OBS (Tools → WebSocket Server Settings)",
   "в прошлый раз закрылся аварийно: при запуске спросит про безопасный режим, скрытым его не запустить. Откройте OBS сами, ответьте «Нет» и закройте": "crashed last time: it will ask about safe mode on start, so it can't be started hidden. Open OBS yourself, answer “No” and close it",
   "не запущен (клиппер будет запускать его сам)": "not running (Finals Clipper will start it)",
-  "не запущен ([obs.process] manage = false: запускайте OBS сами)": "not running ([obs.process] manage = false: start OBS yourself)",
-  "WebSocket отвечает, но пароль не задан": "WebSocket responds, but no password is set",
   "запущен, WebSocket отвечает": "running, WebSocket responds",
   "версия": "version",
   "сцена": "scene",
@@ -377,5 +375,8 @@
   "{n} клипа, свободно {gb} ГБ": "{n} clips, {gb} GB free",
   "выключена: включите «Работать с игрой» в настройках": "off: turn on “Watch the game” in the settings",
   "включите «Работать с игрой» в настройках": "turn on “Watch the game” in the settings",
-  "следит за игрой и сохраняет клипы ваших моментов в матчах": "watches the game and saves clips of your moments in matches"
+  "следит за игрой и сохраняет клипы ваших моментов в матчах": "watches the game and saves clips of your moments in matches",
+  "WebSocket просит пароль, а он не задан: Настройки → «Пароль OBS»": "WebSocket asks for a password, and none is set: Settings → “OBS password”",
+  "не запущен: клиппер настроен не запускать OBS, запустите его сами": "not running: the clipper is set not to start OBS, start it yourself",
+  "OBS {v} устарел: нужен OBS 31 или новее, обновите его с obsproject.com": "OBS {v} is too old: OBS 31 or newer is needed, update it from obsproject.com"
 }

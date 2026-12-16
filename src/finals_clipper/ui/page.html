@@ -262,7 +262,9 @@ function renderChecks(checks) {
   }
   if (s) {
     const d = SUB.map(k => s.details.find(x => x[0] === k)).find(Boolean);
-    if (d) sub = sub ? `${sub}. ${cap(d[1])}` : cap(d[1]);
+    // Each part translated on its own: joined, the dictionary would not know the sentence.
+    const tr = window.t || ((x) => x);
+    if (d) sub = sub ? `${tr(sub)}. ${cap(tr(d[1]))}` : cap(tr(d[1]));
   }
   const h1 = $("session-state");
   h1.textContent = cap(head);
@@ -401,6 +403,7 @@ function kinds(c) {
   return Object.entries(c.counts).filter(([, n]) => n > 0).sort((a, b) => rank(a[0]) - rank(b[0]));
 }
 function clipTitle(c) {
+  if (c.title) return c.title; // the name it was given on the clips page
   const ks = kinds(c);
   if (!ks.length) return "Клип";
   if (ks.length === 1) {
@@ -442,7 +445,7 @@ function renderClips(clips) {
       $("player-meta").textContent = card.dataset.meta;
       $("player-box").hidden = false;
       $("player").src = clipUrl(card.dataset.path);
-      $("player").play();
+      $("player").play().catch(() => {}); // gone or renamed meanwhile: the player says so
       $("player-box").scrollIntoView({ block: "nearest", behavior: "smooth" });
     };
   }

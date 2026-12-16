@@ -294,7 +294,7 @@ async function refresh() {
     if (rows.length && !visible.length) {
       showEmpty("Нет записей под этот фильтр.");
     } else if (!rows.length) {
-      showEmpty("В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.");
+      showEmpty("В папках записей нет видео (mkv, mp4). Папки записей — в Настройках, раздел «Хранение».");
     } else {
       $("empty").hidden = true;
       $("table-wrap").hidden = false;

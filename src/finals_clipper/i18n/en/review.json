@@ -81,7 +81,6 @@
   "клип": "clip",
   "по кнопке": "hotkey",
   "Нет клипов под этот фильтр.": "No clips match this filter.",
-  "Клипов пока нет. Их нарезают на странице «Записи» (кнопка «Нарезать» у размеченных записей) или сессионный режим после игры.": "No clips yet. They are cut on the Recordings page (the Cut button on labelled recordings) or by session mode after a game.",
   "Запись": "Recording",
   "{file}, с {t}": "{file}, from {t}",
   "Файл": "File",
@@ -151,7 +150,6 @@
   "Удалить запись": "Delete recording",
   "клипов из этой записи": "clips from this recording",
   "Нет записей под этот фильтр.": "No recordings match this filter.",
-  "В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.": "No videos (mkv, mp4) in the recording folders. The folders are set in config.toml, [review] recordings_dirs.",
   "Нарезать клипы из {n} записей? Записи встанут в очередь и нарежутся по одной; уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.": "Cut clips from {n} recording? It is queued; clips already cut are skipped, and clips whose labels changed are replaced.|Cut clips from {n} recordings? They are queued and cut one at a time; clips already cut are skipped, and clips whose labels changed are replaced.",
   "Не поставлено в очередь: {n}": "Not queued: {n}",
   "Новое имя записи (файл переименуется вместе с разметкой; клипы останутся привязаны):": "New recording name (the file is renamed along with its labels; clips stay linked):",
@@ -269,5 +267,7 @@
   "имя длиннее {n} символов": "the name is longer than {n} characters",
   "удалить": "delete",
   "клавиши": "keys",
-  "Наложить на копию для Discord схему клавиш и мыши": "Put the key and mouse overlay on the Discord copy"
+  "Наложить на копию для Discord схему клавиш и мыши": "Put the key and mouse overlay on the Discord copy",
+  "Клипов пока нет. Они появятся во время матча, сами, а клавиша сохранения момента (F8) сохранит последние секунды вручную.": "No clips yet. They appear during a match by themselves, and the save-moment key (F8) saves the last seconds by hand.",
+  "В папках записей нет видео (mkv, mp4). Папки записей — в Настройках, раздел «Хранение».": "No videos (mkv, mp4) in the recordings folders. The folders are in Settings, “Storage”."
 }

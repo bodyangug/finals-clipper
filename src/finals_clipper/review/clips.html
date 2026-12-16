@@ -272,7 +272,7 @@ function render() {
   seen.disconnect();
   if (!shown.length) {
     grid.innerHTML = `<div class="empty">${all.length ? "Нет клипов под этот фильтр." :
-      "Клипов пока нет. Их нарезают на странице «Записи» (кнопка «Нарезать» у размеченных записей) или сессионный режим после игры."}</div>`;
+      "Клипов пока нет. Они появятся во время матча, сами, а клавиша сохранения момента (F8) сохранит последние секунды вручную."}</div>`;
     return;
   }
   grid.innerHTML = shown.map((c, i) => `
@@ -452,20 +452,28 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
-async function load() {
+let listed = ""; // what the list held last time: a refresh redraws only when it changed
+async function load(quiet = false) {
   try {
     const res = await fetch("/api/cliplist", { cache: "no-store" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    const sig = JSON.stringify(data.clips.map((c) => [c.file, c.title, c.size, c.score, c.keys]));
+    if (quiet && sig === listed) return;
+    listed = sig;
     if (data.error) toast(data.error);
+    const keepFile = all[current]?.file; // the open clip, by its file: the list may have moved
     all = data.clips;
+    current = keepFile ? all.findIndex((c) => c.file === keepFile) : -1;
     $("summary").textContent = data.dir ? `${data.dir} · ${all.length} ${plural(all.length, ["клип", "клипа", "клипов"])} · ${size(data.total_size)}` : "";
     render();
     if (first && shown.length) open(0, false, false);  // the first clip waits in the player
     first = false;
-  } catch (e) { toast(e.message); }
+  } catch (e) { if (!quiet) toast(e.message); }
 }
 load();
+// New clips come during a match and after compression: look again now and then.
+setInterval(() => { if (document.visibilityState === "visible") load(true); }, 20000);
 </script>
 </body>
 </html>

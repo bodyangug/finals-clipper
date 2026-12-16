@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 import threading
 from http import HTTPStatus
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -27,6 +26,8 @@ from finals_clipper.review.store import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from finals_clipper.review.library import Library
 
 MAX_BODY = 64 * 1024
@@ -297,10 +298,10 @@ class LibraryApp:
     def reveal_file(self, path: str) -> dict[str, Any]:
         """Explorer at a file this app made for sharing (a Discord copy)."""
         from finals_clipper import share
+        from finals_clipper.paths import within
 
-        out = self.library.clip_dir().resolve()
-        target = Path(path).resolve()
-        if not target.is_relative_to(out) or not target.is_file():
+        target = within(self.library.clip_dir(), path)
+        if target is None or not target.is_file():
             raise ApiError(HTTPStatus.NOT_FOUND, "no such file")
         share.reveal(target)
         return {"path": str(target)}

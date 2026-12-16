@@ -20,6 +20,7 @@ from finals_clipper.config import load_config
 from finals_clipper.detectors.score_row import ScoreRow
 from finals_clipper.events import EventType, GameEvent
 from finals_clipper.game import GameState
+from finals_clipper.obs import ObsAuthError, ObsState
 from finals_clipper.review.library import Library
 from finals_clipper.review.server import LibraryApp
 from finals_clipper.ui import status
@@ -114,7 +115,15 @@ def test_check_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     no_ws = check_obs(config.obs, probe_port=lambda h, p: False, is_running=up)
     assert no_ws.level is Level.WARN and "WebSocket выключен" in no_ws.summary
     assert ("процесс", "запущен") in no_ws.details
-    assert check_obs(config.obs, probe_port=lambda h, p: True, is_running=up).level is Level.WARN
+    # No password set: fine while OBS's WebSocket needs none, a warning once it asks for one.
+    open_ws = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up)
+    assert open_ws.level is Level.OK
+
+    def asks() -> ObsState:
+        raise ObsAuthError("authentication failed")
+
+    locked = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up, query=asks)
+    assert locked.level is Level.WARN and "Пароль OBS" in locked.summary
     monkeypatch.setenv("OBS_WS_PASSWORD", "Zq7-secret")
     ok = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up)
     assert ok.level is Level.OK

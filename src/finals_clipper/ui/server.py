@@ -379,9 +379,10 @@ class StatusApp:
         out = self.output_dir()
         if out is None:
             raise NotFoundError(relative)
-        base = out.resolve()
-        path = (base / relative).resolve()
-        if base not in path.parents or path.suffix not in CLIP_TYPES or not path.is_file():
+        from finals_clipper.paths import inside
+
+        path = inside(out, relative)
+        if path is None or path.suffix not in CLIP_TYPES or not path.is_file():
             raise NotFoundError(relative)
         try:
             sidecar = ClipSidecar.model_validate_json(path.with_suffix(".json").read_bytes())

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 HOME_ENV = "FINALS_CLIPPER_HOME"
 APP_NAME = "Finals Clipper"
@@ -55,3 +55,37 @@ def default_config_path() -> Path:
 def default_clip_dir() -> Path:
     """Where a new config puts the clips: the user's Videos folder."""
     return Path.home() / "Videos" / APP_NAME
+
+
+def inside(base: Path, relative: str) -> Path | None:
+    """`relative` (a name from a request) as a path under `base`, or None if it could lead
+    anywhere else. Checked by its text before the disk is touched: on Windows a path like
+    `\\\\host\\share` would otherwise make the system connect to that host."""
+    if not relative or "\0" in relative or ":" in relative:
+        return None
+    parts = PureWindowsPath(relative)
+    if parts.drive or parts.root or ".." in parts.parts:
+        return None
+    root = base.resolve()
+    path = (root / relative).resolve()
+    return path if path.is_relative_to(root) and path != root else None
+
+
+def within(base: Path, absolute: str) -> Path | None:
+    """An absolute path from a request, if it is in `base` (checked by text first, as in
+    `inside`)."""
+    path = PureWindowsPath(absolute)
+    root = PureWindowsPath(base.resolve())
+    if not path.drive or path.drive.startswith("\\") or ".." in path.parts:
+        return None
+    if path.drive.lower() != root.drive.lower():
+        return None
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        # Not under the folder by its text (case may differ: Windows ignores it).
+        parts, base_parts = [p.lower() for p in path.parts], [p.lower() for p in root.parts]
+        if parts[: len(base_parts)] != base_parts:
+            return None
+        relative = PureWindowsPath(*path.parts[len(base_parts) :])
+    return inside(base, str(relative))

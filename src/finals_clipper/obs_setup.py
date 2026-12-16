@@ -26,9 +26,9 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
-import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
@@ -169,28 +169,97 @@ def screen_size() -> tuple[int, int]:
     return (width, height) if width > 0 and height > 0 else (1920, 1080)
 
 
+# Older OBS keeps the WebSocket's settings elsewhere (global.ini) and has no user.ini: the
+# set-up below was made and checked for 31 and later (live on 33).
+MIN_OBS = (31, 0)
+
+
+def too_old(version: tuple[int, ...]) -> str:
+    shown = ".".join(str(v) for v in version)
+    return f"OBS {shown} устарел: нужен OBS 31 или новее, обновите его с obsproject.com"
+
+
+def gpu_names() -> list[str]:
+    """The display adapters' names (Windows), e.g. "NVIDIA GeForce RTX 4070"."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class DisplayDevice(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("DeviceName", wintypes.WCHAR * 32),
+            ("DeviceString", wintypes.WCHAR * 128),
+            ("StateFlags", wintypes.DWORD),
+            ("DeviceID", wintypes.WCHAR * 128),
+            ("DeviceKey", wintypes.WCHAR * 128),
+        ]
+
+    names: list[str] = []
+    for i in range(32):
+        device = DisplayDevice()
+        device.cb = ctypes.sizeof(device)
+        if not ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(device), 0):
+            break
+        name = device.DeviceString.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def file_version(path: Path) -> tuple[int, ...]:
+    """A Windows exe's version from its version resource, e.g. (33, 0, 3); () if none."""
+    if sys.platform != "win32" or not path.is_file():
+        return ()
+    import ctypes
+    from ctypes import wintypes
+
+    api = ctypes.windll.version
+    size = api.GetFileVersionInfoSizeW(str(path), None)
+    if not size:
+        return ()
+    data = ctypes.create_string_buffer(size)
+    if not api.GetFileVersionInfoW(str(path), 0, size, data):
+        return ()
+    info, length = ctypes.c_void_p(), wintypes.UINT()
+    if api.VerQueryValueW(data, "\\", ctypes.byref(info), ctypes.byref(length)) and (
+        info.value and length.value >= 52
+    ):
+        fixed = (wintypes.DWORD * 13).from_address(info.value)  # VS_FIXEDFILEINFO
+        ms, ls = fixed[4], fixed[5]  # dwProductVersionMS / LS
+        numbers = (ms >> 16, ms & 0xFFFF, ls >> 16)
+        if any(numbers):
+            return numbers
+    # OBS leaves the numbers 0 and writes the version as text: "33.0.3".
+    if (
+        not api.VerQueryValueW(
+            data, "\\VarFileInfo\\Translation", ctypes.byref(info), ctypes.byref(length)
+        )
+        or length.value < 4
+        or not info.value
+    ):
+        return ()
+    lang = (wintypes.WORD * 2).from_address(info.value)
+    key = f"\\StringFileInfo\\{lang[0]:04x}{lang[1]:04x}\\ProductVersion"
+    if not api.VerQueryValueW(data, key, ctypes.byref(info), ctypes.byref(length)):
+        return ()
+    if not info.value or not length.value:
+        return ()
+    text = ctypes.wstring_at(info.value, length.value).rstrip("\0")
+    return tuple(int(p) for p in re.findall(r"\d+", text)[:3])
+
+
 def probe_machine(exe: Path | None) -> Machine:
     width, height = screen_size()
-    gpu = ""
-    version: tuple[int, ...] = ()
-    if sys.platform == "win32":
-        script = "(Get-CimInstance Win32_VideoController).Name -join '; '"
-        if exe is not None:
-            script += f"; (Get-Item -LiteralPath '{exe}').VersionInfo.ProductVersion"
-        try:
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", script],
-                capture_output=True,
-                timeout=20,
-                check=False,
-                creationflags=NO_WINDOW,
-            ).stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
-            out = ""
-        lines = [line.strip() for line in out.splitlines() if line.strip()]
-        gpu = lines[0] if lines else ""
-        if len(lines) > 1:
-            version = tuple(int(p) for p in lines[1].split(".") if p.isdigit())
+    try:
+        gpu = "; ".join(gpu_names())
+    except OSError:
+        gpu = ""
+    try:
+        version = file_version(exe) if exe is not None else ()
+    except OSError:
+        version = ()
     return Machine(width, height, gpu, version)
 
 
@@ -209,6 +278,14 @@ def find_obs_exe(configured: Path) -> Path | None:
             except OSError:
                 continue
             candidates.insert(0, Path(folder) / "bin" / "64bit" / "obs64.exe")
+        try:  # OBS from Steam, in Steam's own library
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                steam, _ = winreg.QueryValueEx(key, "SteamPath")
+            candidates.append(
+                Path(steam) / "steamapps" / "common" / "OBS Studio" / "bin" / "64bit" / "obs64.exe"
+            )
+        except OSError:
+            pass
     return next((p for p in candidates if p.is_file()), None)
 
 
@@ -301,6 +378,10 @@ def inspect(
     problems = state.problems
     if state.exe is None:
         problems.append("OBS не установлен")
+        return state
+    version = file_version(state.exe)
+    if version and version < MIN_OBS:
+        problems.append(too_old(version))
         return state
     basic = root / "basic" / "profiles" / proc.profile / "basic.ini"
     if not basic.is_file():
@@ -580,6 +661,8 @@ def apply(
             set_user_var(name, value)
 
     machine = machine or probe_machine(exe)
+    if machine.obs_version and machine.obs_version < MIN_OBS:
+        raise SetupError(too_old(machine.obs_version))
     proc = config.obs.process
     touched = [
         root / "user.ini",

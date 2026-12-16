@@ -11,7 +11,9 @@ Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the rec
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import threading
 import webbrowser
@@ -43,6 +45,8 @@ PAGES = {
     "/welcome": ("finals_clipper.ui", "welcome.html"),
 }
 
+log = logging.getLogger(__name__)
+
 
 def make_handler(
     app: LibraryApp, status: StatusApp | None, allowed_hosts: set[str]
@@ -71,6 +75,9 @@ def make_handler(
             if changes and not self._same_origin():
                 self._refuse("forbidden origin")
                 return
+            if not self._own_page():
+                self._refuse("forbidden site")
+                return
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
@@ -81,6 +88,28 @@ def make_handler(
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
                 pass  # the browser cancelled a video request; normal while seeking
+            except Exception as exc:  # a bug or a broken file: answer, do not drop the line
+                log.exception("%s %s failed", self.command, url.path)
+                with contextlib.suppress(OSError):
+                    self._json(
+                        {"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR
+                    )
+
+        def _own_page(self) -> bool:
+            """Not a request another site's page makes (a picture, a frame, a fetch): browsers
+            say so in Sec-Fetch-Site. Following a link to the app is fine."""
+            site = self.headers.get("Sec-Fetch-Site")
+            if site is None or site in ("same-origin", "none"):
+                return True
+            navigates = self.headers.get("Sec-Fetch-Mode") == "navigate"
+            return navigates and self.headers.get("Sec-Fetch-Dest") == "document"
+
+        def end_headers(self) -> None:
+            # Never inside another site's frame; content types as sent.
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            super().end_headers()
 
         def _refuse(self, reason: str) -> None:
             """403, after reading the body: a socket closed with unread data is reset on

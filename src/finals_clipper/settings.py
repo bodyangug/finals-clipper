@@ -16,7 +16,13 @@ from typing import TYPE_CHECKING, Any
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from finals_clipper.config import SAVE_HOTKEYS, AppConfig, ConfigError, parse_config
+from finals_clipper.config import (
+    SAVE_HOTKEYS,
+    AppConfig,
+    ConfigError,
+    parse_config,
+    read_config_text,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -333,7 +339,7 @@ def _plain(value: Any) -> Any:
 
 def read_settings(path: Path) -> dict[str, Any]:
     """The page's form: each field with the file's value (or the default) and its text."""
-    text = path.read_text(encoding="utf-8")
+    text = read_config_text(path)
     try:
         doc = tomlkit.parse(text).unwrap()
     except TOMLKitError:
@@ -470,4 +476,4 @@ def save_text(path: Path, text: str) -> AppConfig:
 
 
 def save_changes(path: Path, changes: dict[str, Any]) -> AppConfig:
-    return save_text(path, apply_changes(path.read_text(encoding="utf-8"), changes))
+    return save_text(path, apply_changes(read_config_text(path), changes))

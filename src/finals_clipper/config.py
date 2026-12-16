@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from importlib import resources
 from pathlib import Path
@@ -406,6 +407,17 @@ def ensure_config(path: Path) -> bool:
     return True
 
 
+def read_config_text(path: Path) -> str:
+    """A config file's text: UTF-8 (with or without a BOM), or the system's ANSI code page
+    when an editor saved it so (Notepad's "ANSI"); the app writes it back as UTF-8."""
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("mbcs" if sys.platform == "win32" else "latin-1", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")  # as read_text does
+
+
 def load_config(path: Path) -> AppConfig:
     """Load and validate a config file.
 
@@ -413,9 +425,11 @@ def load_config(path: Path) -> AppConfig:
     so the app behaves the same whatever the current directory is.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_config_text(path)
     except FileNotFoundError as exc:
         raise ConfigError(f"config file not found: {path}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from exc
     return parse_config(text, path.parent.resolve(), name=str(path))
 
 

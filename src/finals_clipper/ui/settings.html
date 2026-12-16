@@ -368,7 +368,7 @@ function clipWindow(pre, post) {
   box.innerHTML = `<span class="cap">Окно клипа для одного события</span>
     <div class="bar"><div class="pre"></div><div class="mark"></div><div class="post"></div></div>`;
   const num = (f) => { const v = Number(f.el.value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const fmt = (v) => String(Math.round(v * 10) / 10).replace(".", ",");
+  const fmt = (v) => (Math.round(v * 10) / 10).toLocaleString(window.FC_LANG === "en" ? "en-GB" : "ru-RU");
   const update = () => {
     const a = num(pre), b = num(post);
     const [preEl, , postEl] = box.querySelector(".bar").children;
@@ -395,7 +395,8 @@ function sectionId(sec, used) {
   return id;
 }
 
-function render(data) {
+// `keep`: edits not saved yet, shown again in the new form (a refresh must not lose them).
+function render(data, keep = {}) {
   form = data;
   $("path").textContent = data.path;
   const box = $("sections");
@@ -415,7 +416,7 @@ function render(data) {
     menu.push([s.id, sec.title]);
     for (const item of items) {
       const row = document.createElement("div");
-      const { el, read } = control(item);
+      const { el, read } = control(item.key in keep ? { ...item, value: keep[item.key] } : item);
       const wide = item.kind === "path" || item.kind === "paths";
       row.className = "field" + (wide ? " wide" : "");
       const labelTag = el.tagName === "DIV"
@@ -495,7 +496,7 @@ $("menu").addEventListener("click", (e) => {
 });
 
 async function load() {
-  try { render(await api("/api/settings")); }
+  try { render(await api("/api/settings"), changes()); }
   catch (e) { say("Не удалось прочитать настройки: " + e.message, "error"); }
 }
 
@@ -534,7 +535,7 @@ async function setPassword(value) {
     const { obs_password } = await api("/api/settings/obs-password", { password: value });
     form.obs_password = { ...form.obs_password, ...obs_password }; // the answer has no name
     $("pw").value = "";
-    render(form);
+    render(form, changes());
     say(value ? "Пароль сохранён: OBS переподключится через пару секунд." : "Пароль убран.", "ok");
   } catch (e) { say("Пароль не сохранён: " + e.message, "error"); }
 }
@@ -573,7 +574,10 @@ $("setup-run").onclick = async () => {
     $("setup-done").hidden = false;
     $("setup-done").innerHTML = obs_setup.done.map((d) => `<li>${esc(d)}</li>`).join("") +
       (obs_setup.backup ? `<li class="mute">резервная копия: <span class="mono">${esc(obs_setup.backup)}</span></li>` : "");
-    say("OBS настроен. Клиппер запустит его сам, когда начнётся игра.", "ok");
+    restartHint = true; // the running session still has the old OBS settings
+    say(form.can_restart
+      ? "OBS настроен. Перезапустите приложение, и клиппер будет запускать OBS сам, когда начнётся игра."
+      : "OBS настроен. Клиппер начнёт с ним работать после перезапуска.", "ok");
     load(); // the password card and the paths may have changed
   } catch (e) { say("OBS не настроен: " + e.message, "error"); loadSetup(); }
   finally { $("setup-run").disabled = false; }

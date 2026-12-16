@@ -17,7 +17,7 @@ from finals_clipper.config import ConfigError, load_config
 from finals_clipper.detectors.template import TemplateDetector, TemplateError
 from finals_clipper.game import find_processes
 from finals_clipper.notify import plural
-from finals_clipper.obs import CAPTURE_MODES, ObsError
+from finals_clipper.obs import CAPTURE_MODES, ObsAuthError, ObsError
 from finals_clipper.obs_launcher import crashed_last_time, sentinel_dir
 from finals_clipper.process import read_sidecars
 
@@ -191,15 +191,18 @@ def check_obs(
         summary = (
             "не запущен (клиппер будет запускать его сам)"
             if obs.process.manage
-            else "не запущен ([obs.process] manage = false: запускайте OBS сами)"
+            else "не запущен: клиппер настроен не запускать OBS, запустите его сами"
         )
         return Check("obs", "OBS", Level.OFF, summary, details)
-    if not password:
-        return Check("obs", "OBS", Level.WARN, "WebSocket отвечает, но пароль не задан", details)
     if query is None:
         return Check("obs", "OBS", Level.OK, "запущен, WebSocket отвечает", details)
-    try:
+    try:  # without a password too: OBS may run its WebSocket without one on purpose
         state = query()
+    except ObsAuthError as exc:
+        if not password:
+            summary = "WebSocket просит пароль, а он не задан: Настройки → «Пароль OBS»"
+            return Check("obs", "OBS", Level.WARN, summary, details)
+        return Check("obs", "OBS", Level.ERROR, str(exc), details)
     except ObsError as exc:
         return Check("obs", "OBS", Level.ERROR, str(exc), details)
     details[1:2] = [("версия", state.version), ("сцена", state.scene)]
@@ -242,6 +245,7 @@ class ClipInfo:
     recorded_at: str
     created_at: str
     size_mb: float
+    title: str | None = None  # the name it was given by hand
 
 
 def recent_clips(output_dir: Path, limit: int = 12) -> list[ClipInfo]:
@@ -257,6 +261,7 @@ def recent_clips(output_dir: Path, limit: int = 12) -> list[ClipInfo]:
             recorded_at=sidecar.recorded_at.isoformat(timespec="seconds"),
             created_at=sidecar.created_at.isoformat(timespec="seconds"),
             size_mb=round(clip.stat().st_size / 2**20, 1),
+            title=sidecar.title,
         )
         found.append((sidecar.recorded_at, info))
     found.sort(key=lambda item: item[0], reverse=True)

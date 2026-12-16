@@ -255,7 +255,6 @@
   "Настройки и журнал — в": "Settings and the log: in",
   "и папке": "and the",
   "(путь — в Настройках).": "folder (the path is shown in Settings).",
-  "Пароль OBS WebSocket — только в переменной Windows вашей учётной записи, не в\n        файлах.": "The OBS WebSocket password: only in a Windows variable of your user account, not in files.",
   "за игрока. Клавиатуру не читает, пока не включена схема клавиш: тогда во время матча, пока игра на переднем плане, клиппер 60 раз в секунду спрашивает у Windows, нажаты ли 30 игровых клавиш и 5 кнопок мыши. Без перехвата, нажатия хранятся только внутри клипов. Клавишу сохранения момента слушает OBS.": "for the player. It does not read the keyboard unless the key overlay is on: then, during a match and while the game is in front, it asks Windows 60 times a second whether 30 game keys and 5 mouse buttons are down. Nothing is hooked, and the presses are kept only inside clips. OBS listens for the save-moment key.",
   "Схема клавиш и мыши": "Key and mouse overlay",
   "Живой режим: во время матча, пока игра на переднем плане, запоминать нажатия игровых клавиш и кнопок мыши (без перехвата, только для клипов). «Для Discord» тогда может наложить схему на копию. Включается после перезапуска.": "Live mode: during a match, while the game is in front, note which game keys and mouse buttons are held (nothing is hooked; only for clips). “For Discord” can then lay the overlay on the copy. Takes effect after a restart.",
@@ -272,5 +271,6 @@
   "Слева вверху": "Top left",
   "справа вверху": "top right",
   "Справа вверху": "Top right",
-  "сообщить о проблеме": "report a problem"
+  "сообщить о проблеме": "report a problem",
+  "Пароль OBS WebSocket — в переменной Windows вашей учётной записи и в настройках самого OBS; в файлах клиппера его нет.": "The OBS WebSocket password is in a Windows variable of your account and in OBS's own settings; the clipper's files do not hold it."
 }

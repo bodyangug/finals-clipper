@@ -200,6 +200,7 @@ $("obs-run").onclick = async () => {
     $("obs-done").hidden = false;
     $("obs-done").innerHTML = obs_setup.done.map((d) => `<li>${esc(d)}</li>`).join("");
     say("OBS настроен.", "ok");
+    needsRestart = true; // the running session still has the old OBS settings
   } catch (e) { say("OBS не настроен: " + e.message, "error"); }
   finally { $("obs-run").disabled = false; }
 };
