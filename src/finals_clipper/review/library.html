@@ -2,95 +2,99 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Finals Clipper — записи</title>
+<link rel="stylesheet" href="/theme.css">
 <style>
-  :root {
-    --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
-    --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --warn: #e3a33b; --spec: #4c8bf5;
+  .head { display: flex; flex-direction: column; gap: 6px; max-width: 720px; min-width: 0; }
+  .head p { margin: 0; color: var(--dim); line-height: 1.5; }
+  .head .meta { color: var(--mute); font-size: 13px; }
+  .head .meta #dirs { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+  .table-wrap { overflow-x: auto; }
+  .fc-table.records { min-width: 1160px; }
+  .fc-table.records tbody th { font-weight: 400; }
+  .rec { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .rec .thumb { width: 96px; flex: none; border-radius: 8px; display: block; color: var(--faint); }
+  .rec .thumb .ph { position: absolute; inset: 0; display: grid; place-items: center; }
+  .rec .thumb img { position: relative; }
+  .rec .thumb img.missing { visibility: hidden; }
+  .rec .thumb.loaded .ph { z-index: 1; color: #fff; background: rgba(11, 13, 17, .45); opacity: 0;
+                           transition: opacity .15s; }
+  .rec .thumb.loaded:hover .ph { opacity: 1; }
+  .rec .txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .rec .when { font-weight: 600; color: var(--text); }
+  .rec .file { font-family: var(--font-mono); font-size: 12px; color: var(--mute); max-width: 260px;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec .expire { font-size: 12px; color: var(--warn); }
+  .rec .flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .rec .flags .pill { font-size: 12px; padding: 2px 8px; }
+  .small-mute { font-size: 12px; color: var(--mute); }
+  .cnt { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .cnt .line { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .cnt .big { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; font-size: 17px; }
+  .cnt .bar { width: 56px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .cnt .bar > i { display: block; height: 100%; background: var(--mute); }
+  .cnt .bar.ok > i { background: var(--ok); }
+  .none { color: var(--faint); }
+  .acts { display: flex; align-items: center; gap: 6px; }
+  .acts .open { font-weight: 500; margin-right: 6px; }
+  .acts .btn.icon { color: var(--dim); }
+  .acts .btn.icon:hover { color: var(--text); }
+  .acts .btn.icon.del:hover { color: var(--error); background: var(--error-soft); }
+  .prog { display: flex; flex-direction: column; gap: 4px; min-width: 110px; }
+  .prog .meter { height: 4px; }
+  .prog .meter .fill { background: var(--accent); }
+  .note { margin: 0; font-size: 13px; color: var(--mute); }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 10;
+           max-width: calc(100vw - 32px); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+  @media (max-width: 720px) {
+    .fc-page { padding: 20px 16px; gap: 18px; }
+    .fc-title h1 { font-size: 26px; }
+    .fc-title .actions { margin-left: 0; }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px;
-           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  .muted { color: var(--muted); }
-  main { padding: 16px 20px 30px; }
-  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
-  .tile { background: var(--panel); border-radius: 8px; overflow: hidden; display: flex;
-          flex-direction: column; border: 1px solid transparent; }
-  .tile:hover { border-color: #3a414d; }
-  .thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: #0b0c0f; }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .thumb img.missing { visibility: hidden; }
-  .thumb .placeholder { position: absolute; inset: 0; display: flex; align-items: center;
-                        justify-content: center; color: #3a414d; font-size: 40px; }
-  .thumb.loaded .placeholder { color: rgba(255,255,255,.85); opacity: 0;
-                               background: rgba(0,0,0,.25); transition: opacity .15s; }
-  .thumb.loaded:hover .placeholder { opacity: 1; }
-  .thumb .dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.75);
-                border-radius: 4px; padding: 1px 6px; font-size: 12px;
-                font-variant-numeric: tabular-nums; }
-  .thumb .flags { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px;
-                  flex-wrap: wrap; }
-  .thumb .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
-                     background: rgba(0,0,0,.5); }
-  .thumb .progress i { display: block; height: 100%; background: var(--accent); }
-  .info { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
-  .when { font-size: 15px; font-weight: 600; }
-  .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis;
-         white-space: nowrap; }
-  .kinds { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
-  .kind { display: flex; align-items: center; gap: 6px; }
-  .kind b { font-variant-numeric: tabular-nums; }
-  .kind .bar { margin-left: auto; }
-  .badge { display: inline-block; border-radius: 10px; padding: 0 8px; font-size: 12px;
-           background: rgba(0,0,0,.75); }
-  .badge.warn { color: var(--warn); }
-  .badge.bad { color: var(--bad); }
-  .badge.rec { color: #ff7b72; }
-  .badge.dead { color: #8fb4ff; }
-  .badge.clips { color: var(--accent, #f5c542); }
-  .badge.expire { color: var(--muted); }
-  .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
-  .actions .open { margin-left: auto; }
-  .actions .icon { padding: 5px 8px; }
-  .actions .icon.bad:hover { background: var(--bad); }
-  button, a.btn { font: inherit; color: var(--text); background: #262a32;
-                  border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px;
-                  cursor: pointer; text-decoration: none; display: inline-block; }
-  button:hover, a.btn:hover { background: #2f3540; }
-  button:disabled { opacity: 0.4; cursor: default; }
-  a.btn.primary { background: #2c3a52; border-color: #3b4f70; }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 90px;
-         display: inline-block; overflow: hidden; }
-  .bar > i { display: block; height: 100%; background: var(--accent); }
-  .bar.ok > i { background: var(--ok); }
-  .empty { padding: 50px 20px; text-align: center; color: var(--muted); }
-  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-  .chip { font: inherit; color: var(--muted); background: transparent; border: 1px solid var(--line);
-          border-radius: 14px; padding: 3px 12px; cursor: pointer; }
-  .chip:hover { color: var(--text); background: transparent; }
-  .chip.on { color: var(--text); background: #262a32; border-color: #3a414d; }
-  .chip .n { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
-  #cut-all { margin-left: auto; background: #3a3218; border-color: #6b5a22; color: var(--accent); }
-  #cut-all:hover { background: #4a4020; }
-  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
-           background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
 </style>
 </head>
 <body>
 <script src="/nav.js"></script>
-<header>
-  <h1>Записи</h1>
-  <span class="muted" id="dirs"></span>
-  <span class="muted" id="summary" style="margin-left:auto"></span>
-</header>
-<main>
-  <div class="toolbar" id="toolbar"></div>
-  <div id="grid"><div class="empty">загрузка…</div></div>
+<main class="fc-page">
+  <div class="fc-title">
+    <div class="head">
+      <h1>Записи</h1>
+      <p>Целые матчи из сессионного режима. Детектор их сканирует, вы подтверждаете события, клипы режутся по разметке.</p>
+      <div class="meta"><span id="summary"></span> <span id="dirs"></span></div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="cut-all" type="button" disabled
+              title="Поставить в очередь нарезку всех размеченных записей. Уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="4" cy="4" r="2.2"/><circle cx="4" cy="12" r="2.2"/><path d="M5.8 5.3L14 12M5.8 10.7L14 4"/></svg>
+        <span id="cut-label">Нарезать размеченные (0)</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="chips" id="chips" role="group" aria-label="Фильтр записей"></div>
+
+  <div id="list">
+    <div class="empty" id="empty">загрузка…</div>
+    <div class="table-wrap" id="table-wrap" hidden>
+      <table class="fc-table records">
+        <thead><tr>
+          <th scope="col">Запись</th>
+          <th scope="col">Длина</th>
+          <th scope="col">Размер</th>
+          <th scope="col">Киллы</th>
+          <th scope="col">Ассисты</th>
+          <th scope="col">Ревайвы</th>
+          <th scope="col">Клипы</th>
+          <th scope="col">Действие</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+  <p class="note">«Спорный» — детектор сомневается, ваше ли это событие: подтвердите его на странице записи.</p>
 </main>
-<div id="toast"></div>
+<div id="toast" class="notice error" role="alert" hidden></div>
 
 <script>
 "use strict";
@@ -98,8 +102,21 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const KINDS = { elimination: "киллы", assist: "ассисты", revive: "ревайвы" };
+const COLUMNS = ["elimination", "assist", "revive"];
 const STAGES = { scan: "скан", measure: "измеряю длину", repair: "починка", cut: "нарезка", wait: "нарезка", done: "готово" };
 const ACTIONS = { scan: "скан", repair: "починка", clips: "нарезка" };
+
+// Inline stroke icons (decorative: the buttons carry aria-label and title).
+const svg = (body, size = 16) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" ` +
+  `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+const ICON = {
+  play: svg('<path d="M5 3.2v9.6L12.8 8z" fill="currentColor"/>', 22),
+  film: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 3v10M11 3v10M2 6.3h3M2 9.7h3M11 6.3h3M11 9.7h3"/>', 20),
+  rescan: svg('<path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1"/><path d="M13.6 2.2v3.2h-3.2"/>'),
+  rename: svg('<path d="M10.6 2.6l2.8 2.8L5.6 13.2l-3.3.5.5-3.3z"/><path d="M9.3 3.9l2.8 2.8"/>'),
+  delete: svg('<path d="M2.8 4.3h10.4M6.3 4.3V2.8h3.4v1.5M4.2 4.3l.7 9h6.2l.7-9M6.8 6.8v4.2M9.2 6.8v4.2"/>'),
+};
 
 function fmt(t) {
   t = Math.max(0, Math.round(t));
@@ -108,14 +125,16 @@ function fmt(t) {
            : `${m}:${String(s).padStart(2, "0")}`;
 }
 const gb = (n) => (n / 1e9).toFixed(1) + " ГБ";
+const day = (d) => d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(/\.$/, "");
 function when(iso) {
   const d = new Date(iso);
-  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) + " " +
-         d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  return day(d) + " · " + d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
+// 1 спорный, 2–4 спорных, 5+ спорных (21 спорный, 11 спорных).
+const doubtful = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "спорный" : "спорных"}`;
 function toast(msg) {
-  const el = $("toast"); el.textContent = msg; el.style.display = "block";
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 5000);
+  const el = $("toast"); el.textContent = msg; el.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.hidden = true), 5000);
 }
 async function api(method, url, body) {
   const res = await fetch(url, {
@@ -146,18 +165,19 @@ let disk = {};
 const DAY_MS = 86400e3;
 function expiry(r) {
   if (!r.delete_at) return "";
-  const when = new Date(r.delete_at), days = Math.ceil((when - Date.now()) / DAY_MS);
-  const date = when.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  const at = new Date(r.delete_at), days = Math.ceil((at - Date.now()) / DAY_MS);
+  const date = day(at);
   const left = days <= 0 ? "при следующей очистке" : date;
-  return `<span class="badge expire" title="Отсканирована и не размечена: удалится ${esc(date)}, через ${disk.keep_days} дн. после записи. Ответьте хоть на один момент, и запись останется.">🗑 ${esc(left)}</span>`;
+  return `<span class="expire" title="Отсканирована и не размечена: удалится ${esc(date)}, через ${disk.keep_days} дн. после записи. Ответьте хоть на один момент, и запись останется.">удалится ${esc(left)}</span>`;
 }
 const cuttable = () => rows.filter((r) => reviewed(r) && !running(r) && !r.writing && !r.error);
 function toolbar() {
-  const chips = FILTERS.map(([key, label, test]) =>
-    `<button class="chip ${key === filter ? "on" : ""}" data-filter="${key}">${label}<span class="n">${rows.filter(test).length}</span></button>`).join("");
+  $("chips").innerHTML = FILTERS.map(([key, label, test]) =>
+    `<button type="button" class="chip ${key === filter ? "on" : ""}" data-filter="${key}" aria-pressed="${key === filter}">` +
+    `${label}<span class="n">${rows.filter(test).length}</span></button>`).join("");
   const n = cuttable().length;
-  $("toolbar").innerHTML = chips +
-    `<button id="cut-all" ${n ? "" : "disabled"} title="Поставить в очередь нарезку всех размеченных записей. Уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.">✂ Нарезать размеченные (${n})</button>`;
+  $("cut-label").textContent = `Нарезать размеченные (${n})`;
+  if (!toolbar.cutting) $("cut-all").disabled = !n;
   const clips = rows.reduce((s, r) => s + (r.clips || 0), 0);
   const free = Object.values(disk.free || {});
   const space = disk.recordings_size === undefined ? "" :
@@ -171,105 +191,118 @@ function toolbar() {
 }
 const scannedAt = (r) => Object.values(r.kinds).map((k) => k.scanned_at || "").join("|");
 
-function markup(r) {
-  const kinds = Object.entries(r.kinds);
-  if (!kinds.length) return `<span class="muted">не сканирована</span>`;
-  return kinds.map(([k, s]) => {
-    if (s.error) return `<div class="kind"><span class="badge bad">${esc(KINDS[k] || k)}: ${esc(s.error)}</span></div>`;
-    const share = s.candidates ? s.reviewed / s.candidates : 1;
-    const extra = [s.missed ? `+${s.missed} пропущ.` : "", s.dead ? `${s.dead} не ваш?` : ""]
-      .filter(Boolean).join(" · ");
-    return `<div class="kind">${esc(KINDS[k] || k)} <b>${s.candidates}</b>` +
-      `<span class="muted">${extra}</span>` +
-      `<span class="bar ${share >= 1 ? "ok" : ""}" title="проверено ${s.reviewed} из ${s.candidates}"><i style="width:${100 * share}%"></i></span></div>`;
-  }).join("");
+// One kind's cell: the count, its "не ваш?" doubts, how much is reviewed, manual additions.
+function kindCell(r, k) {
+  const s = r.kinds[k];
+  if (!s) return `<span class="none" title="${Object.keys(r.kinds).length ? "не сканировалось на " + esc(KINDS[k]) : "не сканирована"}">—</span>`;
+  if (s.error) return `<span class="pill error" title="${esc(s.error)}">ошибка</span>`;
+  const share = s.candidates ? s.reviewed / s.candidates : 1;
+  const doubt = s.dead
+    ? `<span class="tag doubt" title="${s.dead} из ${s.candidates}: детектор не уверен, что это ваше событие («не ваш?»)">${doubtful(s.dead)}</span>` : "";
+  const missed = s.missed ? `<span class="small-mute" title="добавлено вручную: детектор их пропустил">+${s.missed} пропущ.</span>` : "";
+  return `<div class="cnt"><div class="line"><span class="big k-${k}">${s.candidates}</span>${doubt}</div>` +
+    `<span class="bar ${share >= 1 ? "ok" : ""}" role="img" aria-label="проверено ${s.reviewed} из ${s.candidates}" title="проверено ${s.reviewed} из ${s.candidates}"><i style="width:${100 * share}%"></i></span>` +
+    `${missed}</div>`;
 }
 function flags(r) {
   const out = [];
-  if (r.writing) out.push(`<span class="badge rec">● идёт запись</span>`);
-  if (r.cut_off) out.push(`<span class="badge warn" title="OBS не дописал файл: перемотка не работает, пока его не починить">оборвана</span>`);
-  if (r.error) out.push(`<span class="badge bad" title="${esc(r.error)}">не читается</span>`);
+  if (r.writing) out.push(`<span class="pill error">● идёт запись</span>`);
+  if (r.cut_off) out.push(`<span class="pill warn" title="OBS не дописал файл: перемотка не работает, пока его не починить">оборвана</span>`);
+  if (r.error) out.push(`<span class="pill error" title="${esc(r.error)}">не читается</span>`);
   const j = r.job;
-  if (running(r)) {
-    out.push(`<span class="badge warn">${j.state === "queued" ? "в очереди" : esc(STAGES[j.stage] || j.stage || "…")}` +
-      `${j.state === "running" && j.share ? " " + Math.round(j.share * 100) + "%" : ""}</span>`);
-  } else if (j && j.state === "error") {
-    out.push(`<span class="badge bad" title="${esc(j.error)}">${ACTIONS[j.action] || j.action}: ошибка</span>`);
+  if (j && j.state === "error" && !running(r)) {
+    out.push(`<span class="pill error" title="${esc(j.error)}">${esc(ACTIONS[j.action] || j.action)}: ошибка</span>`);
   }
-  if (r.clips) out.push(`<span class="badge clips" title="клипов из этой записи">✂ ${r.clips}</span>`);
-  const exp = expiry(r);
-  if (exp) out.push(exp);
   return out.join("");
+}
+function progress(r) {
+  const j = r.job;
+  const label = j.state === "queued" ? "в очереди" : esc(STAGES[j.stage] || j.stage || "…");
+  const pct = j.state === "running" && j.share ? Math.round(j.share * 100) : null;
+  return `<div class="prog" role="status"><span class="small-mute">${label}${pct === null ? "" : " " + pct + "%"}</span>` +
+    (j.state === "running" ? `<div class="meter"><div class="fill" style="width:${100 * (j.share || 0)}%"></div></div>` : "") +
+    `</div>`;
 }
 function actions(r) {
   const busy = running(r);
   const scanned = Object.keys(r.kinds).length > 0;
-  const scan = `<button data-act="scan" data-key="${esc(r.key)}" ${busy || r.writing || r.error ? "disabled" : ""}>` +
-    `${scanned ? "Пересканировать" : "Сканировать"}</button>`;
+  const key = esc(r.key);
+  const scanOff = busy || r.writing || r.error ? "disabled" : "";
+  const locked = busy || r.writing ? "disabled" : "";
+  const open = `<a class="open" href="/rec?r=${encodeURIComponent(r.key)}" aria-label="Открыть запись ${esc(r.name)}">Открыть</a>`;
+  const scan = busy ? progress(r) : scanned
+    ? `<button type="button" class="btn icon" data-act="scan" data-key="${key}" ${scanOff} aria-label="Пересканировать" title="Пересканировать">${ICON.rescan}</button>`
+    : `<button type="button" class="btn outline small" data-act="scan" data-key="${key}" ${scanOff}>Сканировать</button>`;
   const repair = r.cut_off
-    ? `<button data-act="repair" data-key="${esc(r.key)}" ${busy || r.writing ? "disabled" : ""} ` +
+    ? `<button type="button" class="btn small" data-act="repair" data-key="${key}" ${locked} ` +
       `title="Пересобрать файл без перекодирования. Оригинал переедет в папку broken рядом с записью.">Починить</button>`
     : "";
-  const open = `<a class="btn open ${scanned ? "primary" : ""}" href="/rec?r=${encodeURIComponent(r.key)}">Открыть</a>`;
-  const locked = busy || r.writing ? "disabled" : "";
-  const edit = `<button class="icon" data-act="rename" data-key="${esc(r.key)}" ${locked} title="Переименовать запись">✎</button>` +
-    `<button class="icon bad" data-act="delete" data-key="${esc(r.key)}" ${locked} title="Удалить запись">🗑</button>`;
-  return repair + scan + open + edit;
+  const edit = `<button type="button" class="btn icon" data-act="rename" data-key="${key}" ${locked} aria-label="Переименовать запись" title="Переименовать запись">${ICON.rename}</button>` +
+    `<button type="button" class="btn icon del" data-act="delete" data-key="${key}" ${locked} aria-label="Удалить запись" title="Удалить запись">${ICON.delete}</button>`;
+  return `<div class="acts">${scanned ? open + scan : scan + open}${repair}${edit}</div>`;
 }
-function tile(r) {
-  const el = document.createElement("div");
-  el.className = "tile"; el.dataset.key = r.key;
-  el.innerHTML = `<a class="thumb" href="/rec?r=${encodeURIComponent(r.key)}">
-      <div class="placeholder">▶</div><img alt="" loading="lazy">
-      <div class="flags"></div><span class="dur"></span><div class="progress" hidden><i></i></div></a>
-    <div class="info"></div>`;
-  const img = el.querySelector("img");
-  img.onerror = () => { img.classList.add("missing"); img.parentElement.classList.remove("loaded"); };
-  img.onload = () => { img.classList.remove("missing"); img.parentElement.classList.add("loaded"); };
-  return el;
+function rowEl(r) {
+  const tr = document.createElement("tr");
+  tr.dataset.key = r.key;
+  tr.innerHTML = `<th scope="row"><div class="rec">
+      <a class="thumb" href="/rec?r=${encodeURIComponent(r.key)}" tabindex="-1" aria-hidden="true">
+        <span class="ph">${ICON.film}</span><img alt="" loading="lazy" class="missing"></a>
+      <div class="txt"></div></div></th>` + "<td></td>".repeat(7);
+  const img = tr.querySelector("img"), ph = tr.querySelector(".ph");
+  img.onerror = () => { img.classList.add("missing"); img.parentElement.classList.remove("loaded"); ph.innerHTML = ICON.film; };
+  img.onload = () => { img.classList.remove("missing"); img.parentElement.classList.add("loaded"); ph.innerHTML = ICON.play; };
+  return tr;
 }
-function fill(el, r) {
-  const img = el.querySelector("img");
+function fill(tr, r) {
+  const img = tr.querySelector("img");
   const src = `/thumb?r=${encodeURIComponent(r.key)}&v=${encodeURIComponent(scannedAt(r) + "|" + r.size)}`;
   if (!r.writing && img.dataset.src !== src) { img.dataset.src = src; img.src = src; }
-  el.querySelector(".dur").textContent = r.duration_s ? fmt(r.duration_s) : "";
-  el.querySelector(".dur").hidden = !r.duration_s;
-  el.querySelector(".flags").innerHTML = flags(r);
-  const bar = el.querySelector(".progress");
-  bar.hidden = !(running(r) && r.job.state === "running");
-  bar.firstElementChild.style.width = `${100 * (r.job?.share || 0)}%`;
-  el.querySelector(".info").innerHTML = `
-    <div><div class="when">${when(r.recorded_at)}</div>
-      <div class="sub" title="${esc(r.folder)}\\${esc(r.name)}">${esc(r.name)}</div>
-      <div class="sub">${r.width ? `${r.width}×${r.height} · ` : ""}${gb(r.size)}</div></div>
-    <div class="kinds">${markup(r)}</div>
-    <div class="actions">${actions(r)}</div>`;
+  const f = flags(r);
+  tr.querySelector(".txt").innerHTML =
+    `<span class="when">${when(r.recorded_at)}</span>` +
+    `<span class="file" title="${esc(r.folder)}\\${esc(r.name)}">${esc(r.name)}</span>` +
+    expiry(r) + (f ? `<div class="flags">${f}</div>` : "");
+  const td = tr.querySelectorAll("td");
+  td[0].innerHTML = r.duration_s ? `<span class="mono">${fmt(r.duration_s)}</span>` : `<span class="none">—</span>`;
+  td[1].innerHTML = `<div class="cnt"><span class="mono">${gb(r.size)}</span>` +
+    (r.width ? `<span class="small-mute mono">${r.width}×${r.height}</span>` : "") + `</div>`;
+  COLUMNS.forEach((k, i) => { td[2 + i].innerHTML = kindCell(r, k); });
+  td[5].innerHTML = `<span class="mono ${r.clips ? "" : "none"}" title="клипов из этой записи">${r.clips || 0}</span>`;
+  // Keep focus on a row's control across the periodic refresh when the markup is unchanged.
+  const html = actions(r);
+  if (td[6].dataset.html !== html) { td[6].dataset.html = html; td[6].innerHTML = html; }
+}
+function showEmpty(text) {
+  $("empty").textContent = text;
+  $("empty").hidden = false;
+  $("table-wrap").hidden = true;
 }
 
 let busy = false;
 async function refresh() {
   try {
     const data = await api("GET", "/api/library");
-    $("dirs").textContent = data.dirs.join(" · ");
+    $("dirs").textContent = data.dirs.length ? "· " + data.dirs.join(" · ") : "";
     rows = data.recordings;
     disk = data.disk || {};
     busy = rows.some(running);
     toolbar();
     const test = FILTERS.find(([k]) => k === filter)[2];
     const visible = rows.filter(test);
-    const grid = $("grid");
+    const body = $("rows");
     if (rows.length && !visible.length) {
-      grid.innerHTML = `<div class="empty">Нет записей под этот фильтр.</div>`;
+      showEmpty("Нет записей под этот фильтр.");
     } else if (!rows.length) {
-      grid.innerHTML = `<div class="empty">В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.</div>`;
+      showEmpty("В папках записей нет видео (mkv, mp4). Папки задаются в config.toml, [review] recordings_dirs.");
     } else {
-      grid.querySelector(".empty")?.remove();
-      const existing = new Map([...grid.querySelectorAll(".tile")].map((el) => [el.dataset.key, el]));
+      $("empty").hidden = true;
+      $("table-wrap").hidden = false;
+      const existing = new Map([...body.children].map((el) => [el.dataset.key, el]));
       visible.forEach((r, i) => {
-        const el = existing.get(r.key) || tile(r);
+        const el = existing.get(r.key) || rowEl(r);
         existing.delete(r.key);
         fill(el, r);
-        if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+        if (body.children[i] !== el) body.insertBefore(el, body.children[i] || null);
       });
       for (const el of existing.values()) el.remove();
     }
@@ -277,25 +310,26 @@ async function refresh() {
   clearTimeout(refresh.timer);
   refresh.timer = setTimeout(refresh, busy ? 1500 : 8000);
 }
-$("toolbar").addEventListener("click", async (ev) => {
+$("chips").addEventListener("click", (ev) => {
   const chip = ev.target.closest("[data-filter]");
-  if (chip) {
-    filter = chip.dataset.filter;
-    history.replaceState(null, "", location.pathname + (filter === "all" ? "" : "?filter=" + filter));
-    $("grid").innerHTML = "";
-    refresh();
-    return;
-  }
-  if (!ev.target.closest("#cut-all")) return;
+  if (!chip) return;
+  filter = chip.dataset.filter;
+  history.replaceState(null, "", location.pathname + (filter === "all" ? "" : "?filter=" + filter));
+  $("rows").innerHTML = "";
+  refresh();
+});
+$("cut-all").addEventListener("click", async () => {
   const todo = cuttable();
   if (!todo.length) return;
   if (!confirm(`Нарезать клипы из ${todo.length} записей? Записи встанут в очередь и нарежутся по одной; уже нарезанные клипы пропустятся, изменённые по разметке — заменятся.`)) return;
-  ev.target.disabled = true;
+  $("cut-all").disabled = true;
+  toolbar.cutting = true;
   let failed = 0;
   for (const r of todo) {
     try { await api("POST", `/api/clips?r=${encodeURIComponent(r.key)}`); }
     catch (e) { failed++; toast(`${r.name}: ${e.message}`); }
   }
+  toolbar.cutting = false;
   if (failed) toast(`Не поставлено в очередь: ${failed}`);
   refresh();
 });
@@ -315,14 +349,15 @@ async function deleteRecording(r) {
   catch (e) { toast(e.message); }
   refresh();
 }
-$("grid").addEventListener("click", async (ev) => {
+$("rows").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
-  if (!b) return;
+  if (!b || b.disabled) return;
   const r = rows.find((x) => x.key === b.dataset.key);
   if (b.dataset.act === "rename") { if (r) renameRecording(r); return; }
   if (b.dataset.act === "delete") { if (r) deleteRecording(r); return; }
   if (b.dataset.act === "repair" && !confirm("Пересобрать файл? Оригинал переедет в папку broken рядом с записью; удалите его сами, когда убедитесь, что всё в порядке.")) return;
   b.disabled = true;
+  delete b.closest("td").dataset.html;  // re-render the cell on refresh even if nothing changed
   try { await api("POST", `/api/${b.dataset.act}?r=${encodeURIComponent(b.dataset.key)}`); }
   catch (e) { toast(e.message); }
   refresh();

@@ -4,126 +4,174 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Finals Clipper — настройки</title>
+<link rel="stylesheet" href="/theme.css">
 <style>
-  :root {
-    --bg: #111317; --panel: #1a1d23; --line: #2a2e37; --text: #e6e8ec; --dim: #8b93a1;
-    --ok: #3ecf6e; --warn: #f0b429; --error: #ef4e4e; --accent: #4ea1ff;
+  /* two columns: the section menu, the form */
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; align-items: start; }
+  .side { display: flex; flex-direction: column; gap: 2px; }
+  .side h1 { font-size: 28px; font-weight: 700; line-height: 1.15; margin: 0 0 16px; }
+  .menu { display: flex; flex-direction: column; gap: 2px; }
+  .menu a { display: block; padding: 10px 14px; border-radius: 10px; color: var(--dim); font-weight: 500; }
+  .menu a:hover { background: var(--raised); color: var(--text); }
+  .menu a.on { background: var(--raised); color: var(--text); }
+  .path-box { margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--surface);
+              font-size: 12px; color: var(--mute); overflow-wrap: anywhere; }
+  .path-box:empty { display: none; }
+  .content { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+    .side h1 { margin-bottom: 10px; }
+    .menu { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+    .path-box { margin-top: 10px; }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px 8px; }
-  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
-  header .sub { color: var(--dim); overflow-wrap: anywhere; }
-  main { padding: 8px 24px 120px; display: grid; gap: 16px; max-width: 980px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-            padding: 14px 16px; }
-  h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; color: var(--dim);
-       text-transform: uppercase; letter-spacing: .04em; }
-  .note { color: var(--dim); margin: -4px 0 10px; }
-  .field { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(0, 3fr); gap: 4px 16px;
-           padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
-  .field:first-of-type { border-top: 0; }
-  @media (max-width: 720px) { .field { grid-template-columns: 1fr; } }
-  .field label { padding-top: 5px; }
-  .field .help { grid-column: 2; color: var(--dim); font-size: 12px; }
-  @media (max-width: 720px) { .field .help { grid-column: 1; } }
-  .field.changed label::after { content: " •"; color: var(--warn); }
-  input[type=text], input[type=number], input[type=password], select, textarea {
-    width: 100%; background: #0d0f12; color: var(--text); border: 1px solid var(--line);
-    border-radius: 6px; padding: 5px 8px; font: inherit; }
-  input[type=number] { max-width: 160px; }
-  textarea { font: 12px/1.5 Consolas, "Cascadia Mono", monospace; resize: vertical; }
-  textarea.paths { min-height: 56px; font: inherit; }
-  textarea.raw { min-height: 480px; }
-  input[type=checkbox] { width: 18px; height: 18px; margin: 5px 0 0; accent-color: var(--accent); }
-  button { background: #262a32; color: var(--text); border: 1px solid var(--line); border-radius: 6px;
-           padding: 6px 14px; font: inherit; cursor: pointer; }
-  button:hover:not(:disabled) { border-color: var(--accent); }
-  button:disabled { opacity: .45; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #06111f; font-weight: 600; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px;
-          border: 1px solid var(--line); color: var(--dim); }
-  .pill.ok { color: var(--ok); border-color: var(--ok); }
-  .pill.warn { color: var(--warn); border-color: var(--warn); }
-  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #15181dee;
-         border-top: 1px solid var(--line); padding: 10px 24px; display: flex; gap: 12px;
-         align-items: center; backdrop-filter: blur(4px); }
-  .bar .msg { white-space: pre-wrap; flex: 1; }
-  .msg.error { color: var(--error); } .msg.ok { color: var(--ok); } .msg.warn { color: var(--warn); }
-  details summary { cursor: pointer; color: var(--dim); text-transform: uppercase;
-                    font-weight: 600; font-size: 15px; letter-spacing: .04em; }
-  details[open] summary { margin-bottom: 10px; }
-  code { background: #0d0f12; padding: 0 4px; border-radius: 4px; }
+
+  /* the save bar */
+  #bar > .dot { width: 8px; height: 8px; background: currentColor; box-shadow: none; }
+  #bar .msg { font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #bar .sub { font-size: 13px; color: #D9C59A; }
+  #bar .acts { margin-left: auto; display: flex; gap: 8px; }
+  #bar .acts .btn { height: 40px; }
+  #bar .acts .btn:not(.primary) { border-color: var(--accent-line); color: #F5D58E; }
+  #bar .acts .btn:not(.primary):hover { background: rgba(245, 184, 61, .08); }
+  #bar.error .acts .btn:not(.primary) { border-color: #4A2326; color: var(--error); }
+  #bar.sticky { position: sticky; top: 12px; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+
+  /* section cards */
+  .card { padding: 8px 24px; scroll-margin-top: 90px; }
+  .card > h2 { font-size: 18px; font-weight: 600; margin: 16px 0 4px; }
+  .card .note { margin: 4px 0 8px; font-size: 13px; color: var(--mute); line-height: 1.5; }
+  .card code { font-family: var(--font-mono); font-size: 12px; background: var(--sunken);
+               padding: 1px 5px; border-radius: 5px; color: var(--text-2); }
+  .field { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 0;
+           border-bottom: 1px solid var(--line-soft); }
+  .card > .field:last-child, .card > .field:last-of-type { border-bottom: 0; }
+  .field .info { flex: 1 1 300px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field .name { font-weight: 500; }
+  .field .help { font-size: 13px; color: var(--mute); line-height: 1.45; }
+  .field .err { font-size: 13px; color: var(--error); white-space: pre-wrap; }
+  .field.changed .name::after { content: " •"; color: var(--accent); }
+  .field .ctl { flex: none; display: flex; align-items: center; gap: 8px; max-width: 100%; }
+  .field.wide .ctl { flex: 1 1 360px; }
+  .field.wide .ctl > .input { width: 100%; }
+  .input.num { width: 140px; text-align: right; }
+  .input.text { width: 320px; max-width: 100%; }
+  .select { max-width: 100%; }
+  .select.changed, .seg.changed { border-color: var(--accent); }
+  .switch.changed { box-shadow: 0 0 0 2px var(--accent-line); }
+  .switch:disabled { opacity: .45; cursor: default; }
+  .seg { flex-wrap: wrap; }
+  .seg button { font-size: 14px; }
+  .bad .input, .bad .select, .bad .seg { border-color: var(--error); }
+
+  /* the clip window bar */
+  .window { margin: 0 0 16px; padding: 14px; border-radius: 12px; background: var(--sunken);
+            display: flex; flex-direction: column; gap: 10px; }
+  .window .cap { font-size: 13px; color: var(--mute); }
+  .window .bar { display: flex; height: 28px; border-radius: 8px; overflow: hidden; font-size: 12px; font-weight: 600; }
+  .window .bar > div { display: flex; align-items: center; padding-left: 10px; min-width: 0;
+                       overflow: hidden; white-space: nowrap; }
+  .window .pre { background: #262B35; color: var(--text-2); }
+  .window .mark { flex: none !important; width: 4px; padding: 0 !important; background: var(--accent); }
+  .window .post { background: #3A3220; color: #F5D58E; }
+
+  /* OBS password */
+  .pw-state { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 4px; }
+  .pw-state .pill .dot { width: 6px; height: 6px; box-shadow: none; }
+  .pw-state .where { font-size: 13px; color: var(--dim); }
+  .pw-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0 20px; }
+  .pw-row .input { flex: 0 1 320px; }
+
+  /* the whole file */
+  details.card { padding: 18px 24px; }
+  details.card > summary { cursor: pointer; font-family: var(--font-display); font-size: 18px; font-weight: 600; }
+  details.card[open] > summary { margin-bottom: 4px; }
+  textarea.raw { width: 100%; min-height: 480px; resize: vertical; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 </style>
 </head>
 <body>
-<header><h1>Настройки</h1><span class="sub" id="path"></span></header>
-<main>
-  <div id="sections"></div>
+<script src="/nav.js"></script>
+<div class="fc-page">
+<div class="layout">
+  <aside class="side">
+    <h1>Настройки</h1>
+    <nav class="menu" id="menu" aria-label="Разделы настроек"></nav>
+    <div class="path-box mono" id="path" title="Файл настроек"></div>
+  </aside>
 
-  <section id="obs-password">
-    <h2>Пароль OBS WebSocket</h2>
-    <p class="note">Пароль из OBS: Инструменты → Настройки сервера WebSocket. Он хранится не в
-      файле, а в переменной Windows <code id="pw-name"></code> вашей учётной записи: его увидят и
-      это приложение сразу, и программы, запущенные позже. Обратно на страницу он не
-      показывается.</p>
-    <div class="row" style="margin-bottom:8px">
-      Сейчас: <span id="pw-here" class="pill"></span> <span id="pw-saved" class="pill"></span>
+  <div class="content">
+    <div class="notice" id="bar" role="status" hidden>
+      <span class="dot"></span>
+      <span class="msg" id="msg"></span>
+      <span class="sub" id="msg-sub" hidden>Сохранение проверяет файл целиком и оставляет копию config.toml.bak</span>
+      <div class="acts" id="bar-acts" hidden>
+        <button class="btn small" id="discard" disabled>Отменить</button>
+        <button class="btn small primary" id="save" disabled>Сохранить</button>
+      </div>
     </div>
-    <div class="row">
-      <input type="password" id="pw" autocomplete="new-password" placeholder="новый пароль" style="max-width:320px">
-      <button id="pw-set">Сохранить пароль</button>
-      <button id="pw-clear">Убрать</button>
-    </div>
-  </section>
 
-  <section id="app">
-    <h2>Приложение</h2>
-    <div class="field">
-      <label for="autostart">Запускать вместе с Windows</label>
-      <div><input type="checkbox" id="autostart"></div>
-      <div class="help">Ярлык в папке «Автозагрузка»: приложение стартует в трее при входе в Windows.</div>
-    </div>
-    <div class="field">
-      <label>Перезапуск</label>
-      <div class="row"><button id="restart">Перезапустить приложение</button></div>
-      <div class="help" id="restart-help">Настройки читаются при запуске: сохранённые изменения
-        вступают в силу после перезапуска. Пароль OBS — сразу.</div>
-    </div>
-  </section>
+    <div class="content" id="sections"></div>
 
-  <section>
-    <details id="raw-box">
+    <section class="panel card" id="obs-password" data-menu="Пароль OBS">
+      <h2>Пароль OBS WebSocket</h2>
+      <div class="pw-state">
+        <span id="pw-here" class="pill"></span>
+        <span id="pw-saved" class="pill"></span>
+        <span class="where"><span class="mono" id="pw-name"></span> · хранится только в переменной Windows</span>
+      </div>
+      <p class="note">Пароль из OBS: Инструменты → Настройки сервера WebSocket. Он хранится не в
+        файле, а в переменной Windows вашей учётной записи: его увидят и это приложение сразу,
+        и программы, запущенные позже. Обратно на страницу он не показывается.</p>
+      <div class="pw-row">
+        <input type="password" class="input mono" id="pw" autocomplete="new-password" placeholder="новый пароль" aria-label="Новый пароль OBS">
+        <button class="btn small" id="pw-set">Сохранить пароль</button>
+        <button class="btn small danger" id="pw-clear">Убрать</button>
+      </div>
+    </section>
+
+    <section class="panel card" id="app" data-menu="Приложение">
+      <h2>Приложение</h2>
+      <div class="field">
+        <div class="info">
+          <label class="name" for="autostart">Запускать вместе с Windows</label>
+          <span class="help">Ярлык в папке «Автозагрузка»: приложение стартует в трее при входе в Windows.</span>
+        </div>
+        <div class="ctl"><input type="checkbox" class="switch" id="autostart"></div>
+      </div>
+      <div class="field">
+        <div class="info">
+          <span class="name">Перезапуск</span>
+          <span class="help" id="restart-help">Настройки читаются при запуске: сохранённые изменения
+            вступают в силу после перезапуска. Пароль OBS — сразу.</span>
+        </div>
+        <div class="ctl"><button class="btn" id="restart">Перезапустить приложение</button></div>
+      </div>
+    </section>
+
+    <details class="panel card" id="raw-box" data-menu="Весь config.toml">
       <summary>Весь config.toml</summary>
       <p class="note">Для всего, чего нет выше (пороги детектора, области экрана, очки).
         Сохраняется только файл, который проходит проверку; прежний остаётся в
         <code>config.toml.bak</code>.</p>
-      <textarea class="raw" id="raw" spellcheck="false"></textarea>
-      <div class="row" style="margin-top:8px">
-        <button id="raw-save">Сохранить файл</button>
-        <button id="raw-reset">Вернуть как в файле</button>
+      <textarea class="input mono raw" id="raw" spellcheck="false" aria-label="config.toml"></textarea>
+      <div class="row">
+        <button class="btn small" id="raw-save">Сохранить файл</button>
+        <button class="btn small" id="raw-reset">Вернуть как в файле</button>
       </div>
     </details>
-  </section>
-</main>
-
-<div class="bar">
-  <span class="msg" id="msg"></span>
-  <button id="discard" disabled>Отменить</button>
-  <button class="primary" id="save" disabled>Сохранить</button>
+  </div>
+</div>
 </div>
 
-<script src="/nav.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 let form = null;         // the last /api/settings answer
-const fields = {};       // key -> {item, el, read()}
+const fields = {};       // key -> {item, el, read, row}
 let restartHint = false; // something was saved and the app has not restarted since
+const pwPanel = $("obs-password"); // shown right after the OBS section
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? {} : {
@@ -134,43 +182,91 @@ async function api(path, body) {
   return data;
 }
 
+// The bar at the top: amber while something is unsaved or under way, red for errors, green when done.
+function showBar() {
+  const kind = $("msg").dataset.kind || "";
+  const dirty = !$("save").disabled;
+  const bar = $("bar");
+  bar.className = "notice" + (kind === "error" || kind === "ok" ? " " + kind : "") + (dirty ? " sticky" : "");
+  $("bar-acts").hidden = !dirty;
+  $("msg-sub").hidden = !(dirty && kind === "warn" && $("msg").textContent.startsWith("Изменено"));
+  bar.hidden = !dirty && !$("msg").textContent;
+}
+
 function say(text, kind = "") {
   $("msg").textContent = text;
+  $("msg").dataset.kind = kind;
   $("msg").className = "msg " + kind;
+  showBar();
+}
+
+function plural(n, one, few, many) {
+  const d = n % 10, h = n % 100;
+  if (d === 1 && h !== 11) return one;
+  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
+  return many;
 }
 
 function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+const cap = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 function control(item) {
   const id = "f-" + item.key.replace(/\./g, "-");
   let el, read;
   switch (item.kind) {
     case "bool":
-      el = Object.assign(document.createElement("input"), { type: "checkbox", id, checked: !!item.value });
+      el = Object.assign(document.createElement("input"), { type: "checkbox", id, className: "switch", checked: !!item.value });
       read = () => el.checked;
       break;
     case "int": case "float":
-      el = Object.assign(document.createElement("input"), { type: "number", id, value: item.value ?? "" });
+      el = Object.assign(document.createElement("input"), { type: "number", id, className: "input mono num", value: item.value ?? "" });
       el.step = item.kind === "int" ? "1" : "any";
       if (item.min !== null) el.min = item.min;
       if (item.max !== null) el.max = item.max;
       read = () => (el.value === "" ? el.value : Number(el.value));
       break;
     case "choice":
-      el = document.createElement("select");
-      el.id = id;
-      for (const [value, label] of item.choices) el.add(new Option(label, value));
-      el.value = item.value ?? "";
-      read = () => el.value;
+      if (item.choices.length <= 3) {
+        // a few choices: segmented buttons
+        let value = item.value ?? "";
+        el = Object.assign(document.createElement("div"), { id, className: "seg" });
+        el.setAttribute("role", "radiogroup");
+        el.setAttribute("aria-labelledby", id + "-l");
+        const buttons = item.choices.map(([v, label]) => {
+          const b = Object.assign(document.createElement("button"), { type: "button", textContent: cap(label) });
+          b.setAttribute("role", "radio");
+          b.onclick = () => { value = v; mark(); el.dispatchEvent(new Event("change")); };
+          b.dataset.value = v;
+          el.appendChild(b);
+          return b;
+        });
+        const mark = () => buttons.forEach((b) => {
+          const on = b.dataset.value === value;
+          b.classList.toggle("on", on);
+          b.setAttribute("aria-checked", on ? "true" : "false");
+        });
+        mark();
+        read = () => value;
+      } else {
+        el = Object.assign(document.createElement("select"), { id, className: "select" });
+        for (const [value, label] of item.choices) el.add(new Option(label, value));
+        el.value = item.value ?? "";
+        read = () => el.value;
+      }
       break;
     case "paths":
-      el = Object.assign(document.createElement("textarea"), { id, className: "paths" });
+      el = Object.assign(document.createElement("textarea"), { id, className: "input mono" });
       el.value = (item.value || []).join("\n");
       el.rows = Math.max(2, (item.value || []).length + 1);
+      el.spellcheck = false;
       read = () => el.value.split("\n").map((s) => s.trim()).filter(Boolean);
       break;
     default:
-      el = Object.assign(document.createElement("input"), { type: "text", id, value: item.value ?? "" });
+      el = Object.assign(document.createElement("input"), {
+        type: "text", id, value: item.value ?? "",
+        className: item.kind === "path" ? "input mono" : "input text",
+      });
       el.spellcheck = false;
       read = () => el.value.trim();
   }
@@ -195,11 +291,67 @@ function changes() {
 
 function refreshDirty() {
   const dirty = changes();
-  for (const [key, f] of Object.entries(fields)) f.row.classList.toggle("changed", key in dirty);
+  for (const [key, f] of Object.entries(fields)) {
+    const on = key in dirty;
+    f.row.classList.toggle("changed", on);
+    f.el.classList.toggle("changed", on);
+  }
   const n = Object.keys(dirty).length;
   $("save").disabled = $("discard").disabled = n === 0;
-  if (n) say(`Изменено: ${n}`, "warn");
+  if (n) say(`Изменено: ${n} ${plural(n, "поле", "поля", "полей")}`, "warn");
   else if ($("msg").textContent.startsWith("Изменено")) say(restartHint ? "Сохранено." : "", restartHint ? "ok" : "");
+  else showBar();
+}
+
+// A field's error from the server ("Метка: что не так"), shown under that field.
+function clearFieldErrors() {
+  for (const f of Object.values(fields)) {
+    f.row.classList.remove("bad");
+    f.err.hidden = true;
+    f.err.textContent = "";
+  }
+}
+function showFieldError(message) {
+  const f = Object.values(fields).find((x) => message.startsWith(x.item.label + ":"));
+  if (!f) return;
+  f.row.classList.add("bad");
+  f.err.textContent = message.slice(f.item.label.length + 1).trim();
+  f.err.hidden = false;
+  f.row.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+// The clip window (pre-roll + post-roll) as a bar, updated as the numbers change.
+function clipWindow(pre, post) {
+  const box = document.createElement("div");
+  box.className = "window";
+  box.innerHTML = `<span class="cap">Окно клипа для одного события</span>
+    <div class="bar"><div class="pre"></div><div class="mark"></div><div class="post"></div></div>`;
+  const num = (f) => { const v = Number(f.el.value); return Number.isFinite(v) && v > 0 ? v : 0; };
+  const fmt = (v) => String(Math.round(v * 10) / 10).replace(".", ",");
+  const update = () => {
+    const a = num(pre), b = num(post);
+    const [preEl, , postEl] = box.querySelector(".bar").children;
+    preEl.style.flex = `${a} 1 0`;
+    postEl.style.flex = `${b} 1 0`;
+    preEl.hidden = !a;
+    postEl.hidden = !b;
+    preEl.textContent = `${fmt(a)} с до`;
+    postEl.textContent = `${fmt(b)} с после`;
+    preEl.title = preEl.textContent;
+    postEl.title = postEl.textContent;
+  };
+  pre.el.addEventListener("input", update);
+  post.el.addEventListener("input", update);
+  update();
+  return box;
+}
+
+function sectionId(sec, used) {
+  const head = (sec.items[0]?.key || "").split(".")[0] || "section";
+  let id = "s-" + head.replace(/[^a-z0-9_-]/gi, "");
+  while (used.has(id)) id += "-";
+  used.add(id);
+  return id;
 }
 
 function render(data) {
@@ -208,29 +360,60 @@ function render(data) {
   const box = $("sections");
   box.innerHTML = "";
   for (const k of Object.keys(fields)) delete fields[k];
+  const used = new Set();
+  const menu = [];
+  let pwPlaced = false;
   for (const sec of data.sections) {
     const s = document.createElement("section");
+    s.className = "panel card";
+    s.id = sectionId(sec, used);
     s.innerHTML = `<h2>${esc(sec.title)}</h2>` + (sec.note ? `<p class="note">${esc(sec.note)}</p>` : "");
+    menu.push([s.id, sec.title]);
     for (const item of sec.items) {
       const row = document.createElement("div");
-      row.className = "field";
       const { el, read } = control(item);
-      row.innerHTML = `<label for="${el.id}">${esc(item.label)}</label><div></div>` +
-        (item.help ? `<div class="help">${esc(item.help)}</div>` : "");
-      row.children[1].appendChild(el);
-      el.addEventListener("input", refreshDirty);
-      el.addEventListener("change", refreshDirty);
-      fields[item.key] = { item, el, read, row };
+      const wide = item.kind === "path" || item.kind === "paths";
+      row.className = "field" + (wide ? " wide" : "");
+      const labelTag = el.tagName === "DIV"
+        ? `<span class="name" id="${el.id}-l">${esc(item.label)}</span>`
+        : `<label class="name" for="${el.id}">${esc(item.label)}</label>`;
+      row.innerHTML = `<div class="info">${labelTag}` +
+        (item.help ? `<span class="help">${esc(item.help)}</span>` : "") +
+        `<span class="err" hidden></span></div><div class="ctl"></div>`;
+      row.querySelector(".ctl").appendChild(el);
+      const err = row.querySelector(".err");
+      const edited = () => {
+        if (row.classList.contains("bad")) { row.classList.remove("bad"); err.hidden = true; }
+        refreshDirty();
+      };
+      el.addEventListener("input", edited);
+      el.addEventListener("change", edited);
+      fields[item.key] = { item, el, read, row, err };
       s.appendChild(row);
+      if (item.key === "clip.post_roll_s" && fields["clip.pre_roll_s"])
+        s.appendChild(clipWindow(fields["clip.pre_roll_s"], fields[item.key]));
     }
     box.appendChild(s);
+    if (!pwPlaced && sec.items.some((i) => i.key.startsWith("obs."))) {
+      box.appendChild(pwPanel);
+      menu.push([pwPanel.id, pwPanel.dataset.menu]);
+      pwPlaced = true;
+    }
   }
+  if (!pwPlaced) {
+    box.appendChild(pwPanel);
+    menu.push([pwPanel.id, pwPanel.dataset.menu]);
+  }
+  for (const id of ["app", "raw-box"]) menu.push([id, $(id).dataset.menu]);
+  $("menu").innerHTML = menu.map(([id, title]) => `<a href="#${esc(id)}">${esc(title)}</a>`).join("");
+  spy();
+
   // OBS password, autostart, restart
   const pw = data.obs_password;
   $("pw-name").textContent = pw.name;
-  $("pw-here").textContent = pw.here ? "приложение его знает" : "приложение его не знает";
+  $("pw-here").innerHTML = `<span class="dot"></span>` + (pw.here ? "приложение его знает" : "приложение его не знает");
   $("pw-here").className = "pill " + (pw.here ? "ok" : "warn");
-  $("pw-saved").textContent = pw.saved ? "сохранён в Windows" : "не сохранён в Windows";
+  $("pw-saved").innerHTML = `<span class="dot"></span>` + (pw.saved ? "сохранён в Windows" : "не сохранён в Windows");
   $("pw-saved").className = "pill " + (pw.saved ? "ok" : "warn");
   $("pw-clear").disabled = !pw.here && !pw.saved;
   $("autostart").checked = !!data.autostart;
@@ -242,6 +425,25 @@ function render(data) {
   if (!$("raw").dataset.edited) $("raw").value = data.text;
   refreshDirty();
 }
+
+// The menu marks the section in view.
+function spy() {
+  const links = [...$("menu").querySelectorAll("a")];
+  if (!links.length) return;
+  const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+  let current = links[0];
+  for (const a of links) {
+    const target = document.getElementById(a.hash.slice(1));
+    if (!target) continue;
+    const top = target.getBoundingClientRect().top;
+    if (top < 160 || (atEnd && top < window.innerHeight)) current = a;
+  }
+  links.forEach((a) => a.classList.toggle("on", a === current));
+}
+window.addEventListener("scroll", spy, { passive: true });
+$("menu").addEventListener("click", (e) => {
+  if (e.target.closest("a")?.hash === "#raw-box") $("raw-box").open = true;
+});
 
 async function load() {
   try { render(await api("/api/settings")); }
@@ -261,8 +463,13 @@ $("save").onclick = async () => {
   const c = changes();
   if (!Object.keys(c).length) return;
   $("save").disabled = true;
+  clearFieldErrors();
   try { saved(await api("/api/settings", { changes: c })); }
-  catch (e) { say("Не сохранено:\n" + e.message, "error"); $("save").disabled = false; }
+  catch (e) {
+    $("save").disabled = false;
+    say("Не сохранено:\n" + e.message, "error");
+    showFieldError(e.message);
+  }
 };
 $("discard").onclick = () => { render(form); say(""); };
 
@@ -276,7 +483,7 @@ $("raw-save").onclick = async () => {
 async function setPassword(value) {
   try {
     const { obs_password } = await api("/api/settings/obs-password", { password: value });
-    form.obs_password = obs_password;
+    form.obs_password = { ...form.obs_password, ...obs_password }; // the answer has no name
     $("pw").value = "";
     render(form);
     say(value ? "Пароль сохранён: OBS переподключится через пару секунд." : "Пароль убран.", "ok");

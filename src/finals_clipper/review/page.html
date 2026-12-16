@@ -3,192 +3,248 @@
 <head>
 <meta charset="utf-8">
 <title>Finals Clipper — запись</title>
+<link rel="stylesheet" href="/theme.css">
 <style>
-  :root {
-    --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
-    --accent: #f5c542; --ok: #3fb67a; --bad: #e5534b; --spec: #4c8bf5; --todo: #6b7280;
-    --elim: #f5c542; --assist: #4fd1c5; --revive: #c08cff; --missed: #ff8a3d;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 14px; padding: 10px 20px;
-           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  header a { color: var(--muted); text-decoration: none; }
-  header a:hover { color: var(--text); }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  .muted { color: var(--muted); }
-  #progress { margin-left: auto; }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; width: 160px;
+  /* Colours, type and controls come from /theme.css; only this page's layout lives here. */
+  .fc-page { gap: 20px; padding-top: 24px; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7;
+          stroke-linecap: round; stroke-linejoin: round; }
+
+  /* title row */
+  .head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .back { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 14px;
+          font-weight: 500; width: fit-content; }
+  .back:hover { color: var(--text); }
+  .fc-title h1 { font-size: 26px; overflow-wrap: anywhere; }
+  #progress { display: inline-flex; align-items: center; gap: 10px; color: var(--dim); font-size: 13px;
+              font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .bar { height: 6px; background: var(--line); border-radius: 99px; width: 140px;
          display: inline-block; vertical-align: middle; margin-left: 8px; overflow: hidden; }
-  .bar > i { display: block; height: 100%; background: var(--ok); width: 0; }
-  #timeline-wrap { padding: 10px 20px 2px; }
-  canvas { display: block; width: 100%; cursor: pointer; }
-  #timeline { height: 120px; background: var(--panel); border-radius: 6px; }
-  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; padding: 6px 0 0;
-            flex-wrap: wrap; }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
-                         border-radius: 2px; margin-right: 5px; vertical-align: -1px;
-                         background: var(--c); }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px;
-         padding: 10px 20px 20px; }
-  video { width: 100%; background: #000; border-radius: 6px; max-height: 64vh; display: block; }
-  #mini { height: 56px; background: var(--panel); border-radius: 6px; margin-top: 8px; }
-  .under { display: flex; gap: 14px; align-items: center; margin-top: 6px; color: var(--muted);
-           font-size: 12px; flex-wrap: wrap; }
-  .under label { cursor: pointer; }
-  aside { background: var(--panel); border-radius: 6px; padding: 14px; display: flex;
-          flex-direction: column; gap: 12px; min-height: 0; }
-  @media (max-width: 960px) {
-    main { grid-template-columns: minmax(0, 1fr); padding: 8px 10px 12px; }
-    video { max-height: 45vh; }
+  .bar > i { display: block; height: 100%; background: var(--ok); width: 0; border-radius: 99px; }
+  #scanbar .bar > i, #clips-state .bar > i { background: var(--accent); }
+  #scanbar .mute { font-size: 13px; }
+
+  /* keycaps */
+  kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px;
+        padding: 0 5px; font: 600 11px/1 var(--font-mono); color: var(--text-2); background: var(--sunken);
+        border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; }
+
+  /* layout: player and timeline left, the moment and its answers right; stacked when narrow */
+  .review { display: grid; grid-template-columns: minmax(0, 1fr) 392px; gap: 20px; align-items: start; }
+  .review > section { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  @media (max-width: 1100px) {
+    .review { grid-template-columns: minmax(0, 1fr); }
+    .fc-page { padding: 20px 16px; }
   }
-  .title { font-size: 18px; font-weight: 600; }
+  .player { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+  video { width: 100%; background: #07080B; border: 1px solid var(--line-soft); border-radius: 14px;
+          max-height: 64vh; display: block; }
+  @media (max-width: 1100px) { #video { max-height: 45vh; } }
+  .under { display: flex; gap: 16px; align-items: center; color: var(--dim); font-size: 13px; flex-wrap: wrap; }
+  .under label { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
+  .under .switch { width: 40px; height: 24px; }
+  .under .switch::after { width: 18px; height: 18px; }
+  .under .switch:checked::after { left: 19px; }
+  #clock { margin-left: auto; font-family: var(--font-mono); color: var(--text-2); }
+  .track { display: flex; flex-direction: column; gap: 6px; }
+  .track-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .track-head .hint { font-size: 12px; color: var(--faint); }
+  canvas { display: block; width: 100%; cursor: pointer; background: var(--sunken); outline: 1px solid var(--line); outline-offset: -1px;
+           border-radius: 10px; }
+  #timeline { height: 120px; }
+  #mini { height: 56px; }
+  .legend { display: flex; gap: 6px 16px; color: var(--dim); font-size: 12px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend span::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--c); }
+  .legend .score::before { height: 3px; border-radius: 2px; }
+
+  /* the current moment */
+  .side { display: flex; flex-direction: column; gap: 18px; padding: 18px; min-width: 0; }
+  .current { display: flex; flex-direction: column; gap: 14px; border-color: var(--accent-line);
+             box-shadow: inset 3px 0 0 var(--accent); padding: 16px 16px 16px 18px; }
+  .cand-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 18px;
+                font-weight: 600; font-variant-numeric: tabular-nums; font-family: var(--font-display); }
+  .cand-title .vd { margin-left: auto; }
+  .cand-sub { color: var(--mute); font-size: 13px; margin-top: -8px; }
+  .cand-sub:empty { display: none; }
+  .small-head { font-size: 12px; color: var(--mute); margin: 0 0 8px; font-weight: 500; font-family: var(--font); }
   .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .chip { background: #262a32; border-radius: 12px; padding: 2px 10px; cursor: pointer;
-          font-variant-numeric: tabular-nums; }
-  .chip:hover { background: #333944; }
-  .chip.dead { background: #1f2a3f; }
-  .tag { border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; }
-  .tag.elimination { background: #3b3216; color: var(--elim); }
-  .tag.assist { background: #163533; color: var(--assist); }
-  .tag.revive { background: #2c1f42; color: var(--revive); }
-  .tag.dead { background: #1f2a3f; color: #8fb4ff; font-weight: 500; }
-  button { font: inherit; color: var(--text); background: #262a32; border: 1px solid var(--line);
-           border-radius: 6px; padding: 7px 10px; cursor: pointer; }
-  button:hover { background: #2f3540; }
-  button:disabled { opacity: 0.4; cursor: default; }
-  button kbd { color: var(--muted); margin-right: 6px; }
-  .verdicts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
-  .verdicts button.active[data-v="confirmed"] { background: var(--ok); border-color: var(--ok); }
-  .verdicts button.active[data-v="rejected"] { background: var(--bad); border-color: var(--bad); }
-  .verdicts button.active[data-v="spectating"] { background: var(--spec); border-color: var(--spec); }
-  .verdicts button.active kbd { color: #fff; }
-  .count { display: flex; align-items: center; gap: 8px; }
-  .count b { font-size: 20px; min-width: 24px; text-align: center; }
-  .add { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .help { color: var(--muted); font-size: 12px; line-height: 1.7; }
-  kbd { font: 12px Consolas, monospace; background: #0d0f12; border: 1px solid var(--line);
-        border-radius: 3px; padding: 0 4px; }
-  h3 { margin: 0 0 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
-  #list { overflow: auto; max-height: 32vh; border-top: 1px solid var(--line); padding-top: 8px; }
-  #list div { display: flex; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer;
-              font-variant-numeric: tabular-nums; align-items: center; }
-  #list div:hover { background: #262a32; }
-  #list div.sel { background: #30363f; }
-  #list i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
-  #list .t { margin-left: auto; color: var(--muted); }
-  #missed .chip { background: #3a2a1f; }
-  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
-           background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
-  #scanbar { margin: 10px 20px 0; padding: 10px 14px; background: #2a2414; border-radius: 6px;
-             display: flex; gap: 12px; align-items: center; color: #e8d9a8; }
-  #scanbar[hidden] { display: none; }
-  #scanbar .bar > i { background: var(--accent); }
-  #clips-box { margin-top: 14px; background: var(--panel); border-radius: 6px; padding: 12px 14px; }
-  .clips-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-  .clips-head h3 { margin: 0; font-size: 14px; color: var(--text); font-weight: 600; }
-  #cut { background: var(--accent); color: #1a1500; border-color: var(--accent); font-weight: 600; }
-  #cut:hover { filter: brightness(1.08); }
-  #cut[hidden] { display: none; }
-  #clips-state .bar > i { background: var(--accent); }
-  #clips { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
-  #clips .clip { display: flex; gap: 10px; align-items: center; padding: 5px 8px; border-radius: 4px;
-                 cursor: pointer; font-variant-numeric: tabular-nums; }
-  #clips .clip:hover { background: #262a32; }
-  #clips .clip.sel { background: #30363f; }
-  #clips .clip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  #clips .clip .score { color: var(--accent); font-weight: 600; min-width: 34px; }
-  #clips .clip .t { margin-left: auto; color: var(--muted); white-space: nowrap; }
-  #clips .clip a { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  #clips .clip a:hover { color: var(--text); }
-  #clipvideo { margin-top: 10px; max-height: 48vh; }
-  #clipvideo[hidden] { display: none; }
+  .ev { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px;
+        background: var(--raised); border: 1px solid var(--line-strong); color: var(--text-2); cursor: pointer;
+        font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+  .ev:hover { border-color: var(--mute); color: var(--text); }
+  .ev.dead { background: var(--warn-soft); border-color: var(--accent-line); color: var(--warn); }
+  .ev .tag { padding: 1px 7px; font-size: 11px; border-radius: 6px; font-family: var(--font); }
+  .ev .x { display: inline-flex; margin: 0 -4px 0 2px; padding: 3px; border-radius: 5px; color: var(--mute); }
+  .ev .x:hover { color: var(--error); background: var(--error-soft); }
+  .ev .x svg { width: 12px; height: 12px; pointer-events: none; }
+  .verdicts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .verdicts .btn { padding: 0 8px; gap: 7px; font-size: 14px; }
+  .verdicts .btn.active[data-v="confirmed"] { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .verdicts .btn.active[data-v="rejected"] { background: var(--error-soft); border-color: var(--error); color: var(--error); }
+  .verdicts .btn.active[data-v="spectating"] { background: var(--info-soft); border-color: var(--info); color: var(--info); }
+  .verdicts .btn.active kbd { color: inherit; border-color: currentColor; background: transparent; }
+  .count { display: flex; align-items: center; gap: 8px 12px; color: var(--text-2); font-size: 14px; }
+  .count-text { display: flex; flex-direction: column; margin-right: auto; min-width: 0; }
+  .stepper { display: flex; align-items: center; gap: 8px; flex: none; }
+  .count b { font: 700 20px var(--font-mono); min-width: 30px; text-align: center; color: var(--text); }
+  #count-note { color: var(--accent); font-size: 12px; }
+  #count-note:empty { display: none; }
+
+  /* verdict tags (answers): green right, red wrong, blue not mine, grey open */
+  .vd { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 8px; border-radius: 99px;
+        font-size: 12px; font-weight: 500; white-space: nowrap; font-family: var(--font);
+        background: var(--raised); color: var(--mute); }
+  .vd::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .vd.confirmed { background: var(--ok-soft); color: var(--ok); }
+  .vd.rejected { background: var(--error-soft); color: var(--error); }
+  .vd.spectating { background: var(--info-soft); color: var(--info); }
+  .vd.todo::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+
+  .add { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .add .btn { padding: 0 8px; gap: 7px; }
+  .add .btn .sw { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+  #missed:not(:empty) { margin-top: 10px; }
+  .help { color: var(--mute); font-size: 12px; line-height: 2.1; border-top: 1px solid var(--line-soft);
+          padding-top: 14px; }
+
+  /* all moments */
+  .list-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  #list { overflow: auto; max-height: 40vh; display: flex; flex-direction: column; gap: 2px;
+          margin: 0 -6px; padding: 0 6px; }
+  #list .cand { display: flex; gap: 8px; padding: 7px 10px; border-radius: 10px; cursor: pointer;
+                font-variant-numeric: tabular-nums; align-items: center; border: 1px solid transparent; }
+  #list .cand:hover { background: var(--raised); }
+  #list .cand.sel { background: var(--accent-soft); border-color: var(--accent-line);
+                    box-shadow: inset 3px 0 0 var(--accent); }
+  #list .tag { padding: 2px 8px; font-size: 12px; border-radius: 6px; white-space: nowrap; }
+  #list .t { margin-left: auto; color: var(--mute); font: 12px var(--font-mono); white-space: nowrap; }
+  #list .cand.sel .t { color: var(--text-2); }
+
+  /* clips of this recording */
+  #clips-box { display: flex; flex-direction: column; gap: 12px; }
+  .clips-head { display: flex; gap: 10px 14px; align-items: center; flex-wrap: wrap; }
+  .clips-head h2 { font-size: 18px; font-weight: 600; margin-right: auto; }
+  #clips-state { color: var(--dim); font-size: 13px; flex-basis: 100%; }
+  #clips-state:empty { display: none; }
+  #clips { display: flex; flex-direction: column; gap: 2px; }
+  #clips:empty { display: none; }
+  #clips .clip { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px;
+                 cursor: pointer; font-variant-numeric: tabular-nums; border: 1px solid transparent; }
+  #clips .clip:hover { background: var(--raised); }
+  #clips .clip.sel { background: var(--raised); border-color: var(--line-strong); }
+  #clips .clip .score-badge { min-width: 34px; text-align: center; }
+  #clips .clip .tag { padding: 2px 8px; font-size: 12px; border-radius: 6px; white-space: nowrap; }
+  #clips .clip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--text-2); }
+  #clips .clip .t { margin-left: auto; color: var(--mute); white-space: nowrap; font: 12px var(--font-mono); }
+  #clips .clip a { font-size: 13px; font-weight: 500; white-space: nowrap; }
+  @media (max-width: 600px) { #clips .clip { flex-wrap: wrap; } #clips .clip .t { margin-left: 0; } }
+  #clipvideo { max-height: 48vh; }
+
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 10;
+           max-width: min(640px, calc(100vw - 32px)); display: none; box-shadow: 0 8px 30px rgba(0, 0, 0, .5); }
 </style>
 </head>
 <body>
 <script src="/nav.js"></script>
-<header>
-  <a href="/records">← Все записи</a>
-  <h1 id="video-name">…</h1>
-  <span class="muted" id="video-meta"></span>
-  <span id="progress"></span>
-  <button id="rename-rec" title="Переименовать файл записи вместе с разметкой; клипы останутся привязаны">Переименовать</button>
-  <button id="delete-rec" title="Удалить файл записи. Разметка, если она есть, останется.">Удалить запись</button>
-</header>
+<div class="fc-page">
+  <header class="fc-title">
+    <div class="head">
+      <a class="back" href="/records"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5L5 8l4.5 4.5"/></svg>Все записи</a>
+      <h1 id="video-name">…</h1>
+      <span class="sub mono" id="video-meta"></span>
+    </div>
+    <div class="actions">
+      <span id="progress"></span>
+      <button class="btn small" id="rename-rec" title="Переименовать файл записи вместе с разметкой; клипы останутся привязаны"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.8l2.7 2.7-7.7 7.7-3.2.5.5-3.2z"/><path d="M9 4.3l2.7 2.7"/></svg>Переименовать</button>
+      <button class="btn small danger" id="delete-rec" title="Удалить файл записи. Разметка, если она есть, останется."><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M6.3 4.5V2.8h3.4v1.7M4 4.5l.7 8.7h6.6l.7-8.7M6.7 7v4M9.3 7v4"/></svg>Удалить запись</button>
+    </div>
+  </header>
 
-<div id="scanbar" hidden></div>
-<div id="timeline-wrap">
-  <canvas id="timeline"></canvas>
-  <div class="legend">
-    <span style="--c: var(--todo)">не проверено</span>
-    <span style="--c: var(--ok)">верно</span>
-    <span style="--c: var(--bad)">неверно</span>
-    <span style="--c: var(--spec)">наблюдение</span>
-    <span style="--c: var(--missed)">пропущено</span>
-    <span style="--c: var(--elim)">score киллов</span>
-    <span style="--c: var(--assist)">score ассистов</span>
-    <span style="--c: var(--revive)">score ревайвов</span>
-    <span class="muted">клик — перейти к этому месту записи</span>
-  </div>
+  <div id="scanbar" class="notice" hidden></div>
+
+  <main id="main" class="review">
+    <section>
+      <div class="panel player">
+        <video id="video" controls preload="metadata"></video>
+        <div class="under">
+          <label><input type="checkbox" id="autopause" class="switch" checked> пауза в конце момента</label>
+          <span id="clock"></span>
+        </div>
+        <div class="track">
+          <div class="track-head"><span class="label">Вся запись</span><span class="hint">клик — перейти к этому месту записи</span></div>
+          <canvas id="timeline"></canvas>
+        </div>
+        <div class="track">
+          <div class="track-head"><span class="label">Момент</span><span class="hint">score детектора и пороги</span></div>
+          <canvas id="mini"></canvas>
+        </div>
+        <div class="legend">
+          <span style="--c: var(--off)">не проверено</span>
+          <span style="--c: var(--ok)">верно</span>
+          <span style="--c: var(--error)">неверно</span>
+          <span style="--c: var(--info)">не моё</span>
+          <span style="--c: var(--warn)">пропущено</span>
+          <span class="score" style="--c: var(--kill)">score киллов</span>
+          <span class="score" style="--c: var(--assist)">score ассистов</span>
+          <span class="score" style="--c: var(--revive)">score ревайвов</span>
+        </div>
+      </div>
+      <div class="panel tight" id="clips-box">
+        <div class="clips-head">
+          <h2>Клипы этой записи</h2>
+          <button class="btn primary small" id="cut" hidden title="Нарезать по разметке: верно — как найдено, исправленное число — с ним, неверно и «не моё» — без клипа, пропущенные — свои клипы. Уже нарезанное не повторяется."><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="2.2"/><circle cx="4" cy="12" r="2.2"/><path d="M5.8 5.3L14 12M5.8 10.7L14 4"/></svg><span id="cut-label">Нарезать клипы</span></button>
+          <span id="clips-state"></span>
+        </div>
+        <div id="clips"></div>
+        <video id="clipvideo" controls hidden></video>
+      </div>
+    </section>
+
+    <aside class="panel side">
+      <div class="well current">
+        <div>
+          <div class="label" style="margin-bottom:8px">Текущий момент</div>
+          <div class="cand-title" id="cand-title">—</div>
+        </div>
+        <div class="cand-sub" id="cand-sub"></div>
+        <div>
+          <h3 class="small-head">События в моменте · клик — перейти</h3>
+          <div class="row" id="events"></div>
+        </div>
+        <div class="verdicts">
+          <button class="btn" data-v="confirmed" title="Детектор прав"><kbd>Y</kbd>Верно</button>
+          <button class="btn" data-v="rejected" title="Ничего не было, или число событий другое"><kbd>N</kbd>Неверно</button>
+          <button class="btn" data-v="spectating" title="Вы мертвы и смотрите за тиммейтом: событие не ваше"><kbd>S</kbd>Не моё</button>
+        </div>
+        <div class="count">
+          <div class="count-text"><span id="count-label">На самом деле:</span><span id="count-note"></span></div>
+          <div class="stepper"><button class="btn icon" id="count-minus" aria-label="на одно меньше"><svg class="i" viewBox="0 0 16 16" role="img" aria-label="минус"><path d="M3.5 8h9"/></svg></button><b id="count">0</b><button class="btn icon" id="count-plus" aria-label="на одно больше"><svg class="i" viewBox="0 0 16 16" role="img" aria-label="плюс"><path d="M8 3.5v9M3.5 8h9"/></svg></button></div>
+        </div>
+      </div>
+      <div>
+        <h3 class="small-head">Детектор пропустил — отметить в текущей точке видео</h3>
+        <div class="add">
+          <button class="btn small" id="add-elimination"><span class="sw" style="--c: var(--kill)"></span><kbd>M</kbd>Килл</button>
+          <button class="btn small" id="add-assist"><span class="sw" style="--c: var(--assist)"></span><kbd>A</kbd>Ассист</button>
+          <button class="btn small" id="add-revive"><span class="sw" style="--c: var(--revive)"></span><kbd>V</kbd>Ревайв</button>
+        </div>
+        <div class="row" id="missed"></div>
+      </div>
+      <div class="help">
+        <kbd>Y</kbd> <kbd>N</kbd> <kbd>S</kbd> ответ и следующий момент ·
+        <kbd>0</kbd>–<kbd>9</kbd> сколько было на самом деле · <kbd>Backspace</kbd> снять ответ ·
+        <kbd>←</kbd> <kbd>→</kbd> моменты · <kbd>J</kbd> <kbd>L</kbd> −5 / +5 с ·
+        <kbd>Пробел</kbd> пауза · <kbd>R</kbd> момент сначала
+      </div>
+      <div>
+        <div class="list-head"><span class="label">Все моменты</span></div>
+        <div id="list"></div>
+      </div>
+    </aside>
+  </main>
 </div>
-
-<main id="main">
-  <section>
-    <video id="video" controls preload="metadata"></video>
-    <canvas id="mini"></canvas>
-    <div class="under">
-      <label><input type="checkbox" id="autopause" checked> пауза в конце момента</label>
-      <span id="clock"></span>
-    </div>
-    <div id="clips-box">
-      <div class="clips-head">
-        <h3>Клипы этой записи</h3>
-        <button id="cut" hidden title="Нарезать по разметке: верно — как найдено, исправленное число — с ним, неверно и «не моё» — без клипа, пропущенные — свои клипы. Уже нарезанное не повторяется.">Нарезать клипы</button>
-        <span class="muted" id="clips-state"></span>
-      </div>
-      <div id="clips"></div>
-      <video id="clipvideo" controls hidden></video>
-    </div>
-  </section>
-  <aside>
-    <div>
-      <div class="title" id="cand-title">—</div>
-      <div class="muted" id="cand-sub"></div>
-    </div>
-    <div>
-      <h3>События в моменте (клик — перейти)</h3>
-      <div class="row" id="events"></div>
-    </div>
-    <div class="verdicts">
-      <button data-v="confirmed" title="Детектор прав"><kbd>Y</kbd>Верно</button>
-      <button data-v="rejected" title="Ничего не было, или число событий другое"><kbd>N</kbd>Неверно</button>
-      <button data-v="spectating" title="Вы мертвы и смотрите за тиммейтом: событие не ваше"><kbd>S</kbd>Не моё</button>
-    </div>
-    <div class="count">
-      <span id="count-label">На самом деле:</span>
-      <button id="count-minus">−</button><b id="count">0</b><button id="count-plus">+</button>
-      <span class="muted" id="count-note"></span>
-    </div>
-    <div>
-      <h3>Детектор пропустил — отметить в текущей точке видео</h3>
-      <div class="add">
-        <button id="add-elimination"><kbd>M</kbd>Килл</button>
-        <button id="add-assist"><kbd>A</kbd>Ассист</button>
-        <button id="add-revive"><kbd>V</kbd>Ревайв</button>
-      </div>
-      <div class="row" id="missed" style="margin-top:6px"></div>
-    </div>
-    <div class="help">
-      <kbd>Y</kbd> <kbd>N</kbd> <kbd>S</kbd> ответ и следующий момент ·
-      <kbd>0</kbd>–<kbd>9</kbd> сколько было на самом деле · <kbd>Backspace</kbd> снять ответ ·
-      <kbd>←</kbd> <kbd>→</kbd> моменты · <kbd>J</kbd> <kbd>L</kbd> −5 / +5 с ·
-      <kbd>Пробел</kbd> пауза · <kbd>R</kbd> момент сначала
-    </div>
-    <div id="list"></div>
-  </aside>
-</main>
-<div id="toast"></div>
+<div id="toast" class="notice error" role="status"></div>
 
 <script>
 "use strict";
@@ -199,8 +255,24 @@ const KEY = new URLSearchParams(location.search).get("r") || "";
 // `t`: open at this second of the recording (the clips page links a clip's place here).
 const START_T = parseFloat(new URLSearchParams(location.search).get("t") ?? "");
 const Q = `r=${encodeURIComponent(KEY)}`;
-const COLORS = { confirmed: "#3fb67a", rejected: "#e5534b", spectating: "#4c8bf5", null: "#6b7280" };
-const KIND_COLOR = { elimination: "#f5c542", assist: "#4fd1c5", revive: "#c08cff" };
+// Canvas colours are the theme's (/theme.css); a 6-digit hex so an alpha can be appended.
+const themeColor = (name, fallback) => {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
+};
+const INK = {
+  text: themeColor("--text", "#E8EAEE"), mute: themeColor("--mute", "#8E97A6"),
+  warn: themeColor("--warn", "#FFB86B"),
+};
+const MONO = getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "Consolas, monospace";
+const COLORS = {
+  confirmed: themeColor("--ok", "#3DD68C"), rejected: themeColor("--error", "#FF7A7A"),
+  spectating: themeColor("--info", "#5AA9FF"), null: themeColor("--off", "#6F7887"),
+};
+const KIND_COLOR = {
+  elimination: themeColor("--kill", "#F5B83D"), assist: themeColor("--assist", "#5AA9FF"),
+  revive: themeColor("--revive", "#3DD68C"),
+};
 const LANES = ["elimination", "assist", "revive"];  // timeline rows, top to bottom
 const WORDS = {
   elimination: { one: "Килл", many: "киллов", short: "килл." },
@@ -208,6 +280,8 @@ const WORDS = {
   revive: { one: "Ревайв", many: "ревайвов", short: "рев." },
 };
 const word = (k) => WORDS[k] ?? { one: k, many: k, short: k };
+const VERDICT_WORD = { confirmed: "верно", rejected: "неверно", spectating: "не моё" };
+const ICON_X = `<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`;
 
 let rec = null, moments = [], current = -1, scores = {}, miniScores = null;
 
@@ -241,6 +315,10 @@ const count = (m) => (m.c.kills ?? detected(m));
 const answered = (c) => c.verdict !== null || c.kills !== null;
 // A count alone is an answer too: right if it matches what was found, else wrong.
 const shown = (c) => c.verdict ?? (c.kills === null ? null : c.kills === c.events.length ? "confirmed" : "rejected");
+const verdictTag = (c) => {
+  const v = shown(c);
+  return v ? `<span class="vd ${v}">${VERDICT_WORD[v] ?? esc(v)}</span>` : `<span class="vd todo">не проверено</span>`;
+};
 const busy = (job) => job && (job.state === "queued" || job.state === "running");
 const allMissed = () => Object.entries(rec.sessions).flatMap(([kind, s]) =>
   s.missed.map((x, i) => ({ kind, t: x.t, i })));
@@ -269,15 +347,15 @@ function drawCurve(ctx, w, h, data, t0, t1, color) {
 }
 function drawThreshold(ctx, w, h, v, dash) {
   const y = h - 6 - v * (h - 12);
-  ctx.strokeStyle = "#8b93a1"; ctx.setLineDash(dash); ctx.lineWidth = 1;
+  ctx.strokeStyle = INK.mute; ctx.setLineDash(dash); ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.setLineDash([]);
 }
 function drawMarks(ctx, x, h) {
   for (const m of allMissed()) {
-    ctx.fillStyle = KIND_COLOR[m.kind] || "#ff8a3d";
+    ctx.fillStyle = KIND_COLOR[m.kind] || INK.warn;
     ctx.beginPath(); ctx.moveTo(x(m.t) - 6, 0); ctx.lineTo(x(m.t) + 6, 0); ctx.lineTo(x(m.t), 10);
     ctx.fill();
-    ctx.fillStyle = "#ff8a3d"; ctx.fillRect(x(m.t) - 1, 0, 2, h);
+    ctx.fillStyle = INK.warn; ctx.fillRect(x(m.t) - 1, 0, 2, h);
   }
 }
 function drawTimeline() {
@@ -288,19 +366,19 @@ function drawTimeline() {
     const lane = h / LANES.length, top = Math.max(0, LANES.indexOf(m.kind)) * lane;
     ctx.fillRect(x(m.c.start_s), top, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), lane);
     for (const e of m.c.events) {
-      ctx.fillStyle = e.dead ? "#4c8bf5" : KIND_COLOR[m.kind];
+      ctx.fillStyle = e.dead ? INK.warn : KIND_COLOR[m.kind];
       ctx.fillRect(x(e.t) - 1, top + lane - 8, 2, 8);
     }
     if (i === current) {
-      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
+      ctx.strokeStyle = INK.text; ctx.lineWidth = 1.5;
       ctx.strokeRect(x(m.c.start_s), top + 1, Math.max(2, x(m.c.end_s) - x(m.c.start_s)), lane - 2);
     }
   });
   for (const [kind, data] of Object.entries(scores)) drawCurve(ctx, w, h, data, 0, dur, KIND_COLOR[kind] + "cc");
   drawMarks(ctx, x, h);
   const t = $("video").currentTime || 0;
-  ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h);
-  ctx.fillStyle = "#8b93a1"; ctx.font = "11px Segoe UI";
+  ctx.fillStyle = INK.text; ctx.fillRect(x(t), 0, 1.5, h);
+  ctx.fillStyle = INK.mute; ctx.font = `11px ${MONO}`;
   const step = dur > 1800 ? 300 : dur > 600 ? 120 : 60;
   for (let s = step; s < dur; s += step) ctx.fillText(fmt(s), x(s) + 3, h - 4);
 }
@@ -318,10 +396,10 @@ function drawMini() {
     drawCurve(ctx, w, h, miniScores, t0, t1, KIND_COLOR[m.kind]);
     for (const e of m.c.events) { ctx.fillStyle = COLORS[shown(m.c)]; ctx.fillRect(x(e.t) - 1, 0, 3, h); }
   }
-  ctx.fillStyle = "#ff8a3d";
+  ctx.fillStyle = INK.warn;
   for (const mk of allMissed()) if (mk.t >= t0 && mk.t <= t1) ctx.fillRect(x(mk.t) - 1, 0, 3, h);
   const t = $("video").currentTime || 0;
-  if (t >= t0 && t <= t1) { ctx.fillStyle = "#ffffff"; ctx.fillRect(x(t), 0, 1.5, h); }
+  if (t >= t0 && t <= t1) { ctx.fillStyle = INK.text; ctx.fillRect(x(t), 0, 1.5, h); }
 }
 
 // ---- panel ------------------------------------------------------------------------
@@ -332,14 +410,14 @@ function renderPanel() {
   document.querySelectorAll(".verdicts button, #count-minus, #count-plus").forEach((b) => (b.disabled = !m));
   if (m) {
     const w = word(m.kind);
-    $("cand-title").innerHTML = `<span class="tag ${m.kind}">${esc(w.one)}</span> ${fmt(m.c.start_s)} – ${fmt(m.c.end_s)}`;
+    $("cand-title").innerHTML = `<span class="tag ${m.kind}">${esc(w.one)}</span> ${fmt(m.c.start_s)} – ${fmt(m.c.end_s)}${verdictTag(m.c)}`;
     const dead = m.c.events.filter((e) => e.dead).length;
     $("cand-sub").textContent = `найдено ${w.many}: ${detected(m)} · пик score ${m.c.peak_score.toFixed(2)}` +
       (dead ? ` · ${dead} при полосе смерти (скорее всего не ваш)` : "");
     $("events").innerHTML = "";
     for (const e of m.c.events) {
       const chip = document.createElement("span");
-      chip.className = "chip" + (e.dead ? " dead" : "");
+      chip.className = "ev" + (e.dead ? " dead" : "");
       chip.textContent = `${fmt(e.t)} · ${e.confidence.toFixed(2)}${e.dead ? " · не ваш?" : ""}`;
       chip.onclick = () => seek(e.t - 2);
       $("events").append(chip);
@@ -355,8 +433,8 @@ function renderPanel() {
   $("missed").innerHTML = "";
   for (const mk of allMissed()) {
     const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.innerHTML = `<span class="tag ${mk.kind}">${esc(word(mk.kind).short)}</span> ${fmt(mk.t)} <span title="удалить">✕</span>`;
+    chip.className = "ev";
+    chip.innerHTML = `<span class="tag ${mk.kind}">${esc(word(mk.kind).short)}</span> ${fmt(mk.t)} <span class="x" title="удалить" role="button" aria-label="удалить">${ICON_X}</span>`;
     chip.onclick = (ev) => (ev.target.title === "удалить" ? deleteMissed(mk.kind, mk.i) : seek(mk.t - 3));
     $("missed").append(chip);
   }
@@ -364,10 +442,10 @@ function renderPanel() {
   $("list").innerHTML = "";
   moments.forEach((x, i) => {
     const row = document.createElement("div");
-    if (i === current) row.className = "sel";
-    const dead = x.c.events.some((e) => e.dead) ? `<span class="tag dead">не ваш?</span>` : "";
-    row.innerHTML = `<i style="background:${COLORS[shown(x.c)]}"></i>` +
-      `<span class="tag ${x.kind}">${esc(word(x.kind).short)} ${count(x)}</span>${dead}` +
+    row.className = "cand" + (i === current ? " sel" : "");
+    const dead = x.c.events.some((e) => e.dead) ? `<span class="tag doubt">не ваш?</span>` : "";
+    row.innerHTML = `<span class="tag ${x.kind}">${esc(word(x.kind).short)} ${count(x)}</span>${dead}` +
+      verdictTag(x.c) +
       `<span class="t">${fmt(x.c.start_s)}–${fmt(x.c.end_s)}</span>`;
     row.onclick = () => select(i);
     $("list").append(row);
@@ -385,6 +463,8 @@ function cutSummary(r) {
   if (r.replaced) parts.push(`заменено ${r.replaced}: изменилась разметка`);
   return "Готово: " + parts.join(", ") + ".";
 }
+// The score badge takes the colour of the clip's main event: kills first, then assists, revives.
+const badgeKind = (counts) => (counts.elimination ? "" : counts.assist ? " assist" : counts.revive ? " revive" : " low");
 function renderClips() {
   if (!rec) return;
   const scanned = Object.keys(rec.sessions).length > 0;
@@ -392,7 +472,7 @@ function renderClips() {
   const job = clipsJob();
   $("cut").hidden = !scanned || open > 0 || rec.writing;
   $("cut").disabled = busy(rec.job);
-  $("cut").textContent = rec.clips.length ? "Нарезать заново" : "Нарезать клипы";
+  $("cut-label").textContent = rec.clips.length ? "Нарезать заново" : "Нарезать клипы";
   let state = "";
   if (busy(job)) {
     const pct = Math.round((job.share || 0) * 100);
@@ -404,7 +484,7 @@ function renderClips() {
   else if (!scanned) state = "Сначала отсканируйте запись и проверьте моменты.";
   else if (open) state = `Кнопка «Нарезать клипы» появится, когда все моменты будут проверены: осталось ${open} из ${moments.length}.`;
   else if (!rec.clips.length) state = "Все моменты проверены, можно резать.";
-  if (rec.clips_error) state += ` <span style="color:var(--bad)">${esc(rec.clips_error)}</span>`;
+  if (rec.clips_error) state += ` <span style="color:var(--error)">${esc(rec.clips_error)}</span>`;
   $("clips-state").innerHTML = state;
 
   $("clips").innerHTML = "";
@@ -413,7 +493,7 @@ function renderClips() {
     row.className = "clip" + (c.file === playing ? " sel" : "");
     const tags = Object.entries(c.counts).map(([k, n]) =>
       `<span class="tag ${esc(k)}">${esc(word(k).short)} ${n}</span>`).join(" ");
-    row.innerHTML = `<span class="score" title="оценка">${c.score}</span>${tags}` +
+    row.innerHTML = `<span class="score-badge${badgeKind(c.counts)}" title="оценка">${c.score}</span>${tags}` +
       `<span class="name" title="${esc(c.file)}">${esc(c.name)}</span>` +
       `<span class="t">${fmt(c.start_s)}–${fmt(c.end_s)} · ${Math.round(c.end_s - c.start_s)} с</span>` +
       `<a href="#" title="перейти к этому месту записи">в записи</a>`;
@@ -551,17 +631,18 @@ function scanBar() {
   const scanned = Object.keys(rec.sessions).length > 0;
   if (scanned && !running && !(job && job.state === "error")) { bar.hidden = true; return running; }
   bar.hidden = false;
+  bar.classList.toggle("error", !running && !!job && job.state === "error");
   if (rec.writing) {
     bar.textContent = "Запись ещё идёт: смотреть можно, сканировать — когда OBS её допишет.";
   } else if (running) {
     const pct = Math.round((job.share || 0) * 100);
     bar.innerHTML = `${job.state === "queued" ? "Скан в очереди…" : `Сканирую… ${pct}%`}` +
       `<span class="bar"><i style="width:${pct}%"></i></span>` +
-      `<span class="muted">моменты появятся здесь сами</span>`;
+      `<span class="mute">моменты появятся здесь сами</span>`;
   } else {
     const failed = job && job.state === "error" ? `Скан не удался: ${esc(job.error)}. ` : "";
-    bar.innerHTML = `${failed}${scanned ? "" : "Запись не отсканирована: смотреть можно, но моментов на таймлайне нет и разметки тоже."}` +
-      ` <button id="scan">${scanned ? "Сканировать заново" : "Сканировать"}</button>`;
+    bar.innerHTML = `<span>${failed}${scanned ? "" : "Запись не отсканирована: смотреть можно, но моментов на таймлайне нет и разметки тоже."}</span>` +
+      ` <button class="btn small outline" id="scan" style="margin-left:auto">${scanned ? "Сканировать заново" : "Сканировать"}</button>`;
     $("scan").onclick = async () => {
       try { await api("POST", `/api/scan?${Q}`); } catch (e) { toast(e.message); }
       load();

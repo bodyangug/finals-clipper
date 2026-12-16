@@ -108,6 +108,9 @@ def make_handler(
             elif path == "/nav.js":
                 script = resources.files("finals_clipper.ui").joinpath("nav.js")
                 self._send(script.read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/theme.css":
+                sheet = resources.files("finals_clipper.ui").joinpath("theme.css")
+                self._send(sheet.read_bytes(), "text/css; charset=utf-8")
             elif path in ("/logo.svg", "/favicon.svg"):
                 logo = resources.files("finals_clipper.ui").joinpath("logo.svg")
                 self._send(logo.read_bytes(), "image/svg+xml")

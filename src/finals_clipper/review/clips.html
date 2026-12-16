@@ -3,112 +3,142 @@
 <head>
 <meta charset="utf-8">
 <title>Finals Clipper — клипы</title>
+<link rel="stylesheet" href="/theme.css">
 <style>
-  :root {
-    --bg: #111317; --panel: #1a1d23; --line: #2a2f38; --text: #e6e8eb; --muted: #8b93a1;
-    --accent: #f5c542; --assist: #4fd1c5; --revive: #c08cff; --bad: #e5534b;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px;
-           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  .muted { color: var(--muted); }
-  main { padding: 16px 20px 30px; }
-  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-  .chip { font: inherit; color: var(--muted); background: transparent; border: 1px solid var(--line);
-          border-radius: 14px; padding: 3px 12px; cursor: pointer; }
-  .chip:hover { color: var(--text); }
-  .chip.on { color: var(--text); background: #262a32; border-color: #3a414d; }
-  .chip .n { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
-  select { font: inherit; color: var(--text); background: #262a32; border: 1px solid var(--line);
-           border-radius: 6px; padding: 4px 8px; margin-left: auto; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .fc-title .head-l { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .fc-title .sub { overflow-wrap: anywhere; }
 
-  #player { display: none; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px;
-            background: var(--panel); border-radius: 8px; padding: 12px; margin-bottom: 18px; }
-  #player.on { display: grid; }
-  #player video { width: 100%; max-height: 62vh; background: #000; border-radius: 6px; display: block; }
-  .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  .side h2 { margin: 0; font-size: 18px; }
-  .side .score { font-size: 13px; color: var(--accent); }
-  .events { display: flex; flex-wrap: wrap; gap: 6px; }
-  .ev { font: inherit; font-size: 13px; border: 0; border-radius: 4px; padding: 2px 8px;
-        cursor: pointer; color: #111; font-variant-numeric: tabular-nums; }
-  .ev.elimination { background: var(--accent); } .ev.assist { background: var(--assist); }
-  .ev.revive { background: var(--revive); }
-  .side .rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 13px; }
-  .side .rows span:nth-child(odd) { color: var(--muted); }
-  .side .file { word-break: break-all; }
-  .side .nav { display: flex; gap: 6px; margin-top: auto; flex-wrap: wrap; }
-  .side .nav button, .side .nav a { white-space: nowrap; }
-  @media (max-width: 1000px) {
-    #player.on { grid-template-columns: 1fr; }
-    .side .nav { margin-top: 0; }
-  }
-  .keys { color: var(--muted); font-size: 12px; }
-  kbd { background: #262a32; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px;
-        font: 11px/16px Consolas, monospace; }
-  button, a.btn { font: inherit; color: var(--text); background: #262a32;
-                  border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px;
-                  cursor: pointer; text-decoration: none; display: inline-block; }
-  button:hover, a.btn:hover { background: #2f3540; }
-  button:disabled { opacity: .4; cursor: default; }
+  /* search and order fields in the title row */
+  .field { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px;
+           border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface);
+           color: var(--dim); font-size: 14px; }
+  .field:hover { border-color: var(--mute); }
+  .field:focus-within { border-color: var(--accent); }
+  .field input, .field select { background: var(--surface); border: 0; outline: 0; color: var(--text);
+                                font-size: 14px; min-width: 0; }
+  .field.search { min-width: 240px; }
+  .field.search input { flex: 1; height: 40px; }
+  .field.search input::placeholder { color: var(--faint); }
+  .field.sort { padding-right: 6px; }
+  .field.sort select { height: 40px; cursor: pointer; }
+  .ico { width: 16px; height: 16px; flex: none; }
 
-  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
-  .card { background: var(--panel); border-radius: 8px; overflow: hidden; cursor: pointer;
-          border: 1px solid transparent; display: flex; flex-direction: column; }
-  .card:hover { border-color: #3a414d; }
-  .card.sel { border-color: var(--accent); }
-  .shot { position: relative; aspect-ratio: 16 / 9; background: #0b0c0f; }
-  .shot video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
-  .shot .pts { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.75);
-               color: var(--accent); border-radius: 10px; padding: 0 8px; font-size: 12px;
-               font-weight: 600; font-variant-numeric: tabular-nums; }
-  .shot .dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.75);
-               border-radius: 4px; padding: 1px 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
-  .meta { padding: 9px 12px 11px; display: flex; flex-direction: column; gap: 3px; }
-  .what { font-weight: 600; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-  .dot.elimination { background: var(--accent); } .dot.assist { background: var(--assist); }
-  .dot.revive { background: var(--revive); }
-  .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shot .acts { position: absolute; right: 6px; top: 6px; display: none; gap: 4px; }
-  .card:hover .shot .acts { display: flex; }
-  .shot .acts button { padding: 1px 7px; background: rgba(0,0,0,.75); border-color: #3a414d; font-size: 13px; }
-  .shot .acts button:hover { background: #2f3540; }
-  .shot .acts button.bad:hover { background: var(--bad); }
-  .empty { padding: 50px 20px; text-align: center; color: var(--muted); grid-column: 1 / -1; }
-  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
-           background: var(--bad); padding: 8px 14px; border-radius: 6px; display: none; }
+  /* the selected clip */
+  #player { display: flex; flex-wrap: wrap; gap: 24px; padding: 20px; border-radius: 20px; }
+  .stage { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .stage .screen video { background: #000; }
+  #timeline { position: relative; height: 28px; cursor: pointer; }
+  #timeline .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 99px;
+                     background: #262B35; overflow: hidden; }
+  #timeline .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--mute); }
+  .mark { position: absolute; top: 4px; width: 12px; height: 20px; margin-left: -6px; padding: 0; border: 0;
+          border-radius: 4px; background: var(--kill); cursor: pointer; transition: transform .1s; }
+  .mark.assist { background: var(--assist); }
+  .mark.revive { background: var(--revive); }
+  .mark:hover { transform: scale(1.15); }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12px; color: var(--dim); }
+  .legend > span { display: flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .legend .keys { margin-left: auto; color: var(--faint); }
+  kbd { background: var(--raised); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px;
+        font: 11px/16px var(--font-mono); color: var(--text-2); }
+
+  .info { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .info .head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .score-badge.big { font-size: 28px; padding: 6px 12px; border-radius: 10px; flex: none; }
+  .info .head > div { display: flex; flex-direction: column; min-width: 0; }
+  #p-title { font-size: 22px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+  #p-when { font-size: 13px; color: var(--mute); }
+  #p-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+  #p-tags .tag { padding: 6px 10px; }
+  .rows { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 13px; }
+  .rows dt { color: var(--mute); }
+  .rows dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+  .info .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+  .info .buttons .spacer { flex: 1; }
+
+  /* the grid of clips */
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin: 0 -8px; }
+  .card { display: flex; flex-direction: column; gap: 10px; padding: 8px; border-radius: 16px; cursor: pointer;
+          min-width: 0; color: var(--text); }
+  .card:hover { background: #171B22; }
+  .card.sel { background: var(--raised); }
+  .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .thumb .acts { position: absolute; right: 6px; top: 6px; display: none; gap: 4px; }
+  .card:hover .thumb .acts, .card:focus-within .thumb .acts { display: flex; }
+  .act { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border-radius: 8px;
+         border: 1px solid var(--line-strong); background: rgba(11, 13, 17, .85); color: var(--text-2); cursor: pointer; }
+  .act:hover { background: var(--raised); color: var(--text); }
+  .act.bad:hover { background: var(--error-soft); border-color: #4A2326; color: var(--error); }
+  .meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta .what { font-weight: 600; }
+  .meta .evs { font-size: 13px; color: var(--dim); }
+  .meta .at { font-size: 12px; color: var(--mute); }
+  #grid .empty { grid-column: 1 / -1; padding: 50px 20px; }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 10; max-width: 90vw; }
 </style>
 </head>
 <body>
 <script src="/nav.js"></script>
-<header>
-  <h1>Клипы</h1>
-  <span class="muted" id="summary"></span>
-</header>
-<main>
-  <section id="player">
-    <video id="video" controls></video>
-    <div class="side">
-      <div><h2 id="p-title"></h2><div class="score" id="p-score"></div></div>
-      <div class="events" id="p-events"></div>
-      <div class="rows" id="p-rows"></div>
-      <div class="nav">
-        <button id="prev">← Пред.</button><button id="next">След. →</button>
-        <a class="btn" id="p-source" style="margin-left:auto">В записи</a>
-        <button id="rename" title="Дать клипу своё имя (файл переименуется)">Переименовать</button>
-        <button id="delete" title="Удалить файл клипа насовсем">Удалить</button>
-      </div>
-      <div class="keys"><kbd>←</kbd> <kbd>→</kbd> соседний клип · <kbd>Пробел</kbd> пауза · <kbd>Esc</kbd> закрыть</div>
+<main class="fc-page">
+  <div class="fc-title">
+    <div class="head-l">
+      <h1>Клипы</h1>
+      <span class="sub mono" id="summary"></span>
     </div>
+    <div class="actions">
+      <label class="field search">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5"/></svg>
+        <span class="sr">Поиск</span>
+        <input id="search" type="search" placeholder="Название, дата, файл" autocomplete="off">
+      </label>
+      <label class="field sort">Порядок <select id="sort"></select></label>
+    </div>
+  </div>
+
+  <div class="chips" id="chips" role="group" aria-label="Фильтр"></div>
+
+  <section class="panel" id="player" hidden aria-label="Выбранный клип">
+    <div class="stage">
+      <div class="screen"><video id="video" controls></video></div>
+      <div id="timeline" title="Перейти">
+        <div class="track"><div class="fill" id="p-fill"></div></div>
+        <div id="p-marks"></div>
+      </div>
+      <div class="legend">
+        <span id="legend-kinds" style="gap:16px">
+          <span><i style="background:var(--kill)"></i>килл</span>
+          <span><i style="background:var(--assist)"></i>ассист</span>
+          <span><i style="background:var(--revive)"></i>ревайв</span>
+        </span>
+        <span class="keys"><kbd>←</kbd> <kbd>→</kbd> соседний клип · <kbd>Пробел</kbd> пауза · <kbd>Esc</kbd> закрыть</span>
+      </div>
+    </div>
+    <aside class="info">
+      <div class="head">
+        <span class="score-badge big" id="p-score"></span>
+        <div><h2 id="p-title"></h2><span id="p-when"></span></div>
+      </div>
+      <div id="p-tags"></div>
+      <dl class="rows" id="p-rows"></dl>
+      <div class="buttons">
+        <button class="btn icon" id="prev" title="Предыдущий клип" aria-label="Предыдущий клип"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg></button>
+        <button class="btn icon" id="next" title="Следующий клип" aria-label="Следующий клип"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
+        <span class="spacer"></span>
+        <a class="btn small outline" id="p-source" title="Открыть запись, из которой нарезан клип">В записи</a>
+      </div>
+      <div class="buttons" style="margin-top:0">
+        <button class="btn small" id="rename" title="Дать клипу своё имя (файл переименуется)"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L5 14H2v-3z"/></svg>Переименовать</button>
+        <button class="btn small danger" id="delete" title="Удалить файл клипа насовсем"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>Удалить</button>
+      </div>
+    </aside>
   </section>
-  <div class="toolbar" id="toolbar"></div>
+
   <div id="grid"><div class="empty">загрузка…</div></div>
 </main>
-<div id="toast"></div>
+<div id="toast" class="notice error" hidden></div>
 
 <script>
 "use strict";
@@ -134,6 +164,10 @@ const SORTS = {
   new: ["Сначала новые", (a, b) => b.recorded_at.localeCompare(a.recorded_at)],
   old: ["Сначала старые", (a, b) => a.recorded_at.localeCompare(b.recorded_at)],
 };
+const ICON = {
+  edit: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L5 14H2v-3z"/></svg>',
+  trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>',
+};
 
 function plural(n, [one, few, many]) {
   const d = n % 10, h = n % 100;
@@ -147,9 +181,9 @@ function fmt(t) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + " ГБ" : Math.round(n / 1e6) + " МБ";
-function when(iso) {
+function when(iso, sep = " ") {
   const d = new Date(iso);
-  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) + " " +
+  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(/\.$/, "") + sep +
          d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
 function title(c) {
@@ -159,34 +193,48 @@ function title(c) {
   const parts = ORDER.filter((x) => c.counts[x]).map((x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`);
   return parts.join(" + ") || "клип";
 }
-function counts(c) {
-  return ORDER.filter((x) => c.counts[x])
-    .map((x) => `<span class="dot ${x}"></span>${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`).join(" ");
+const countText = (c, x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`;
+const eventsLine = (c) => ORDER.filter((x) => c.counts[x]).map((x) => countText(c, x)).join(" · ");
+// The badge takes the colour of the clip's main kind: kills, else the more of assists / revives.
+function mainKind(c) {
+  const n = (k) => c.counts[k] || 0;
+  if (n("elimination") || !(n("assist") || n("revive"))) return "elimination";
+  return n("revive") > n("assist") ? "revive" : "assist";
 }
+const badgeClass = (c) => ({ elimination: "", assist: "assist", revive: "revive" })[mainKind(c)];
 function toast(msg) {
-  const el = $("toast"); el.textContent = msg; el.style.display = "block";
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 5000);
+  const el = $("toast"); el.textContent = msg; el.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.hidden = true), 5000);
 }
 const clipUrl = (c) => `/clipfile?c=${encodeURIComponent(c.file)}`;
 const firstEvent = (c) => (c.events.length ? c.events[0].t : c.duration_s / 2);
+const haystack = (c) => [title(c), when(c.recorded_at), c.recorded_at, c.file, c.source].join(" ").toLowerCase();
 
-let all = [], shown = [], filter = "all", sort = "best", current = -1;
+let all = [], shown = [], filter = "all", sort = "best", query = "", current = -1, first = true;
 const params = new URLSearchParams(location.search);
 if (params.get("filter") && FILTERS.some(([k]) => k === params.get("filter"))) filter = params.get("filter");
 if (params.get("sort") in SORTS) sort = params.get("sort");
+query = params.get("q") || "";
 
-function toolbar() {
-  const chips = FILTERS.map(([key, label, test]) =>
-    `<button class="chip ${key === filter ? "on" : ""}" data-filter="${key}">${label}<span class="n">${all.filter(test).length}</span></button>`).join("");
-  const options = Object.entries(SORTS).map(([key, [label]]) =>
-    `<option value="${key}" ${key === sort ? "selected" : ""}>${label}</option>`).join("");
-  $("toolbar").innerHTML = chips + `<select id="sort">${options}</select>`;
-  $("sort").onchange = (ev) => { sort = ev.target.value; remember(); render(); };
+$("sort").innerHTML = Object.entries(SORTS).map(([key, [label]]) =>
+  `<option value="${key}">${label}</option>`).join("");
+$("sort").value = sort;
+$("sort").onchange = (ev) => { sort = ev.target.value; remember(); render(); };
+$("search").value = query;
+$("search").addEventListener("input", (ev) => {
+  clearTimeout(render.timer);
+  render.timer = setTimeout(() => { query = ev.target.value; remember(); render(); }, 200);
+});
+
+function chips() {
+  $("chips").innerHTML = FILTERS.map(([key, label, test]) =>
+    `<button class="chip ${key === filter ? "on" : ""}" data-filter="${key}" aria-pressed="${key === filter}">${label}<span class="n">${all.filter(test).length}</span></button>`).join("");
 }
 function remember() {
   const q = new URLSearchParams();
   if (filter !== "all") q.set("filter", filter);
   if (sort !== "best") q.set("sort", sort);
+  if (query.trim()) q.set("q", query.trim());
   history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : ""));
 }
 
@@ -204,59 +252,74 @@ const seen = new IntersectionObserver((entries) => {
 function render() {
   const test = FILTERS.find(([k]) => k === filter)[2];
   const keep = all[current];
-  shown = all.filter(test).sort(SORTS[sort][1]);
-  toolbar();
+  const q = query.trim().toLowerCase();
+  shown = all.filter((c) => test(c) && (!q || haystack(c).includes(q))).sort(SORTS[sort][1]);
+  chips();
   const grid = $("grid");
+  seen.disconnect();
   if (!shown.length) {
     grid.innerHTML = `<div class="empty">${all.length ? "Нет клипов под этот фильтр." :
       "Клипов пока нет. Их нарезают на странице «Записи» (кнопка «Нарезать» у размеченных записей) или сессионный режим после игры."}</div>`;
     return;
   }
   grid.innerHTML = shown.map((c, i) => `
-    <div class="card ${c === keep ? "sel" : ""}" data-i="${i}">
-      <div class="shot"><video muted playsinline data-src="${clipUrl(c)}#t=${firstEvent(c) + 0.6}"></video>
-        <span class="pts">${c.score}</span><span class="dur">${fmt(c.duration_s)}</span>
-        <span class="acts"><button data-act="rename" title="Переименовать">✎</button><button data-act="delete" class="bad" title="Удалить">🗑</button></span></div>
-      <div class="meta"><div class="what">${esc(title(c))}</div>
-        <div class="sub">${counts(c)}</div>
-        <div class="sub">${when(c.recorded_at)} · ${esc(c.source)}</div></div>
+    <div class="card ${c === keep ? "sel" : ""}" data-i="${i}" tabindex="0" title="${esc(c.name)}">
+      <div class="thumb"><video muted playsinline preload="none" data-src="${clipUrl(c)}#t=${firstEvent(c) + 0.6}"></video>
+        <span class="score-badge ${badgeClass(c)}">${c.score}</span><span class="dur">${fmt(c.duration_s)}</span>
+        <span class="acts"><button class="act" data-act="rename" title="Переименовать" aria-label="Переименовать">${ICON.edit}</button><button class="act bad" data-act="delete" title="Удалить" aria-label="Удалить">${ICON.trash}</button></span></div>
+      <div class="meta"><span class="what">${esc(title(c))}</span>
+        <span class="evs">${eventsLine(c) || "&nbsp;"}</span>
+        <span class="at">${when(c.recorded_at)}</span></div>
     </div>`).join("");
   grid.querySelectorAll(".card").forEach((el) => seen.observe(el));
   current = keep ? all.indexOf(keep) : -1;
 }
 
-function open(i, play = true) {
+function open(i, play = true, scroll = true) {
   if (i < 0 || i >= shown.length) return;
   const c = shown[i];
   current = all.indexOf(c);
   const v = $("video");
   v.src = clipUrl(c);
   if (play) v.play().catch(() => {});
-  $("player").classList.add("on");
+  $("player").hidden = false;
+  const badge = $("p-score");
+  badge.className = `score-badge big ${badgeClass(c)}`;
+  badge.textContent = c.score;
+  badge.title = `${c.score} ${plural(c.score, ["очко", "очка", "очков"])}`;
   $("p-title").textContent = title(c);
-  $("p-score").textContent = `${c.score} ${plural(c.score, ["очко", "очка", "очков"])}`;
-  $("p-events").innerHTML = c.events.map((e) =>
-    `<button class="ev ${e.kind}" data-t="${e.t}" title="перейти">${FORMS[e.kind]?.[0] || e.kind} ${fmt(e.t)}</button>`).join("");
+  $("p-when").textContent = `${when(c.recorded_at, " · ")} · ${fmt(c.duration_s)}`;
+  $("p-tags").innerHTML = ORDER.filter((x) => c.counts[x])
+    .map((x) => `<span class="tag ${x}">${countText(c, x)}</span>`).join("");
   $("p-rows").innerHTML = `
-    <span>записан</span><span>${when(c.recorded_at)}</span>
-    <span>длина</span><span>${fmt(c.duration_s)} · ${size(c.size)}</span>
-    <span>запись</span><span>${esc(c.source)}, с ${fmt(c.source_start_s)}</span>
-    <span>файл</span><span class="file">${esc(c.file)}</span>`;
+    <dt>Запись</dt><dd class="mono">${esc(c.source)}, с ${fmt(c.source_start_s)}</dd>
+    <dt>Файл</dt><dd class="mono">${esc(c.file)}</dd>
+    <dt>Размер</dt><dd class="mono">${size(c.size)}</dd>`;
+  // Event times are from the clip's start: a mark at each, along the clip's length.
+  const length = c.duration_s || 1;
+  $("p-marks").innerHTML = c.events.map((e) => {
+    const at = Math.min(100, Math.max(0, (e.t / length) * 100)).toFixed(2);
+    const label = `${FORMS[e.kind]?.[0] || e.kind} ${fmt(e.t)}`;
+    return `<button class="mark ${esc(e.kind)}" style="left:${at}%" data-t="${e.t}" title="${label}" aria-label="Перейти: ${label}"></button>`;
+  }).join("");
+  $("timeline").hidden = !c.events.length;
+  $("legend-kinds").hidden = !c.events.length;
+  $("p-fill").style.width = "0";
   const src = $("p-source");
   if (c.source_key) {
     src.href = `/rec?r=${encodeURIComponent(c.source_key)}&t=${(c.source_start_s + firstEvent(c)).toFixed(1)}`;
-    src.style.display = "";
-  } else src.style.display = "none";
+    src.hidden = false;
+  } else src.hidden = true;
   $("prev").disabled = i === 0;
   $("next").disabled = i === shown.length - 1;
   document.querySelectorAll(".card.sel").forEach((el) => el.classList.remove("sel"));
   const card = $("grid").querySelector(`.card[data-i="${i}"]`);
   card?.classList.add("sel");
-  $("player").scrollIntoView({ block: "nearest" });
+  if (scroll) $("player").scrollIntoView({ block: "nearest" });
 }
 const index = () => shown.indexOf(all[current]);
 
-$("toolbar").addEventListener("click", (ev) => {
+$("chips").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-filter]");
   if (!b) return;
   filter = b.dataset.filter; remember(); render();
@@ -270,12 +333,28 @@ $("grid").addEventListener("click", (ev) => {
   else if (act?.dataset.act === "delete") deleteClip(c);
   else open(Number(card.dataset.i));
 });
-$("p-events").addEventListener("click", (ev) => {
-  const b = ev.target.closest("[data-t]");
-  if (!b) return;
+$("grid").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter" || !ev.target.classList.contains("card")) return;
+  open(Number(ev.target.dataset.i)); ev.preventDefault();
+});
+$("timeline").addEventListener("click", (ev) => {
+  const c = all[current];
+  if (!c) return;
   const v = $("video");
-  v.currentTime = Math.max(0, Number(b.dataset.t) - 2);
+  const mark = ev.target.closest("[data-t]");
+  let t;
+  if (mark) t = Number(mark.dataset.t) - 2;
+  else {
+    const r = $("timeline").getBoundingClientRect();
+    t = ((ev.clientX - r.left) / r.width) * (v.duration || c.duration_s);
+  }
+  v.currentTime = Math.max(0, t);
   v.play().catch(() => {});
+});
+$("video").addEventListener("timeupdate", () => {
+  const v = $("video"), c = all[current];
+  const length = v.duration || c?.duration_s;
+  $("p-fill").style.width = length ? `${Math.min(100, (v.currentTime / length) * 100)}%` : "0";
 });
 async function api(method, url, body) {
   const res = await fetch(url, {
@@ -298,12 +377,13 @@ async function deleteClip(c) {
   const i = shown.indexOf(c), playing = await letGo(c);
   try { await api("DELETE", `/api/clip?c=${encodeURIComponent(c.file)}`); }
   catch (e) { toast(e.message); if (playing) open(i, false); return; }
+  const keep = all[current];
   all.splice(all.indexOf(c), 1);
-  if (playing) current = -1;
+  current = playing ? -1 : all.indexOf(keep);
   render();
   if (playing) {
     if (shown.length) open(Math.min(i, shown.length - 1), false);
-    else $("player").classList.remove("on");
+    else $("player").hidden = true;
   }
   load();
 }
@@ -330,11 +410,11 @@ document.addEventListener("keydown", (ev) => {
   const v = $("video");
   if (ev.key === "ArrowRight") { open(Math.min(shown.length - 1, index() + 1)); ev.preventDefault(); }
   else if (ev.key === "ArrowLeft") { open(Math.max(0, index() - 1)); ev.preventDefault(); }
-  else if (ev.code === "Space" && $("player").classList.contains("on")) {
-    if (ev.target === v) return;  // the player handles its own space
+  else if (ev.code === "Space" && !$("player").hidden) {
+    if (ev.target === v || ev.target.closest("button, a")) return;  // they handle their own space
     v.paused ? v.play().catch(() => {}) : v.pause(); ev.preventDefault();
   } else if (ev.key === "Escape") {
-    v.pause(); v.removeAttribute("src"); v.load(); $("player").classList.remove("on");
+    v.pause(); v.removeAttribute("src"); v.load(); $("player").hidden = true;
     document.querySelectorAll(".card.sel").forEach((el) => el.classList.remove("sel"));
     current = -1;
   }
@@ -349,6 +429,8 @@ async function load() {
     all = data.clips;
     $("summary").textContent = data.dir ? `${data.dir} · ${all.length} ${plural(all.length, ["клип", "клипа", "клипов"])} · ${size(data.total_size)}` : "";
     render();
+    if (first && shown.length) open(0, false, false);  // the first clip waits in the player
+    first = false;
   } catch (e) { toast(e.message); }
 }
 load();

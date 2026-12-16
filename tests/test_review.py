@@ -294,6 +294,9 @@ def test_pages_and_library(server: tuple[int, Path]) -> None:
     status, headers, script = call(port, "GET", "/nav.js")
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
     assert b"/records" in script and b"/logo.svg" in script
+    status, headers, sheet = call(port, "GET", "/theme.css")
+    assert status == 200 and headers["Content-Type"].startswith("text/css")
+    assert b"--accent" in sheet and b"googleapis" not in sheet  # nothing from the web
     for path in ("/logo.svg", "/favicon.svg"):
         status, headers, logo = call(port, "GET", path)
         assert status == 200 and headers["Content-Type"] == "image/svg+xml"
