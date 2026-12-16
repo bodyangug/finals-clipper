@@ -185,6 +185,34 @@ class StatusApp:
             raise ValueError(str(exc)) from None
         return autostart.is_enabled()
 
+    def make_report(self, *, reveal: bool = False) -> Path:
+        """The problem report zip (next to the log), shown in Explorer when `reveal`."""
+        import contextlib
+        import os
+
+        from finals_clipper import report, share
+
+        config = self.config
+        log_file = (
+            config.session.log_file if config else self.config_path.parent / "logs/session.log"
+        )
+        logs = sorted(log_file.parent.glob(log_file.name + "*"))
+        names = {self._password_env(), "OBS_WS_PASSWORD"}
+        exe = config.obs.process.exe if config else None
+        path = report.build(
+            log_file.parent,
+            config_path=self.config_path,
+            logs=logs,
+            status=self.status_payload,
+            obs_setup=self.obs_setup_state,
+            secrets=[os.environ.get(n, "") for n in names],
+            machine=lambda: report.machine_info(exe),
+        )
+        if reveal:
+            with contextlib.suppress(share.ShareError, OSError):  # the page says where it is
+                share.reveal(path)
+        return path
+
     def request_restart(self) -> None:
         if not self.can_restart:
             raise ValueError(

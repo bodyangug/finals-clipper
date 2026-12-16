@@ -186,6 +186,15 @@ def test_settings_over_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         _, form = _call(port, "GET", "/api/settings")
         assert "pw" not in json.dumps(form["obs_password"])  # never sent back
 
+        from finals_clipper import report, share
+
+        shown: list[Path] = []
+        monkeypatch.setattr(share, "reveal", shown.append)
+        monkeypatch.setattr(report, "machine_info", lambda exe=None: {"gpu": "test"})
+        status, made = _call(port, "POST", "/api/report", {})
+        assert status == 200 and shown == [Path(made["report"])]
+        assert Path(made["report"]).parent == path.parent / "logs"
+
         status, err = _call(port, "POST", "/api/restart", {})
         assert status == 400 and not app.quit.is_set()
         app.can_restart = True

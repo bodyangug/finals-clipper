@@ -107,6 +107,7 @@ def run_tray(
     clip_dir: Callable[[], Path | None],
     quit: threading.Event | None = None,
     developer: Callable[[], bool] = lambda: False,
+    report: Callable[[], Path] | None = None,
 ) -> None:
     """Show the icon until Quit (or `quit` is set); `base` is the app's local address."""
     import pystray
@@ -127,6 +128,15 @@ def run_tray(
             log.warning("starting with Windows: %s", exc)
             icon.notify(str(exc), TITLE)
 
+    def make_report(icon: Any) -> None:
+        if report is None:
+            return
+        try:
+            report()  # shown in Explorer
+        except Exception as exc:
+            log.exception("tray: no problem report")
+            icon.notify(f"Отчёт не собран: {exc}", TITLE)
+
     menu = pystray.Menu(
         pystray.MenuItem("Открыть", lambda: webbrowser.open(base + "/"), default=True),
         pystray.MenuItem(
@@ -135,6 +145,7 @@ def run_tray(
         pystray.MenuItem("Клипы", lambda: webbrowser.open(base + "/clips")),
         pystray.MenuItem("Папка клипов", lambda: open_folder(clip_dir())),
         pystray.MenuItem("Настройки", lambda: webbrowser.open(base + "/settings")),
+        pystray.MenuItem("Сообщить о проблеме", make_report, visible=report is not None),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
             "Запускать с Windows", toggle_autostart, checked=lambda item: autostart.is_enabled()

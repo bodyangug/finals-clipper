@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import threading
 from http import HTTPStatus
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -26,8 +27,6 @@ from finals_clipper.review.store import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from finals_clipper.review.library import Library
 
 MAX_BODY = 64 * 1024
@@ -261,6 +260,45 @@ class LibraryApp:
                 HTTPStatus.CONFLICT, f"не удалось удалить: {exc.strerror or exc}"
             ) from None
         return {"deleted": file}
+
+    def share_clip(self, file: str, action: str) -> dict[str, Any]:
+        """Show a clip in Explorer, put it on the clipboard, or make its Discord copy (which
+        then goes on the clipboard: Ctrl+V in Discord attaches it)."""
+        from finals_clipper import share
+
+        clip = self.clip_in_folder(file)
+        try:
+            if action == "reveal":
+                share.reveal(clip)
+                return {"path": str(clip)}
+            if action == "copy":
+                share.copy_file(clip)
+                return {"path": str(clip), "copied": True, "size": clip.stat().st_size}
+            if action == "discord":
+                folder = self.library.clip_dir() / share.DISCORD_FOLDER
+                made = share.for_discord(clip, folder)
+                copied = True
+                try:
+                    share.copy_file(made)
+                except (share.ShareError, OSError):
+                    copied = False
+                return {"path": str(made), "copied": copied, "size": made.stat().st_size}
+        except share.ShareError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+        except OSError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, f"не получилось: {exc.strerror or exc}") from None
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"unknown action {action!r}")
+
+    def reveal_file(self, path: str) -> dict[str, Any]:
+        """Explorer at a file this app made for sharing (a Discord copy)."""
+        from finals_clipper import share
+
+        out = self.library.clip_dir().resolve()
+        target = Path(path).resolve()
+        if not target.is_relative_to(out) or not target.is_file():
+            raise ApiError(HTTPStatus.NOT_FOUND, "no such file")
+        share.reveal(target)
+        return {"path": str(target)}
 
     def rename_clip(self, file: str, body: dict[str, Any]) -> dict[str, Any]:
         try:

@@ -1,0 +1,173 @@
+"""Sharing a clip: a copy small enough for Discord, the file in Explorer, the file on the
+clipboard (Ctrl+V in Discord or a chat then attaches it)."""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from finals_clipper.media import NO_WINDOW, MediaError, find_tool, probe
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
+
+    from finals_clipper.media import VideoInfo
+
+log = logging.getLogger(__name__)
+
+DISCORD_LIMIT = 10_000_000  # bytes: Discord's limit for an upload without Nitro
+DISCORD_TARGET = 9_300_000  # what the bitrate aims at: muxing and the rate control's slack
+AUDIO_KBPS = 96
+MIN_VIDEO_KBPS = 250  # below this a clip is mush: too long for 10 MB
+DISCORD_FOLDER = "Discord"
+# H.264 plays everywhere Discord does (AV1 and HEVC do not embed on every client).
+H264_ORDER = ("h264_nvenc", "h264_qsv", "h264_amf", "libx264")
+
+
+class ShareError(Exception):
+    """The clip cannot be shared that way; the message is for the player."""
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    height: int
+    fps: int
+    video_kbps: int
+
+
+def plan(info: VideoInfo, budget: int = DISCORD_TARGET) -> Plan:
+    """Size, frame rate and bitrate that fit `budget` bytes: lower bitrates get a smaller
+    picture, which then looks better than a big blurred one."""
+    duration = max(info.duration_s, 0.5)
+    total_kbps = budget * 8 / 1000 / duration
+    video = int(total_kbps - AUDIO_KBPS)
+    if video < MIN_VIDEO_KBPS:
+        raise ShareError(
+            f"клип {info.duration_s:.0f} с слишком длинный для 10 МБ: обрежьте его до ~60 с"
+        )
+    if video >= 4500:
+        height = 1080
+    elif video >= 2000:
+        height = 720
+    elif video >= 900:
+        height = 540
+    else:
+        height = 480
+    height = min(height, info.height)
+    fps = 60 if video >= 2000 and info.fps > 31 else 30
+    return Plan(height - height % 2, min(fps, round(info.fps) or fps), video)
+
+
+def video_args(encoder: str, kbps: int) -> list[str]:
+    """Constant-bitrate H.264 args: the file's size is what matters here."""
+    rate = ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]
+    if encoder == "h264_nvenc":
+        return ["-c:v", encoder, "-preset", "p5", "-rc", "cbr", *rate]
+    if encoder == "h264_qsv":
+        return ["-c:v", encoder, "-preset", "medium", *rate]
+    if encoder == "h264_amf":
+        return ["-c:v", encoder, "-rc", "cbr", *rate]
+    return ["-c:v", "libx264", "-preset", "veryfast", *rate]
+
+
+def _run(args: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(args, capture_output=True, check=False, creationflags=NO_WINDOW)
+
+
+@functools.cache
+def h264_encoder(ffmpeg: str) -> str:
+    """The first H.264 encoder this machine's ffmpeg and GPU can run."""
+    for encoder in H264_ORDER:
+        args = [
+            ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=black:s=1280x720:r=30", "-frames:v", "5",
+            *video_args(encoder, 2000), "-f", "null", "-",
+        ]  # fmt: skip
+        try:
+            if _run(args).returncode == 0:
+                return encoder
+        except OSError:
+            break
+    return "libx264"
+
+
+def discord_args(ffmpeg: str, src: Path, dst: Path, p: Plan, encoder: str) -> list[str]:
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", f"scale=-2:{p.height},fps={p.fps}", "-pix_fmt", "yuv420p",
+        *video_args(encoder, p.video_kbps),
+        "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ac", "2",
+        "-movflags", "+faststart", str(dst),
+    ]  # fmt: skip
+
+
+def for_discord(
+    clip: Path,
+    folder: Path,
+    *,
+    ffmpeg: str | None = None,
+    ffprobe: str | None = None,
+    run: Callable[[Sequence[str]], subprocess.CompletedProcess[bytes]] = _run,
+    encoder: str | None = None,
+) -> Path:
+    """A copy of `clip` under 10 MB in `folder` (made once: a fresh copy is reused)."""
+    dst = folder / f"{clip.stem}.mp4"
+    fresh = dst.is_file() and dst.stat().st_mtime >= clip.stat().st_mtime
+    if fresh and dst.stat().st_size <= DISCORD_LIMIT:
+        return dst
+    try:
+        info = probe(clip, ffprobe=ffprobe, measure_cut_off=False)
+    except MediaError as exc:
+        raise ShareError(f"не удалось прочитать клип: {exc}") from None
+    small = clip.stat().st_size <= DISCORD_TARGET and clip.suffix.lower() == ".mp4"
+    if small and info.codec == "h264":
+        return clip  # already small and playable: shared as it is
+    exe = ffmpeg or find_tool("ffmpeg")
+    folder.mkdir(parents=True, exist_ok=True)
+    enc = encoder or h264_encoder(exe)
+    part = dst.with_name(dst.stem + ".part.mp4")
+    budget = DISCORD_TARGET
+    for _ in range(3):  # the rate control may overshoot: aim lower and again
+        p = plan(info, budget)
+        done = run(discord_args(exe, clip, part, p, enc))
+        if done.returncode != 0:
+            part.unlink(missing_ok=True)
+            message = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise ShareError("ffmpeg: " + (message[-1] if message else "ошибка сжатия"))
+        size = part.stat().st_size
+        if size <= DISCORD_LIMIT:
+            part.replace(dst)
+            log.info("for Discord: %s (%.1f MB, %s, %s)", dst, size / 1e6, enc, p)
+            return dst
+        budget = int(budget * DISCORD_TARGET / size * 0.95)
+    part.unlink(missing_ok=True)
+    raise ShareError("не удалось уложить клип в 10 МБ")
+
+
+def reveal(path: Path) -> None:
+    """Explorer with the file selected."""
+    if sys.platform != "win32":
+        raise ShareError("только в Windows")
+    # explorer's /select wants the path quoted after the comma: one string, as it is.
+    subprocess.Popen(f'explorer /select,"{path}"')
+
+
+def copy_file(path: Path) -> None:
+    """The file on the clipboard, as Explorer's Copy does: Ctrl+V attaches it."""
+    if sys.platform != "win32":
+        raise ShareError("только в Windows")
+    env = dict(os.environ, FC_SHARE_FILE=str(path))
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+         "Set-Clipboard -LiteralPath $env:FC_SHARE_FILE"],
+        capture_output=True, check=False, creationflags=NO_WINDOW, env=env,
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise ShareError("не удалось скопировать файл в буфер обмена")

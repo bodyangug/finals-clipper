@@ -629,3 +629,6 @@ def test_renaming_a_recording_over_http(server: tuple[int, Path]) -> None:
     rec = call_json(port, "GET", "/api/rec?r=" + quote(done["key"]))
     assert rec["name"] == "Финал.mkv" and "elimination" in rec["sessions"]
     assert call(port, "POST", "/api/clip/rename?c=x.mp4", {"name": "y"})[0] == 404
+    assert call(port, "POST", "/api/clip/share?c=x.mp4&do=copy", {})[0] == 404
+    assert call(port, "POST", "/api/clip/share?c=x.mp4", {})[0] == 400  # no action
+    assert call(port, "POST", "/api/reveal", {"path": "C:/Windows/notepad.exe"})[0] == 404

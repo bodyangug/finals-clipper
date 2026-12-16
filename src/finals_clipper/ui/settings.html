@@ -169,6 +169,15 @@
       </div>
       <div class="field">
         <div class="info">
+          <span class="name">Сообщить о проблеме</span>
+          <span class="help" id="report-help">Собирает в один zip журнал, настройки, проверки
+            и сведения о компьютере (Windows, экран, видеокарта, OBS). Паролей там нет. Пришлите
+            файл разработчику.</span>
+        </div>
+        <div class="ctl"><button class="btn" id="report">Собрать отчёт</button></div>
+      </div>
+      <div class="field">
+        <div class="info">
           <span class="name">Мастер настройки</span>
           <span class="help">Три шага первого запуска: клипы и клавиша, OBS, готово.</span>
         </div>
@@ -602,6 +611,14 @@ $("restart").onclick = async () => {
 window.addEventListener("beforeunload", (e) => {
   if (Object.keys(changes()).length) { e.preventDefault(); e.returnValue = ""; }
 });
+$("report").onclick = async () => {
+  $("report").disabled = true;
+  try {
+    const { report } = await api("/api/report", {});
+    say("Отчёт собран, папка открыта: " + report, "ok");
+  } catch (e) { say("Отчёт не собран: " + e.message, "error"); }
+  finally { $("report").disabled = false; }
+};
 load();
 </script>
 </body>

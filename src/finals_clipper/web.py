@@ -209,6 +209,9 @@ def make_handler(
                 elif path == "/api/settings/autostart":
                     self._json({"autostart": status.set_autostart(bool(body.get("on")))})
                     return
+                elif path == "/api/report":
+                    self._json({"report": str(status.make_report(reveal=True))})
+                    return
                 elif path == "/api/restart":
                     status.request_restart()
                     self._json({"restarting": True})
@@ -221,7 +224,7 @@ def make_handler(
 
         def _post(self, path: str, q: dict[str, str]) -> None:
             body = self._body()
-            if path.startswith(("/api/settings", "/api/restart")):
+            if path.startswith(("/api/settings", "/api/restart", "/api/report")):
                 self._settings_post(path, body)
                 return
             if path in ("/api/scan", "/api/repair", "/api/clips"):
@@ -238,6 +241,10 @@ def make_handler(
                 self._json(review.add_missed(body))
             elif path == "/api/clip/rename":
                 self._json(app.rename_clip(self._arg(q, "c"), body))
+            elif path == "/api/clip/share":
+                self._json(app.share_clip(self._arg(q, "c"), self._arg(q, "do")))
+            elif path == "/api/reveal":
+                self._json(app.reveal_file(str(body.get("path") or "")))
             elif path == "/api/rec/rename":
                 self._json(app.rename_recording(self._arg(q, "r"), body))
             else:

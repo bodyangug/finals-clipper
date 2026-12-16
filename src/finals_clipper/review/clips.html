@@ -131,6 +131,11 @@
         <a class="btn small outline" id="p-source" title="Открыть запись, из которой нарезан клип">В записи</a>
       </div>
       <div class="buttons" style="margin-top:0">
+        <button class="btn small primary" id="discord" title="Копия до 10 МБ в папке Discord, сразу в буфере обмена: Ctrl+V в Discord прикрепит её"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M3 12.5h10"/></svg>Для Discord</button>
+        <button class="btn small" id="copy" title="Файл клипа в буфер обмена: Ctrl+V в чате или папке"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V3.5A1 1 0 0 1 4 2.5h6.5"/></svg>Копировать</button>
+        <button class="btn small" id="reveal" title="Открыть папку с клипом в проводнике"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>В папке</button>
+      </div>
+      <div class="buttons" style="margin-top:0">
         <button class="btn small" id="rename" title="Дать клипу своё имя (файл переименуется)"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L5 14H2v-3z"/></svg>Переименовать</button>
         <button class="btn small danger" id="delete" title="Удалить файл клипа насовсем"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>Удалить</button>
       </div>
@@ -205,8 +210,8 @@ function mainKind(c) {
   return n("revive") > n("assist") ? "revive" : "assist";
 }
 const badgeClass = (c) => ({ elimination: "", assist: "assist", revive: "revive" })[mainKind(c)];
-function toast(msg) {
-  const el = $("toast"); el.textContent = msg; el.hidden = false;
+function toast(msg, kind = "error") {
+  const el = $("toast"); el.textContent = msg; el.hidden = false; el.className = `notice ${kind}`;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.hidden = true), 5000);
 }
 const clipUrl = (c) => `/clipfile?c=${encodeURIComponent(c.file)}`;
@@ -403,6 +408,23 @@ async function renameClip(c) {
   render();
   if (playing) open(shown.indexOf(c), false);
 }
+const mb = (n) => (n / 1e6).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " МБ";
+async function share(action) {
+  const c = all[current];
+  if (!c) return;
+  const btn = $(action), label = btn.innerHTML;
+  btn.disabled = true;
+  if (action === "discord") btn.lastChild.textContent = "Сжимаю…";
+  try {
+    const done = await api("POST", `/api/clip/share?c=${encodeURIComponent(c.file)}&do=${action}`);
+    if (action === "discord")
+      toast(done.copied ? `Готово, ${mb(done.size)}, в буфере обмена: Ctrl+V в Discord.`
+                        : `Готово, ${mb(done.size)}: ${done.path}`, "ok");
+    else if (action === "copy") toast("Файл в буфере обмена: Ctrl+V в чате или папке.", "ok");
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; btn.innerHTML = label; }
+}
+for (const action of ["discord", "copy", "reveal"]) $(action).onclick = () => share(action);
 $("rename").onclick = () => renameClip(all[current]);
 $("delete").onclick = () => deleteClip(all[current]);
 $("prev").onclick = () => open(index() - 1);

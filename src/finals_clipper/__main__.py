@@ -528,6 +528,7 @@ def cmd_tray(args: argparse.Namespace) -> int:
                 clip_dir=status.output_dir,
                 quit=status.quit,
                 developer=lambda: status.developer,
+                report=lambda: status.make_report(reveal=True),
             )
         except Exception:
             logging.getLogger("finals_clipper").exception("the tray icon failed")
