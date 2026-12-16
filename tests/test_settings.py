@@ -173,6 +173,10 @@ def test_settings_over_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         assert status == 200 and load_config(path).clip.post_roll_s == 5
         assert app.config is not None and app.config.clip.post_roll_s == 5  # re-read at once
 
+        caption = {"clip.share_caption": " "}  # empty: no caption, not a mistake
+        status, _ = _call(port, "POST", "/api/settings", {"changes": caption})
+        assert status == 200 and load_config(path).clip.share_caption == ""
+
         status, err = _call(port, "POST", "/api/settings", {"changes": {"clip.encode.cq": 0}})
         assert status == 400 and "не меньше 1" in err["error"]
 

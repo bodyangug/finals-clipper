@@ -267,19 +267,20 @@ class LibraryApp:
         from finals_clipper import share
 
         clip = self.clip_in_folder(file)
+        caption = self.library.share_caption()
         try:
             if action == "reveal":
                 share.reveal(clip)
                 return {"path": str(clip)}
             if action == "copy":
-                share.copy_file(clip)
+                share.copy_file(clip, caption)
                 return {"path": str(clip), "copied": True, "size": clip.stat().st_size}
             if action == "discord":
                 folder = self.library.clip_dir() / share.DISCORD_FOLDER
                 made = share.for_discord(clip, folder)
                 copied = True
                 try:
-                    share.copy_file(made)
+                    share.copy_file(made, caption)
                 except (share.ShareError, OSError):
                     copied = False
                 return {"path": str(made), "copied": copied, "size": made.stat().st_size}

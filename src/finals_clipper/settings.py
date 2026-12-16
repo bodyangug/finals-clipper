@@ -39,6 +39,7 @@ class Setting:
     minimum: float | None = None
     maximum: float | None = None
     advanced: bool = False  # shown in developer mode only
+    allow_empty: bool = False  # text: "" is a value ("none"), not a mistake
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +118,14 @@ SECTIONS = (
                 "Живой режим: сколько видео до нажатия клавиши сохранения попадает в клип.",
                 minimum=1,
                 maximum=85,
+            ),
+            Setting(
+                "clip.share_caption",
+                "Подпись к клипу при копировании",
+                "text",
+                "Кнопки «Для Discord» и «Копировать» кладут в буфер обмена вместе с файлом и "
+                "этот текст. Пусто — без подписи.",
+                allow_empty=True,
             ),
             Setting(
                 "clip.merge_gap_s",
@@ -358,7 +367,7 @@ def coerce(setting: Setting, value: Any) -> Any:
             if not isinstance(value, str):
                 raise SettingsError(f"{label}: ожидается текст")
             text = value.strip()
-            if not text:
+            if not text and not setting.allow_empty:
                 raise SettingsError(f"{label}: не может быть пустым")
             return text
         case "paths":

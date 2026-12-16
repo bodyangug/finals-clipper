@@ -159,14 +159,30 @@ def reveal(path: Path) -> None:
     subprocess.Popen(f'explorer /select,"{path}"')
 
 
-def copy_file(path: Path) -> None:
-    """The file on the clipboard, as Explorer's Copy does: Ctrl+V attaches it."""
+# One clipboard item with both: the file (what Explorer's Copy puts there) and plain text.
+# A chat that takes files attaches the clip; one that also takes text puts the caption in.
+# The PowerShell variables are read from the environment, so no path is pasted into code.
+_COPY_SCRIPT = """
+Add-Type -AssemblyName System.Windows.Forms
+$data = New-Object System.Windows.Forms.DataObject
+$files = New-Object System.Collections.Specialized.StringCollection
+[void]$files.Add($env:FC_SHARE_FILE)
+$data.SetFileDropList($files)
+if ($env:FC_SHARE_TEXT) {
+    $data.SetText($env:FC_SHARE_TEXT, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+}
+[System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+"""
+
+
+def copy_file(path: Path, caption: str = "") -> None:
+    """The file on the clipboard, as Explorer's Copy does (Ctrl+V attaches it), with
+    `caption` as its text."""
     if sys.platform != "win32":
         raise ShareError("только в Windows")
-    env = dict(os.environ, FC_SHARE_FILE=str(path))
+    env = dict(os.environ, FC_SHARE_FILE=str(path), FC_SHARE_TEXT=caption)
     done = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-         "Set-Clipboard -LiteralPath $env:FC_SHARE_FILE"],
+        ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", _COPY_SCRIPT],
         capture_output=True, check=False, creationflags=NO_WINDOW, env=env,
     )  # fmt: skip
     if done.returncode != 0:

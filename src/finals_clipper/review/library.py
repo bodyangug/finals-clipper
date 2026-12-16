@@ -374,6 +374,13 @@ class Library:
     def clip_dir(self) -> Path:
         return self.output_dir or self.config().clip.output_dir
 
+    def share_caption(self) -> str:
+        """What goes on the clipboard next to a shared clip ("": nothing)."""
+        try:
+            return self.config().clip.share_caption
+        except Exception:  # a broken config must not stop a copy
+            return ""
+
     def clips(self, path: Path) -> list[dict[str, Any]]:
         """Clips cut from this recording (by its sidecars' `source`), in recording order."""
         out = self.clip_dir()

@@ -153,6 +153,9 @@ class ClipConfig(_Model):
     live_chain_s: Seconds = 40.0
     # Live mode: a clip saved with the hotkey keeps this much video before the key press.
     hotkey_s: Annotated[float, Field(gt=0.0, le=85.0)] = 30.0
+    # Text put on the clipboard next to a shared clip's file (Discord pastes it with the
+    # message); "" for none.
+    share_caption: str = "Клип сделан с помощью Finals Clipper"  # noqa: RUF001
     encode: ClipEncode = Field(default_factory=ClipEncode)
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
