@@ -15,6 +15,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -22,7 +23,6 @@ from numpy.typing import NDArray
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
-    from pathlib import Path
 
 GrayFrame = NDArray[np.uint8]
 BgrImage = NDArray[np.uint8]
@@ -50,10 +50,21 @@ def _run(
 
 
 def find_tool(name: str) -> str:
+    """ffmpeg/ffprobe: on PATH, else next to the app (the exe's folder or its ffmpeg folder)."""
     path = shutil.which(name)
-    if path is None:
-        raise MediaError(f"{name} not found on PATH")
-    return path
+    if path is not None:
+        return path
+    from finals_clipper.paths import app_home, frozen
+
+    exe = f"{name}.exe" if sys.platform == "win32" else name
+    folders = [app_home() / "ffmpeg", app_home() / "ffmpeg" / "bin"]
+    if frozen():
+        here = Path(sys.executable).parent
+        folders = [here, here / "ffmpeg", here / "ffmpeg" / "bin", *folders]
+    for folder in folders:
+        if (folder / exe).is_file():
+            return str(folder / exe)
+    raise MediaError(f"{name} not found on PATH or next to the app")
 
 
 @dataclass(frozen=True, slots=True)

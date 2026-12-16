@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import tomllib
+from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from finals_clipper.events import EventType
+from finals_clipper.paths import bundled, default_clip_dir
 
 Fraction = Annotated[float, Field(ge=0.0, le=1.0)]
 Extent = Annotated[float, Field(gt=0.0, le=1.0)]
@@ -324,6 +326,22 @@ class AppConfig(_Model):
         return self
 
 
+def ensure_config(path: Path) -> bool:
+    """Write the app's default config to `path` if there is none; True if it did.
+
+    The clips go to the user's Videos folder; everything else is the tuned defaults.
+    """
+    if path.exists():
+        return False
+    text = resources.files("finals_clipper").joinpath("default_config.toml").read_text("utf-8")
+    clip_dir = default_clip_dir().as_posix()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".tmp")
+    part.write_text(text.replace("{clip_dir}", clip_dir), encoding="utf-8", newline="\n")
+    part.replace(path)
+    return True
+
+
 def load_config(path: Path) -> AppConfig:
     """Load and validate a config file.
 
@@ -354,8 +372,15 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
     def resolve(p: Path) -> Path:
         return p if p.is_absolute() else base / p
 
+    def asset(p: Path) -> Path:
+        """A template: next to the config if it is there, else the app's own copy."""
+        here = resolve(p)
+        if p.is_absolute() or here.exists():
+            return here
+        return bundled(p) or here
+
     detection = {
-        kind: rule.model_copy(update={"templates": [resolve(t) for t in rule.templates]})
+        kind: rule.model_copy(update={"templates": [asset(t) for t in rule.templates]})
         for kind, rule in config.detection.items()
     }
     clip = config.clip.model_copy(update={"output_dir": resolve(config.clip.output_dir)})
@@ -368,10 +393,10 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
     session = config.session.model_copy(
         update={
             "log_file": resolve(config.session.log_file),
-            "match_template": resolve(config.session.match_template),
+            "match_template": asset(config.session.match_template),
         }
     )
-    rows = {kind: resolve(p) for kind, p in config.player_state.own_row_templates.items()}
+    rows = {kind: asset(p) for kind, p in config.player_state.own_row_templates.items()}
     player_state = config.player_state.model_copy(update={"own_row_templates": rows})
     return config.model_copy(
         update={

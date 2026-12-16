@@ -20,8 +20,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from finals_clipper.config import AppConfig, ConfigError, Roi, load_config
+from finals_clipper.config import AppConfig, ConfigError, Roi, ensure_config, load_config
 from finals_clipper.events import EventType
+from finals_clipper.paths import default_config_path, frozen
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,8 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="finals-clipper", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    parser.add_argument("--config", type=Path, default=Path("config.toml"), help="config.toml")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="config.toml (default: the one in this folder when run from the project, "
+        "else %%APPDATA%%\\Finals Clipper\\config.toml, made on the first start)",
+    )
+    sub = parser.add_subparsers(dest="command")  # none: the tray app (the exe's double click)
 
     sub.add_parser("check", help="validate the config and print a summary")
 
@@ -131,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     comp.add_argument("--dry-run", action="store_true", help="count them, encode nothing")
 
     args = parser.parse_args(argv)
+    args.command = args.command or "tray"
+    args.first_run = False
+    if args.config is None:
+        args.config = default_config_path()
+        args.first_run = ensure_config(args.config)
     try:
         if args.command == "check":
             config = load_config(args.config)
@@ -379,7 +390,10 @@ def relaunch(*, windowless: bool, port: int = 0) -> None:
             flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             flags = subprocess.CREATE_NEW_CONSOLE
-    args = [str(exe), "-m", "finals_clipper", *sys.argv[1:]]
+    if frozen():  # the exe is the app; it has no console to begin with
+        args = [str(exe), *sys.argv[1:]]
+    else:
+        args = [str(exe), "-m", "finals_clipper", *sys.argv[1:]]
     subprocess.Popen(args, cwd=Path.cwd(), env=env, creationflags=flags, close_fds=True)
 
 
@@ -518,7 +532,16 @@ def cmd_tray(args: argparse.Namespace) -> int:
             logging.getLogger("finals_clipper").exception("the tray icon failed")
             raise
 
-    return run_app(config_path, config, open_browser=False, foreground=tray, restartable=True)
+    # The first start shows the settings: the config was just made from the defaults.
+    first = bool(getattr(args, "first_run", False))
+    return run_app(
+        config_path,
+        config,
+        open_browser=first,
+        open_path="/settings" if first else "/",
+        foreground=tray,
+        restartable=True,
+    )
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:

@@ -46,6 +46,9 @@ def shortcut_path(folder: Path | None = None) -> Path:
 
 def launch_command(config_path: Path) -> tuple[Path, list[str], Path]:
     """`(program, arguments, working folder)` that start the app in the tray."""
+    if getattr(sys, "frozen", False):  # the built exe: no Python to name
+        exe = Path(sys.executable)
+        return exe, ["--config", str(config_path.resolve()), "tray"], config_path.resolve().parent
     python = Path(sys.executable)
     windowless = python.with_name("pythonw.exe")
     program = windowless if windowless.is_file() else python

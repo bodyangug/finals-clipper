@@ -29,3 +29,4 @@ logs/
 # Templates cut during calibration are small and versioned on purpose (templates/*.png).
 config.toml.bak
 config.toml.tmp
+packaging/icon.ico
