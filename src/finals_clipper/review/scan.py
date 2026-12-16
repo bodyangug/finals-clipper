@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from finals_clipper.detectors.template import TemplateDetector, size_factor
+from finals_clipper.detectors.template import TemplateDetector, size_factor, work_shrink
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.media import PixelRegion, probe, read_roi_frames
@@ -184,8 +184,9 @@ def scan_video(
     info = probe(video)
     region = PixelRegion(*options.roi.to_pixels(info.width, info.height))
     factor = size_factor(info.height, options.template_resolution)
+    shrink = work_shrink(factor)
     detector = TemplateDetector.from_files(
-        list(options.templates), [s * factor for s in options.scales]
+        list(options.templates), [s * factor * shrink for s in options.scales], shrink=shrink
     )
     detector.check_fits(region.width, region.height)
     frames = read_roi_frames(video, region, fps=options.fps, hwaccel=options.hwaccel, info=info)

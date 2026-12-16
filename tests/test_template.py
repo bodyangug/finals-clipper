@@ -9,8 +9,10 @@ import pytest
 from finals_clipper.detectors.template import (
     TemplateDetector,
     TemplateError,
+    detector_for,
     read_gray,
     size_factor,
+    work_shrink,
 )
 
 
@@ -102,6 +104,30 @@ def test_size_factor_follows_the_screen_height() -> None:
     assert size_factor(1080, (2560, 1440)) == 0.75
     assert size_factor(1440, (2560, 1440)) == 1.0
     assert size_factor(1080, None) == 1.0
+
+
+def test_frames_above_the_templates_screen_are_matched_at_its_size(tmp_path: Path) -> None:
+    assert work_shrink(1.5) == pytest.approx(2 / 3)  # 4K against 1440p templates
+    assert work_shrink(0.75) == work_shrink(1.0) == 1.0  # 1080p and 1440p as they are
+    path = tmp_path / "popup.png"
+    ok, data = cv2.imencode(".png", popup())
+    assert ok
+    data.tofile(path)
+    from finals_clipper.config import DetectionConfig
+
+    rule = DetectionConfig(templates=[path], scales=[1.0], threshold=0.82, uncertain_low=0.7)
+    big = detector_for(rule, 2160, (2560, 1440))
+    assert big.shrink == pytest.approx(2 / 3) and big.max_size == (200, 60)  # templates as cut
+    big.check_fits(300, 90)  # a 4K ROI is matched 2/3 the size
+    with pytest.raises(TemplateError, match="larger than the ROI"):
+        big.check_fits(290, 90)
+    frame = np.asarray(cv2.resize(scene(True), (600, 300), interpolation=cv2.INTER_CUBIC), np.uint8)
+    assert big.score(frame) > 0.95
+    assert big.score(np.asarray(cv2.resize(scene(False), (600, 300)), np.uint8)) < 0.4  # 1.5x
+    small = detector_for(rule, 1080, (2560, 1440))
+    assert small.shrink == 1.0 and small.max_size == (150, 45)  # templates made smaller
+    with pytest.raises(TemplateError, match="shrink"):
+        TemplateDetector([popup()], shrink=1.5)
 
 
 def test_coarse_to_fine_gives_the_full_size_score_wherever_it_can_matter() -> None:

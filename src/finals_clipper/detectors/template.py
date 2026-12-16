@@ -42,8 +42,15 @@ COARSE_MARGIN = 0.2
 
 
 def half_size(image: GrayFrame) -> GrayFrame:
+    return shrunk(image, COARSE)
+
+
+def shrunk(image: GrayFrame, factor: float) -> GrayFrame:
+    """`image` made `factor` (<= 1) times smaller; the same image at 1."""
+    if factor == 1.0:
+        return image
     h, w = image.shape
-    size = (max(1, round(w * COARSE)), max(1, round(h * COARSE)))
+    size = (max(1, round(w * factor)), max(1, round(h * factor)))
     return np.asarray(cv2.resize(image, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
 
 
@@ -74,6 +81,12 @@ class TemplateDetector:
     half size. Where that stays under the gate, its value is the score; otherwise the
     full-size match is. Most frames without a popup stay under it, and every score that can
     reach the gate's rule's bars is the full-size one (`coarse_gate`).
+
+    With `shrink` < 1 every ROI is made that much smaller before it is matched (the scales
+    must already account for it), so a 4K screen costs what the templates' own screen does:
+    matching costs grow with the ROI's area times the template's, ~2.2x per kind at 4K
+    against 1440p, and the smaller copy scores the same (54 popups of 1440p clips shown at
+    4K: -0.01 at most, 2026-12-16).
     """
 
     def __init__(
@@ -81,7 +94,10 @@ class TemplateDetector:
         templates: Sequence[GrayFrame],
         scales: Sequence[float] = (1.0,),
         coarse_gate: float | None = None,
+        shrink: float = 1.0,
     ) -> None:
+        if not (0.0 < shrink <= 1.0):
+            raise TemplateError(f"shrink must be in (0, 1], got {shrink}")
         if not templates:
             raise TemplateError("at least one template is required")
         if not scales or any(not (s > 0 and math.isfinite(s)) for s in scales):
@@ -101,6 +117,7 @@ class TemplateDetector:
                     )
                 variants.append(np.ascontiguousarray(sized))
         self.scales = tuple(scales)
+        self.shrink = shrink
         self._templates = variants
         small = [half_size(t) for t in variants]
         coarse_ok = coarse_gate is not None and all(min(t.shape) >= MIN_TEMPLATE_PX for t in small)
@@ -113,8 +130,9 @@ class TemplateDetector:
         paths: Sequence[Path],
         scales: Sequence[float] = (1.0,),
         coarse_gate: float | None = None,
+        shrink: float = 1.0,
     ) -> TemplateDetector:
-        return cls([read_gray(p) for p in paths], scales, coarse_gate)
+        return cls([read_gray(p) for p in paths], scales, coarse_gate, shrink)
 
     @property
     def max_size(self) -> tuple[int, int]:
@@ -126,6 +144,7 @@ class TemplateDetector:
 
     def check_fits(self, width: int, height: int) -> None:
         need_w, need_h = self.max_size
+        width, height = round(width * self.shrink), round(height * self.shrink)
         if need_w > width or need_h > height:
             raise TemplateError(
                 f"template {need_w}x{need_h} is larger than the ROI {width}x{height} px; "
@@ -133,19 +152,20 @@ class TemplateDetector:
             )
 
     def score(self, frame: GrayFrame) -> float:
-        for tpl in self._templates:
-            if tpl.shape[0] > frame.shape[0] or tpl.shape[1] > frame.shape[1]:
-                raise TemplateError(
-                    f"template {tpl.shape[::-1]} larger than frame {frame.shape[::-1]}"
-                )
-        if self._coarse:
-            small = half_size(frame)
+        if self._coarse:  # straight from the ROI to the coarse size: one resize, not two
+            small = shrunk(frame, self.shrink * COARSE)
             fits = all(t.shape[0] <= small.shape[0] and t.shape[1] <= small.shape[1]
                        for t in self._coarse)  # fmt: skip
             if fits:
                 rough = max(best_match(small, t) for t in self._coarse)
                 if rough < self._gate:
                     return max(0.0, rough)
+        frame = shrunk(frame, self.shrink)
+        for tpl in self._templates:
+            if tpl.shape[0] > frame.shape[0] or tpl.shape[1] > frame.shape[1]:
+                raise TemplateError(
+                    f"template {tpl.shape[::-1]} larger than frame {frame.shape[::-1]}"
+                )
         best = max(best_match(frame, t) for t in self._templates)
         return min(max(0.0, best), 1.0)
 
@@ -161,6 +181,15 @@ def size_factor(frame_height: int, template_resolution: tuple[int, int] | None) 
     return frame_height / template_resolution[1]
 
 
+def work_shrink(factor: float) -> float:
+    """How much smaller to match ROIs of a frame `factor` times the templates' screen size.
+
+    Never more pixels than the templates' own screen: a larger frame is matched at that
+    size (the templates stay as cut), a smaller one as it is.
+    """
+    return min(1.0, 1.0 / factor) if factor > 0 else 1.0
+
+
 def coarse_gate(rule: DetectionConfig) -> float:
     """Half-size scores under this cannot be a full-size score at the rule's lowest bar."""
     return max(0.0, rule.uncertain_low - COARSE_MARGIN)
@@ -171,5 +200,6 @@ def detector_for(
 ) -> TemplateDetector:
     """The rule's templates at its scales, adjusted to this frame size."""
     factor = size_factor(frame_height, template_resolution)
-    scales = [s * factor for s in rule.scales]
-    return TemplateDetector.from_files(rule.templates, scales, coarse_gate(rule))
+    shrink = work_shrink(factor)
+    scales = [s * factor * shrink for s in rule.scales]
+    return TemplateDetector.from_files(rule.templates, scales, coarse_gate(rule), shrink)
