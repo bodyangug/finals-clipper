@@ -155,5 +155,44 @@ def frames(
         yield overlay.rgba(held_at(changes, i / fps))
 
 
+def _css(rgba: tuple[int, int, int, int]) -> str:
+    r, g, b, a = rgba
+    return f"rgba({r},{g},{b},{a / 255:.3f})"
+
+
+def drawing() -> dict[str, object]:
+    """The overlay for a page to draw itself over a playing clip: the same layout, colours
+    and sizes (shares of the video's height) as the pictures laid on a Discord copy."""
+    boxes, width, height = layout()
+    return {
+        "width": width,
+        "height": height,
+        "height_share": HEIGHT_SHARE,
+        "margin_share": MARGIN_SHARE,
+        "boxes": [
+            {
+                "name": b.name,
+                "x": b.x,
+                "y": b.y,
+                "w": b.w,
+                "h": b.h,
+                "label": b.label,
+                "round": b.round,
+                "part": b.name in MOUSE_PARTS,
+            }
+            for b in boxes
+        ],
+        "colors": {
+            "panel": _css(PANEL),
+            "up": _css(KEY_UP),
+            "line": _css(KEY_LINE),
+            "text_up": _css(TEXT_UP),
+            "down": _css(KEY_DOWN),
+            "text_down": _css(TEXT_DOWN),
+            "mouse_up": _css(MOUSE_UP),
+        },
+    }
+
+
 def overlay_height(video_height: int) -> int:
     return max(60, round(video_height * HEIGHT_SHARE))

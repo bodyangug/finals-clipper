@@ -667,3 +667,11 @@ def test_the_discord_copy_takes_the_clip_keys_when_asked(
     call_json(port, "POST", q + "&keys=1", {})
     assert asked[0] is None
     assert asked[1] == share.Keys([(0.0, "W", True), (1.5, "W", False)], "middle-left")
+
+    # The player draws the same overlay over the clip.
+    keys = call_json(port, "GET", "/api/clip/keys?c=2026-12-11/18-00-14_elim-x1.mp4")
+    assert keys["changes"] == [[0.0, "W", True], [1.5, "W", False]]
+    assert keys["position"] == "middle-left"
+    names = {b["name"] for b in keys["drawing"]["boxes"]}
+    assert {"W", "Shift", "LMB", "RMB"} <= names and keys["drawing"]["height_share"] == 0.18
+    assert call(port, "GET", "/api/clip/keys?c=../x.mp4")[0] == 404

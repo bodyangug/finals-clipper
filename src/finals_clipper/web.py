@@ -155,6 +155,8 @@ def make_handler(
                 self._json(app.library_payload())
             elif path == "/api/cliplist":
                 self._json(app.all_clips())
+            elif path == "/api/clip/keys":
+                self._json(app.clip_keys(self._arg(q, "c")))
             elif path == "/clipfile":
                 clip = app.clip_in_folder(self._arg(q, "c"))
                 self._file(clip, VIDEO_TYPES.get(clip.suffix.lower(), "video/mp4"))

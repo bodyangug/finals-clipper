@@ -267,7 +267,10 @@
   "имя длиннее {n} символов": "the name is longer than {n} characters",
   "удалить": "delete",
   "клавиши": "keys",
-  "Наложить на копию для Discord схему клавиш и мыши": "Put the key and mouse overlay on the Discord copy",
   "Клипов пока нет. Они появятся во время матча, сами, а клавиша сохранения момента (F8) сохранит последние секунды вручную.": "No clips yet. They appear during a match by themselves, and the save-moment key (F8) saves the last seconds by hand.",
-  "В папках записей нет видео (mkv, mp4). Папки записей — в Настройках, раздел «Хранение».": "No videos (mkv, mp4) in the recordings folders. The folders are in Settings, “Storage”."
+  "В папках записей нет видео (mkv, mp4). Папки записей — в Настройках, раздел «Хранение».": "No videos (mkv, mp4) in the recordings folders. The folders are in Settings, “Storage”.",
+  "Схема клавиш и мыши: поверх видео здесь и на копии для Discord": "Key and mouse overlay: over the video here and on the Discord copy",
+  "весь экран ·": "full screen ·",
+  "На весь экран (F, двойной щелчок)": "Full screen (F, double click)",
+  "На весь экран": "Full screen"
 }

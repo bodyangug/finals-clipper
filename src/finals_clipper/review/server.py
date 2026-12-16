@@ -262,6 +262,17 @@ class LibraryApp:
             ) from None
         return {"deleted": file}
 
+    def clip_keys(self, file: str) -> dict[str, Any]:
+        """A clip's keys for the player to draw over it ([] when it has none)."""
+        from finals_clipper.key_overlay import drawing
+
+        clip = self.clip_in_folder(file)
+        return {
+            "changes": self.library.clip_keys(clip),
+            "position": self.library.keys_position(),
+            "drawing": drawing(),
+        }
+
     def share_clip(self, file: str, action: str, *, keys: bool = False) -> dict[str, Any]:
         """Show a clip in Explorer, put it on the clipboard, or make its Discord copy (which
         then goes on the clipboard: Ctrl+V in Discord attaches it)."""
