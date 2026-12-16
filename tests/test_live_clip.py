@@ -403,3 +403,20 @@ def test_an_earlier_matchs_save_is_not_taken_for_a_press(tmp_path: Path) -> None
     now.advance(2)
     clipper.tick()
     assert len(cuts) == 1 and len(clipper.history) == 1  # no "saved with F8" from it
+
+
+def test_a_save_from_before_the_app_started_is_not_taken_for_a_press(tmp_path: Path) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    old = saver.hotkey("Replay earlier.mkv")
+    saver.last = None  # a fresh app: OBS names no save while its buffer starts...
+    clipper.arm()
+    clipper._armed_epoch += 600  # the match began ten minutes after that save
+    saver.last = old  # ...then the save of a match before the app started
+    now.advance(2)
+    clipper.tick()
+    assert cuts == [] and clipper.history == []
+    gone = tmp_path / "Replay deleted.mkv"  # ours from that match: cut and deleted
+    saver.last = gone
+    now.advance(2)
+    clipper.tick()
+    assert cuts == [] and clipper.history == []

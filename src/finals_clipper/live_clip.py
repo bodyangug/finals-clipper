@@ -294,7 +294,19 @@ class LiveClipper:
             return
         if last is None or last == self._seen or last in self._handled:
             return
+        if self._before_this_match(last):  # OBS naming an earlier match's save again
+            self._seen = last
+            self._handled.add(last)
+            return
         self._take(last)
+
+    def _before_this_match(self, replay: Path) -> bool:
+        """A save made before this match was armed (one deleted since counts too): OBS names
+        its last save again once a new buffer runs, also to an app started meanwhile."""
+        try:
+            return _created(replay) < self._armed_epoch - 2.0
+        except OSError:
+            return not self._unclaimed  # gone: a save of ours, cut and deleted
 
     def _take(self, last: Path) -> None:
         """A saved buffer we did not ask for: the player's (cut its last seconds), or the
