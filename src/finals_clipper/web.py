@@ -173,6 +173,11 @@ def make_handler(
                 self._file(clip, CLIP_TYPES[clip.suffix])
             elif path == "/api/settings":
                 self._json(status.settings_payload())
+            elif path == "/api/settings/obs-setup":
+                try:
+                    self._json({"obs_setup": status.obs_setup_state()})
+                except ValueError as exc:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, str(exc)) from None
             else:
                 raise NotFoundError(path)
 
@@ -195,6 +200,9 @@ def make_handler(
                     if not isinstance(password, str):
                         raise ApiError(HTTPStatus.BAD_REQUEST, "expected {password: ...}")
                     self._json({"obs_password": status.set_obs_password(password)})
+                    return
+                elif path == "/api/settings/obs-setup":
+                    self._json({"obs_setup": status.setup_obs()})
                     return
                 elif path == "/api/settings/autostart":
                     self._json({"autostart": status.set_autostart(bool(body.get("on")))})

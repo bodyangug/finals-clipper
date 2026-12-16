@@ -36,6 +36,11 @@
   #bar.error .acts .btn:not(.primary) { border-color: #4A2326; color: var(--error); }
   #bar.sticky { position: sticky; top: 12px; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
 
+  /* OBS set-up lists */
+  .setup-list { margin: 12px 0 0; padding-left: 20px; color: var(--text-2); }
+  .setup-list li { margin: 4px 0; }
+  .setup-list.done li::marker { color: var(--ok); }
+
   /* section cards */
   .card { padding: 8px 24px; scroll-margin-top: 90px; }
   .card > h2 { font-size: 18px; font-weight: 600; margin: 16px 0 4px; }
@@ -112,6 +117,22 @@
 
     <div class="content" id="sections"></div>
 
+    <section class="panel card" id="obs-setup" data-menu="Настройка OBS">
+      <h2>Настройка OBS</h2>
+      <div class="pw-state" id="setup-state"><span class="pill"><span class="dot"></span>проверяю…</span></div>
+      <ul class="setup-list" id="setup-problems" hidden></ul>
+      <p class="note">Клипперу нужны профиль OBS с буфером повтора, сцена с захватом игры по её
+        exe и включённый WebSocket с паролем. Кнопка создаёт то, чего нет, и правит то, что
+        есть, в профиле и коллекции сцен клиппера: ваши остальные профили и сцены не меняются,
+        а всё, что меняется, сначала копируется в папку резервной копии OBS. Пароль WebSocket
+        сохраняется в переменной Windows, как в карточке ниже. OBS должен быть закрыт.</p>
+      <div class="pw-row">
+        <button class="btn small primary" id="setup-run">Настроить OBS</button>
+        <a class="btn small" id="setup-download" href="https://obsproject.com/download" target="_blank" rel="noopener" hidden>Скачать OBS</a>
+      </div>
+      <ul class="setup-list done" id="setup-done" hidden></ul>
+    </section>
+
     <section class="panel card" id="obs-password" data-menu="Пароль OBS">
       <h2>Пароль OBS WebSocket</h2>
       <div class="pw-state">
@@ -172,6 +193,7 @@ let form = null;         // the last /api/settings answer
 const fields = {};       // key -> {item, el, read, row}
 let restartHint = false; // something was saved and the app has not restarted since
 const pwPanel = $("obs-password"); // shown right after the OBS section
+const setupPanel = $("obs-setup"); // and the OBS set-up before it
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? {} : {
@@ -395,14 +417,18 @@ function render(data) {
     }
     box.appendChild(s);
     if (!pwPlaced && sec.items.some((i) => i.key.startsWith("obs."))) {
-      box.appendChild(pwPanel);
-      menu.push([pwPanel.id, pwPanel.dataset.menu]);
+      for (const panel of [setupPanel, pwPanel]) {
+        box.appendChild(panel);
+        menu.push([panel.id, panel.dataset.menu]);
+      }
       pwPlaced = true;
     }
   }
   if (!pwPlaced) {
-    box.appendChild(pwPanel);
-    menu.push([pwPanel.id, pwPanel.dataset.menu]);
+    for (const panel of [setupPanel, pwPanel]) {
+      box.appendChild(panel);
+      menu.push([panel.id, panel.dataset.menu]);
+    }
   }
   for (const id of ["app", "raw-box"]) menu.push([id, $(id).dataset.menu]);
   $("menu").innerHTML = menu.map(([id, title]) => `<a href="#${esc(id)}">${esc(title)}</a>`).join("");
@@ -497,6 +523,39 @@ $("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pw-set").
 $("pw-clear").onclick = () => {
   if (confirm("Убрать пароль OBS? Без него приложение не подключится к OBS, если там включена проверка.")) setPassword("");
 };
+
+// OBS set-up: what is missing, and the button that makes it
+function showSetup(s) {
+  const pill = (cls, text) => `<span class="pill ${cls}"><span class="dot"></span>${esc(text)}</span>`;
+  $("setup-state").innerHTML = !s.installed ? pill("error", "OBS не установлен")
+    : s.ready ? pill("ok", "OBS настроен для клиппера")
+    : pill("warn", "OBS не настроен для клиппера");
+  if (s.running && !s.ready) $("setup-state").innerHTML += pill("", "OBS запущен: закройте его перед настройкой");
+  $("setup-problems").hidden = s.ready || !s.problems.length;
+  $("setup-problems").innerHTML = s.problems.map((p) => `<li>${esc(p)}</li>`).join("");
+  $("setup-download").hidden = s.installed;
+  $("setup-run").hidden = !s.installed;
+  $("setup-run").textContent = s.ready ? "Настроить заново" : "Настроить OBS";
+  $("setup-run").className = "btn small " + (s.ready ? "" : "primary");
+}
+async function loadSetup() {
+  try { showSetup((await api("/api/settings/obs-setup")).obs_setup); }
+  catch (e) { $("setup-state").innerHTML = `<span class="pill error"><span class="dot"></span>${esc(e.message)}</span>`; }
+}
+$("setup-run").onclick = async () => {
+  $("setup-run").disabled = true;
+  try {
+    const { obs_setup } = await api("/api/settings/obs-setup", {});
+    showSetup(obs_setup);
+    $("setup-done").hidden = false;
+    $("setup-done").innerHTML = obs_setup.done.map((d) => `<li>${esc(d)}</li>`).join("") +
+      (obs_setup.backup ? `<li class="mute">резервная копия: <span class="mono">${esc(obs_setup.backup)}</span></li>` : "");
+    say("OBS настроен. Клиппер запустит его сам, когда начнётся игра.", "ok");
+    load(); // the password card and the paths may have changed
+  } catch (e) { say("OBS не настроен: " + e.message, "error"); loadSetup(); }
+  finally { $("setup-run").disabled = false; }
+};
+loadSetup();
 
 $("autostart").onchange = async () => {
   try {

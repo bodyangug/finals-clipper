@@ -129,6 +129,43 @@ class StatusApp:
         self._obs.clear()  # the monitor reconnects with it on the next poll
         return userenv.describe(name)
 
+    def obs_setup_state(self) -> dict[str, Any]:
+        """What OBS still lacks for the clipper (the settings page's "Настройка OBS")."""
+        from finals_clipper import obs_setup
+
+        config = self.config
+        if config is None:
+            raise ValueError("сначала исправьте config.toml")
+        return obs_setup.inspect(config).payload()
+
+    def setup_obs(self) -> dict[str, Any]:
+        """Make OBS's profile, scenes and WebSocket for the clipper (OBS closed)."""
+        from finals_clipper import obs_setup
+        from finals_clipper.paths import default_clip_dir
+        from finals_clipper.settings import save_changes
+
+        config = self.config
+        if config is None:
+            raise ValueError("сначала исправьте config.toml")
+        dirs = config.review.recordings_dirs
+        rec_dir = dirs[0] if dirs else default_clip_dir().with_name("Finals Clipper - записи")
+        try:
+            result = obs_setup.apply(config, rec_dir=rec_dir)
+        except obs_setup.SetupError as exc:
+            raise ValueError(str(exc)) from None
+        changes: dict[str, Any] = {}
+        if result.exe != config.obs.process.exe:
+            changes["obs.process.exe"] = str(result.exe)
+        if not dirs:  # the recordings page shows OBS's folder
+            changes["review.recordings_dirs"] = [str(rec_dir)]
+        if changes:
+            save_changes(self.config_path, changes)
+            self._config.clear()
+        self._obs.clear()
+        state = self.obs_setup_state()
+        backup = str(result.backup) if result.backup else None
+        return {**state, "done": result.done, "backup": backup}
+
     def set_autostart(self, on: bool) -> bool:
         from finals_clipper import autostart
 
@@ -165,12 +202,28 @@ class StatusApp:
         if config is None:
             return Check("obs", "OBS", Level.OFF, "нет конфига")
         game = self._game.get()
-        return self._obs_probe(
+        check = self._obs_probe(
             config.obs,
             query=lambda: self.obs.read(config.obs),
             game_running=game.level is not Level.OFF,
             game_fullscreen=any(k == "изображение" and "в окне" not in v for k, v in game.details),
         )
+        if check.level is Level.OK:
+            return check  # connected and capturing: whatever its files say, it works
+        from finals_clipper import obs_setup
+
+        try:
+            setup = obs_setup.inspect(config)
+        except (OSError, ValueError):
+            return check
+        if setup.ready or setup.exe is None:  # not installed: the probe says so already
+            return check
+        summary = (
+            "OBS не настроен для клиппера ("
+            + "; ".join(setup.problems)
+            + "): Настройки → «Настройка OBS»"
+        )
+        return Check("obs", "OBS", Level.WARN, summary, check.details)
 
     def obs_frame(self) -> bytes | None:
         """The last picture of OBS's game capture, or None if it has none."""

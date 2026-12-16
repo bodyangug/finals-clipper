@@ -1,0 +1,549 @@
+"""Setting OBS up for the clipper, for a player who has only installed it.
+
+What the clipper needs from OBS (and `inspect` checks):
+
+* a profile (`[obs.process] profile`) with advanced output, a replay buffer long enough for
+  a live clip, mkv recordings and a hardware encoder with a keyframe every second (clips
+  are cut on keyframes);
+* a scene collection (`[obs.process] collection`) whose scene shows a Game Capture of the
+  game, found by its exe: the game scrambles its window title;
+* the WebSocket server on, at the configured port, with a password the clipper knows
+  (the user variable `[obs] password_env`).
+
+`apply` makes what is missing by writing OBS's own settings files, with OBS closed (it
+rewrites them when it exits), after a backup of everything it touches. A profile and a
+scene collection that are already there are adjusted, not replaced; others are left alone,
+and OBS's own start-up profile is not changed: the clipper starts OBS with its own.
+The password stays in OBS's file and in the user variable, and is never shown or logged.
+"""
+
+from __future__ import annotations
+
+import configparser
+import io
+import json
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from finals_clipper.config import AppConfig
+
+log = logging.getLogger(__name__)
+
+GAME_EXE = "Discovery-d.exe"
+# Game Capture's window: "title:class:exe". Matched by exe (priority 2), since the game
+# scrambles its title with invisible characters on every start.
+GAME_WINDOW = f"THE FINALS::{GAME_EXE}"
+WINDOW_PRIORITY_EXE = 2
+CAPTURE_NAME = "Захват игры"
+SCENE_NAME = "Сцена"
+BUFFER_S = 90  # pre_roll + live_chain + post_roll must fit (see [clip] live_chain_s)
+KEYFRAME_S = 1
+NO_WINDOW = 0x08000000
+
+
+# --- OBS's files ----------------------------------------------------------------------------
+
+
+def default_root() -> Path:
+    appdata = os.environ.get("APPDATA")
+    return Path(appdata) / "obs-studio" if appdata else Path.home() / ".config" / "obs-studio"
+
+
+def read_ini(path: Path) -> configparser.ConfigParser:
+    ini = configparser.ConfigParser(interpolation=None, strict=False)
+    ini.optionxform = str  # type: ignore[assignment,method-assign]  # OBS keys are case-sensitive
+    if path.is_file():
+        ini.read(path, encoding="utf-8-sig")
+    return ini
+
+
+def write_ini(path: Path, ini: configparser.ConfigParser) -> None:
+    buf = io.StringIO()
+    ini.write(buf, space_around_delimiters=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(buf.getvalue(), encoding="utf-8-sig")  # as OBS writes them
+
+
+def set_values(ini: configparser.ConfigParser, section: str, values: dict[str, str]) -> None:
+    if not ini.has_section(section):
+        ini.add_section(section)
+    for key, value in values.items():
+        ini.set(section, key, value)
+
+
+def read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def websocket_file(root: Path) -> Path:
+    return root / "plugin_config" / "obs-websocket" / "config.json"
+
+
+# --- this machine ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Machine:
+    """What the new profile is made for."""
+
+    width: int = 1920
+    height: int = 1080
+    gpu: str = ""  # the video adapters' names, joined
+    obs_version: tuple[int, ...] = ()
+
+    @property
+    def vendor(self) -> str:
+        names = self.gpu.lower()
+        for vendor, marks in (
+            ("nvidia", ("nvidia",)),
+            ("amd", ("amd", "radeon")),
+            ("intel", ("intel",)),
+        ):
+            if any(m in names for m in marks):
+                return vendor
+        return ""
+
+
+def screen_size() -> tuple[int, int]:
+    """The primary monitor's real resolution (not the DPI-scaled one)."""
+    if sys.platform != "win32":
+        return 1920, 1080
+    import ctypes
+
+    devmode = ctypes.create_string_buffer(220)  # DEVMODEW
+    ctypes.memmove(ctypes.addressof(devmode) + 68, ctypes.byref(ctypes.c_ushort(220)), 2)
+    if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, devmode):  # ENUM_CURRENT_SETTINGS
+        return 1920, 1080
+    width = int.from_bytes(devmode.raw[172:176], "little")
+    height = int.from_bytes(devmode.raw[176:180], "little")
+    return (width, height) if width > 0 and height > 0 else (1920, 1080)
+
+
+def probe_machine(exe: Path | None) -> Machine:
+    width, height = screen_size()
+    gpu = ""
+    version: tuple[int, ...] = ()
+    if sys.platform == "win32":
+        script = "(Get-CimInstance Win32_VideoController).Name -join '; '"
+        if exe is not None:
+            script += f"; (Get-Item -LiteralPath '{exe}').VersionInfo.ProductVersion"
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", script],
+                capture_output=True,
+                timeout=20,
+                check=False,
+                creationflags=NO_WINDOW,
+            ).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        gpu = lines[0] if lines else ""
+        if len(lines) > 1:
+            version = tuple(int(p) for p in lines[1].split(".") if p.isdigit())
+    return Machine(width, height, gpu, version)
+
+
+def find_obs_exe(configured: Path) -> Path | None:
+    """obs64.exe: where the config says, else where OBS's installer says it put it."""
+    if configured.is_file():
+        return configured
+    candidates = [Path("C:/Program Files/obs-studio/bin/64bit/obs64.exe")]
+    if sys.platform == "win32":
+        import winreg
+
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\OBS Studio") as key:
+                    folder, _ = winreg.QueryValueEx(key, "")
+            except OSError:
+                continue
+            candidates.insert(0, Path(folder) / "bin" / "64bit" / "obs64.exe")
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def record_encoder(machine: Machine) -> tuple[str, dict[str, Any]]:
+    """The recording encoder for this GPU: its OBS id and settings (CQP, 1 s keyframes)."""
+    vendor = machine.vendor
+    if vendor == "nvidia":
+        new_nvenc = machine.obs_version >= (30, 2) or not machine.obs_version
+        encoder = "obs_nvenc_h264_tex" if new_nvenc else "jim_nvenc"
+        return encoder, {
+            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S,
+            "preset2": "p5", "profile": "high",
+        }  # fmt: skip
+    if vendor == "amd":
+        return "h264_texture_amf", {
+            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S,
+            "preset": "quality", "profile": "high",
+        }  # fmt: skip
+    if vendor == "intel":
+        return "obs_qsv11_v2", {
+            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S, "profile": "high",
+        }  # fmt: skip
+    return "obs_x264", {
+        "rate_control": "CRF",
+        "crf": 18,
+        "keyint_sec": KEYFRAME_S,
+        "preset": "veryfast",
+    }
+
+
+def buffer_mb(machine: Machine) -> int:
+    """Replay buffer memory cap: 90 s of CQP 20 is ~1.2 GB at 1440p60, ~2.5 GB at 4K."""
+    pixels = machine.width * machine.height
+    return 1500 if pixels <= 2560 * 1440 else 3000
+
+
+# --- what is missing ------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class SetupState:
+    root: Path
+    exe: Path | None
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ready(self) -> bool:
+        return self.exe is not None and not self.problems
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "installed": self.exe is not None,
+            "exe": str(self.exe) if self.exe else None,
+            "ready": self.ready,
+            "problems": self.problems,
+            "running": bool(obs_running()),
+        }
+
+
+def obs_running() -> list[int]:
+    from finals_clipper.obs_launcher import obs_pids
+
+    return obs_pids()
+
+
+def _game_captures(collection: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for s in collection.get("sources", []) if s.get("id") == "game_capture"]
+
+
+def _finds_game(source: dict[str, Any]) -> bool:
+    settings = source.get("settings") or {}
+    window = str(settings.get("window", ""))
+    return (
+        settings.get("capture_mode") == "window"
+        and window.lower().endswith(":" + GAME_EXE.lower())
+        and settings.get("priority") == WINDOW_PRIORITY_EXE
+    )
+
+
+def inspect(
+    config: AppConfig,
+    root: Path | None = None,
+    *,
+    find_exe: Callable[[Path], Path | None] | None = None,
+) -> SetupState:
+    """What OBS still lacks for the clipper, in words for the page."""
+    root = root or default_root()
+    proc = config.obs.process
+    state = SetupState(root, (find_exe or find_obs_exe)(proc.exe))
+    problems = state.problems
+    if state.exe is None:
+        problems.append("OBS не установлен")
+        return state
+    basic = root / "basic" / "profiles" / proc.profile / "basic.ini"
+    if not basic.is_file():
+        problems.append(f"нет профиля «{proc.profile}»")
+    else:
+        ini = read_ini(basic)
+        if ini.get("Output", "Mode", fallback="") != "Advanced":
+            problems.append(f"в профиле «{proc.profile}» простой режим вывода")
+        if ini.get("AdvOut", "RecRB", fallback="false") != "true":
+            problems.append(f"в профиле «{proc.profile}» выключен буфер повтора")
+        elif int(ini.get("AdvOut", "RecRBTime", fallback="0") or 0) < BUFFER_S:
+            problems.append(f"буфер повтора короче {BUFFER_S} с")
+    collection = read_json(root / "basic" / "scenes" / f"{proc.collection}.json")
+    if collection is None:
+        problems.append(f"нет коллекции сцен «{proc.collection}»")
+    elif not any(_finds_game(s) for s in _game_captures(collection)):
+        problems.append("нет захвата игры по её exe")
+    ws = read_json(websocket_file(root))
+    if ws is None or not ws.get("server_enabled"):
+        problems.append("WebSocket-сервер выключен")
+    else:
+        if int(ws.get("server_port", 4455)) != config.obs.port:
+            problems.append(
+                f"WebSocket на порту {ws.get('server_port')}, а в настройках {config.obs.port}"
+            )
+        password = str(ws.get("server_password") or "")
+        if ws.get("auth_required") and password != os.environ.get(config.obs.password_env, ""):
+            problems.append("клиппер не знает пароль WebSocket")
+    return state
+
+
+# --- making it ------------------------------------------------------------------------------
+
+
+class SetupError(Exception):
+    pass
+
+
+def _backup(root: Path, now: datetime, paths: list[Path]) -> Path | None:
+    existing = [p for p in paths if p.exists()]
+    if not existing:
+        return None
+    backup = root / f"finals-clipper-backup-{now:%Y%m%d-%H%M%S}"
+    for path in existing:
+        target = backup / path.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir():
+            shutil.copytree(path, target, dirs_exist_ok=True)
+        else:
+            shutil.copy2(path, target)
+    return backup
+
+
+def _profile(root: Path, name: str, machine: Machine, rec_dir: Path, done: list[str]) -> None:
+    folder = root / "basic" / "profiles" / name
+    basic_path = folder / "basic.ini"
+    new = not basic_path.is_file()
+    ini = read_ini(basic_path)
+    encoder, encoder_settings = record_encoder(machine)
+    set_values(ini, "General", {"Name": name})
+    set_values(ini, "Output", {"Mode": "Advanced"})
+    adv = {
+        "RecType": "Standard",
+        "RecRB": "true",
+        "RecRBTime": str(max(BUFFER_S, int(ini.get("AdvOut", "RecRBTime", fallback="0") or 0))),
+        "RecRBSize": str(
+            max(buffer_mb(machine), int(ini.get("AdvOut", "RecRBSize", fallback="0") or 0))
+        ),
+        "RecTracks": ini.get("AdvOut", "RecTracks", fallback="1"),
+    }
+    if new or not ini.get("AdvOut", "RecFilePath", fallback=""):
+        adv["RecFilePath"] = rec_dir.as_posix()
+    if new or not ini.get("AdvOut", "RecFormat2", fallback=""):
+        adv["RecFormat2"] = "mkv"  # survives a crash, unlike mp4
+    if new or ini.get("AdvOut", "RecEncoder", fallback="none") in ("", "none"):
+        adv["RecEncoder"] = encoder
+        adv["RecUseRescale"] = "false"
+    set_values(ini, "AdvOut", adv)
+    if new:
+        set_values(
+            ini,
+            "Video",
+            {
+                "BaseCX": str(machine.width), "BaseCY": str(machine.height),
+                "OutputCX": str(machine.width), "OutputCY": str(machine.height),
+                "FPSType": "0", "FPSCommon": "60",
+            },
+        )  # fmt: skip
+    set_values(ini, "Video", {"AutoRemux": "false"})
+    write_ini(basic_path, ini)
+    enc_path = folder / "recordEncoder.json"
+    current = read_json(enc_path) if not new else None
+    if current is None or adv.get("RecEncoder"):
+        current = encoder_settings
+    elif int(current.get("keyint_sec", 0) or 0) not in range(1, 3):
+        current["keyint_sec"] = KEYFRAME_S  # clips are cut on keyframes
+    enc_path.write_text(json.dumps(current), encoding="utf-8")
+    if new:
+        done.append(
+            f"профиль «{name}»: {machine.width}×{machine.height} 60 к/с, запись mkv в {rec_dir}, "
+            f"{adv['RecEncoder']}, буфер повтора {BUFFER_S} с"
+        )
+    else:
+        done.append(f"профиль «{name}»: буфер повтора {adv['RecRBTime']} с, расширенный вывод")
+
+
+def _capture_source(machine: Machine) -> dict[str, Any]:
+    return {
+        "id": "game_capture",
+        "versioned_id": "game_capture",
+        "name": CAPTURE_NAME,
+        "uuid": str(uuid.uuid4()),
+        "enabled": True,
+        "settings": {
+            "capture_mode": "window",
+            "window": GAME_WINDOW,
+            "priority": WINDOW_PRIORITY_EXE,
+            "capture_audio": True,  # the game's sound only, not the microphone or Discord
+        },
+    }
+
+
+def _scene_item(source: dict[str, Any], machine: Machine, item_id: int) -> dict[str, Any]:
+    return {
+        "name": source["name"],
+        "source_uuid": source["uuid"],
+        "visible": True,
+        "locked": True,
+        "pos": {"x": 0.0, "y": 0.0},
+        "scale": {"x": 1.0, "y": 1.0},
+        "align": 5,
+        "bounds_type": 2,  # scale to fit the canvas, whatever the game's resolution
+        "bounds_align": 0,
+        "bounds": {"x": float(machine.width), "y": float(machine.height)},
+        "id": item_id,
+    }
+
+
+def _collection(root: Path, name: str, machine: Machine, done: list[str]) -> None:
+    path = root / "basic" / "scenes" / f"{name}.json"
+    data = read_json(path)
+    if data is None:
+        capture = _capture_source(machine)
+        scene: dict[str, Any] | None = {
+            "id": "scene",
+            "versioned_id": "scene",
+            "name": SCENE_NAME,
+            "uuid": str(uuid.uuid4()),
+            "enabled": True,
+            "settings": {
+                "id_counter": 1,
+                "custom_size": False,
+                "items": [_scene_item(capture, machine, 1)],
+            },
+        }
+        data = {
+            "name": name,
+            "current_scene": SCENE_NAME,
+            "current_program_scene": SCENE_NAME,
+            "scene_order": [{"name": SCENE_NAME}],
+            "sources": [capture, scene],
+            "groups": [],
+            "transitions": [],
+        }
+        done.append(f"коллекция сцен «{name}»: сцена с захватом игры ({GAME_EXE})")
+    else:
+        captures = _game_captures(data)
+        if captures:
+            for source in captures:
+                found: dict[str, Any] = source.setdefault("settings", {})
+                if not str(found.get("window", "")).lower().endswith(":" + GAME_EXE.lower()):
+                    found["capture_mode"] = "window"
+                    found["window"] = GAME_WINDOW
+                found["priority"] = WINDOW_PRIORITY_EXE
+            done.append(f"коллекция сцен «{name}»: захват игры ищет её по {GAME_EXE}")
+        else:
+            capture = _capture_source(machine)
+            data.setdefault("sources", []).append(capture)
+            current = data.get("current_scene")
+            scenes: list[dict[str, Any]] = [s for s in data["sources"] if s.get("id") == "scene"]
+            scene = next((s for s in scenes if s.get("name") == current), None)
+            scene = scene or (scenes[0] if scenes else None)
+            if scene is None:
+                raise SetupError(f"в коллекции «{name}» нет сцен: добавьте сцену в OBS")
+            settings: dict[str, Any] = scene.setdefault("settings", {})
+            items: list[dict[str, Any]] = settings.setdefault("items", [])
+            item_id = int(settings.get("id_counter", len(items))) + 1
+            settings["id_counter"] = item_id
+            items.append(_scene_item(capture, machine, item_id))
+            done.append(
+                f"коллекция сцен «{name}»: в сцену «{scene.get('name')}» добавлен захват игры"
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
+
+
+def _websocket(
+    root: Path, port: int, env_name: str, set_password: Callable[[str, str], None], done: list[str]
+) -> None:
+    path = websocket_file(root)
+    ws = read_json(path) or {}
+    password = str(ws.get("server_password") or "")
+    if not password:
+        password = secrets.token_urlsafe(18)
+    ws.update(
+        {
+            "server_enabled": True,
+            "server_port": port,
+            "auth_required": True,
+            "server_password": password,
+            "first_load": False,
+            "alerts_enabled": bool(ws.get("alerts_enabled", False)),
+        }
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ws, indent=4), encoding="utf-8")
+    if os.environ.get(env_name) != password:
+        set_password(env_name, password)
+    done.append(f"WebSocket: включён на порту {port}, пароль сохранён в переменной {env_name}")
+
+
+def _first_run(root: Path, done: list[str]) -> None:
+    """An OBS never started yet: skip its auto-configuration wizard (the clipper set it up)."""
+    user_ini = root / "user.ini"
+    if user_ini.exists() or (root / "global.ini").exists():
+        return
+    ini = read_ini(user_ini)
+    set_values(ini, "General", {"FirstRun": "true"})
+    write_ini(user_ini, ini)
+    done.append("первый запуск OBS: без мастера автонастройки")
+
+
+@dataclass(frozen=True, slots=True)
+class SetupResult:
+    done: list[str]
+    backup: Path | None
+    exe: Path
+
+
+def apply(
+    config: AppConfig,
+    root: Path | None = None,
+    *,
+    rec_dir: Path,
+    machine: Machine | None = None,
+    set_password: Callable[[str, str], None] | None = None,
+    find_exe: Callable[[Path], Path | None] | None = None,
+    running: Callable[[], list[int]] | None = None,
+    now: datetime | None = None,
+) -> SetupResult:
+    """Make what `inspect` finds missing. OBS must be closed."""
+    root = root or default_root()
+    exe = (find_exe or find_obs_exe)(config.obs.process.exe)
+    if exe is None:
+        raise SetupError("OBS не установлен: скачайте его с obsproject.com и установите")
+    if (running or obs_running)():
+        raise SetupError("OBS запущен: закройте его (Файл → Выход) и нажмите ещё раз")
+    if set_password is None:
+        from finals_clipper.userenv import set_user_var
+
+        def set_password(name: str, value: str) -> None:
+            set_user_var(name, value)
+
+    machine = machine or probe_machine(exe)
+    proc = config.obs.process
+    touched = [
+        root / "user.ini",
+        root / "basic" / "profiles" / proc.profile,
+        root / "basic" / "scenes" / f"{proc.collection}.json",
+        websocket_file(root),
+    ]
+    backup = _backup(root, now or datetime.now(), touched)
+    done: list[str] = []
+    _first_run(root, done)
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    _profile(root, proc.profile, machine, rec_dir, done)
+    _collection(root, proc.collection, machine, done)
+    _websocket(root, config.obs.port, config.obs.password_env, set_password, done)
+    log.info("OBS set up (%s); backup: %s", "; ".join(done), backup)
+    return SetupResult(done, backup, exe)

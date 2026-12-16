@@ -14,6 +14,19 @@ from finals_clipper.events import EventType, GameEvent, Timestamp
 BASE_WALL = datetime(2026, 12, 11, 16, 20, 5)
 
 
+@pytest.fixture(autouse=True)
+def no_real_obs_files(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests never read or write this machine's OBS settings, nor find its OBS."""
+    from finals_clipper import obs_setup
+
+    root = tmp_path_factory.mktemp("obs-studio")
+    monkeypatch.setattr(obs_setup, "default_root", lambda: root)
+    monkeypatch.setattr(obs_setup, "find_obs_exe", lambda exe: exe if exe.is_file() else None)
+    monkeypatch.setattr(obs_setup, "obs_running", lambda: [])
+
+
 @functools.cache
 def h264() -> str:
     """An H.264 encoder for test videos: libx264 (GPL ffmpeg) or libopenh264 (the LGPL one).
