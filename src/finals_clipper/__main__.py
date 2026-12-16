@@ -593,7 +593,7 @@ def cmd_session(args: argparse.Namespace) -> int:
 
 
 def cmd_compress(args: argparse.Namespace) -> int:
-    from finals_clipper.encode import encode_pending, pending_clips
+    from finals_clipper.encode import encode_pending, pending_clips, resolve
     from finals_clipper.storage import GB
 
     config = load_config(args.config)
@@ -602,7 +602,12 @@ def cmd_compress(args: argparse.Namespace) -> int:
     if enc.codec == "copy":
         print('[clip.encode] codec = "copy": clips are kept as cut')
         return 0
-    todo = pending_clips(out)
+    found = resolve(enc)
+    if found is None:
+        print('[clip.encode] codec = "auto": no GPU encoder this ffmpeg can use')
+        return 1
+    enc = found
+    todo = pending_clips(out, enc)
     size = sum((p.parent / s.clip).stat().st_size for p, s in todo)
     print(f"{len(todo)} clips not re-encoded yet in {out}, {size / GB:.1f} GB; with {enc.label}")
     if args.dry_run or not todo:

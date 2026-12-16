@@ -150,6 +150,22 @@ def test_prune_deletes_only_old_low_scoring_clips(tmp_path: Path) -> None:
     assert prune(tmp_path, keep_min_score=0, keep_low_days=7, now=now + timedelta(days=99)) == []
 
 
+def test_a_renamed_clip_is_never_pruned(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 20, 12, 0)
+    day = tmp_path / "2026-12-11"
+    named = write_clip(day, "named", 10, now - timedelta(days=30))
+    named.write_bytes(b"x" * 500)
+    sidecar_path = named.with_suffix(".json")
+    sidecar = ClipSidecar.model_validate_json(sidecar_path.read_text(encoding="utf-8"))
+    sidecar.title = "лучший флик"
+    sidecar.save(sidecar_path)
+    other = write_clip(day, "other", 10, now - timedelta(days=1))
+    other.write_bytes(b"x" * 100)
+    removed = prune(tmp_path, keep_min_score=20, keep_low_days=7, now=now, max_total_bytes=200)
+    assert removed == [] and named.exists()  # nor does it count against the limit
+    assert ScoringConfig().keep_min_score == 0  # and by default nothing is pruned by score
+
+
 def test_prune_keeps_the_folder_under_its_size_limit(tmp_path: Path) -> None:
     now = datetime(2026, 12, 20, 12, 0)
     day = tmp_path / "2026-12-11"

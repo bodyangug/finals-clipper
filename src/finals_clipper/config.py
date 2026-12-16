@@ -117,9 +117,15 @@ class ClipWindow(_Model):
 class ClipEncode(_Model):
     """Re-encoding cut clips (once the game is closed): a stream copy keeps OBS's bitrate."""
 
-    # "copy": clips stay as cut. An NVENC encoder: each clip is re-encoded with it.
-    codec: Literal["copy", "av1_nvenc", "hevc_nvenc", "h264_nvenc"] = "copy"
-    cq: int = Field(34, ge=1, le=51)  # constant quality: higher is smaller and worse
+    # "copy": clips stay as cut. "auto": the best encoder this machine's GPU has (encode.py).
+    # Else that encoder: NVIDIA (nvenc), AMD (amf) or Intel (qsv).
+    codec: Literal[
+        "copy", "auto", "av1_nvenc", "hevc_nvenc", "h264_nvenc",
+        "hevc_amf", "h264_amf", "hevc_qsv", "h264_qsv",
+    ] = "copy"  # fmt: skip
+    # Constant quality on AV1's scale: higher is smaller and worse. HEVC and H.264 get a lower
+    # value for the same picture (encode.QUALITY_OFFSET).
+    cq: int = Field(34, ge=1, le=51)
     preset: Literal["p1", "p2", "p3", "p4", "p5", "p6", "p7"] = "p6"  # p7: slowest, best
     keyframe_s: Seconds = 2.0  # keyframe interval: seeking in a player
 
@@ -177,8 +183,8 @@ class ScoringConfig(_Model):
         default_factory=lambda: [0.0, 10.0, 25.0, 50.0], min_length=1
     )
     # Clips scoring below keep_min_score are deleted keep_low_days after they were cut.
-    # keep_min_score = 0 keeps everything.
-    keep_min_score: Annotated[float, Field(ge=0.0)] = 20.0
+    # keep_min_score = 0 (the default) keeps everything. A renamed clip is never deleted.
+    keep_min_score: Annotated[float, Field(ge=0.0)] = 0.0
     keep_low_days: Annotated[float, Field(gt=0.0)] = 7.0
     # All clips together may take at most this many GB; over it, the lowest-scoring (then the
     # oldest) go first. 0 = no limit.

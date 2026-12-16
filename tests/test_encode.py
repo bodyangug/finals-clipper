@@ -10,8 +10,17 @@ from typing import TYPE_CHECKING
 import pytest
 
 from conftest import h264
+from finals_clipper import encode
 from finals_clipper.config import ClipEncode
-from finals_clipper.encode import Encoded, encode_args, encode_clip, encode_pending, pending_clips
+from finals_clipper.encode import (
+    Encoded,
+    encode_args,
+    encode_clip,
+    encode_pending,
+    pending_clips,
+    quality,
+    resolve,
+)
 from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, probe
 from finals_clipper.process import ClipSidecar, read_sidecars
@@ -50,6 +59,43 @@ def test_encode_args() -> None:
     assert args[args.index("-c:a") + 1] == "copy" and "+faststart" in args
     h264 = encode_args("ffmpeg", Path("a.mkv"), Path("b.mkv"), ClipEncode(codec="h264_nvenc"), 30)
     assert "high" in h264 and "+faststart" not in h264  # mkv has no moov atom to move
+
+
+def test_each_gpu_gets_its_own_options_at_the_same_quality() -> None:
+    def opts(codec: str) -> list[str]:
+        return encode.video_args(ClipEncode(codec=codec, cq=34), 60)  # type: ignore[arg-type]
+
+    hevc = opts("hevc_nvenc")
+    assert hevc[hevc.index("-cq") + 1] == "26" and "-maxrate" in hevc  # no ~22 Mbit/s cap
+    assert "-maxrate" not in opts("av1_nvenc")
+    qsv = opts("h264_qsv")
+    assert qsv[qsv.index("-global_quality") + 1] == "28" and "high" in qsv
+    amf = opts("hevc_amf")
+    assert amf[amf.index("-qp_i") + 1] == "26" and "-qp_b" in amf
+    assert quality(ClipEncode(codec="h264_nvenc", cq=5)) == 1  # never below the scale
+
+
+def test_auto_takes_the_first_encoder_that_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    tried: list[str] = []
+
+    def test_encode(args: list[str]) -> bool:
+        codec = args[args.index("-c:v") + 1]
+        tried.append(codec)
+        return codec in ("hevc_qsv", "h264_nvenc")
+
+    monkeypatch.setattr(encode, "_run_test", test_encode)
+    encode._auto.cache_clear()
+    try:
+        found = resolve(ClipEncode(codec="auto", cq=30), ffmpeg="ffmpeg")
+        assert found is not None and found.codec == "hevc_qsv" and found.cq == 30
+        assert tried == ["av1_nvenc", "hevc_nvenc", "hevc_amf", "hevc_qsv"]
+        assert found.label == "hevc_qsv cq30"
+        monkeypatch.setattr(encode, "_run_test", lambda args: False)
+        encode._auto.cache_clear()
+        assert resolve(ClipEncode(codec="auto"), ffmpeg="ffmpeg") is None  # kept as cut
+        assert resolve(AV1, ffmpeg="ffmpeg") is AV1  # a chosen encoder is not tested
+    finally:
+        encode._auto.cache_clear()
 
 
 def fake_encode(after: Callable[[int], int]) -> Callable[..., Encoded]:
@@ -125,6 +171,40 @@ def test_a_real_clip_gets_smaller_and_keeps_its_length(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.iterdir()] == ["clip.json", "clip.mp4"]  # no leftovers
     [(_, marked)] = list(read_sidecars(tmp_path))
     assert marked.encoded == "av1_nvenc cq34" and marked.original_bytes == result.before
+
+
+def test_a_clip_ffmpeg_keeps_failing_on_is_left_as_cut(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1",
+         "-c:v", h264(), str(clip)],
+        check=True,
+    )  # fmt: skip
+    make_clip(tmp_path, "clip.mp4", clip.read_bytes())
+    bad = ClipEncode(codec="hevc_amf", cq=34, preset="p6")
+    bad_args = encode.encode_args
+
+    def broken(ffmpeg: str, src: Path, dest: Path, enc: ClipEncode, fps: float) -> list[str]:
+        return [*bad_args(ffmpeg, src, dest, enc, fps)[:-1], "-bogus_option", "1", str(dest)]
+
+    for _ in range(2):
+        [(sidecar_path, sidecar)] = pending_clips(tmp_path, bad)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(encode, "encode_args", broken)
+            with pytest.raises(MediaError, match="could not encode"):
+                encode_clip(clip, sidecar_path, sidecar, bad)
+    assert pending_clips(tmp_path, bad) == []  # given up with this encoding...
+    assert len(pending_clips(tmp_path, AV1)) == 1  # ...but another may still work
+    [(_, marked)] = list(read_sidecars(tmp_path))
+    assert marked.failed_encodes == ["hevc_amf cq34", "hevc_amf cq34"] and marked.encoded is None
+    assert [p.name for p in tmp_path.iterdir()] == ["clip.json", "clip.mp4"]
+
+
+@pytest.mark.skipif(not nvenc("av1_nvenc"), reason="no NVENC AV1 encoder here")
+def test_auto_finds_this_machines_encoder() -> None:
+    encode._auto.cache_clear()
+    found = resolve(ClipEncode(codec="auto"))
+    assert found is not None and found.codec == "av1_nvenc"
 
 
 def test_one_pass_per_folder_across_processes(tmp_path: Path) -> None:

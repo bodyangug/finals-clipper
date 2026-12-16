@@ -7,11 +7,19 @@ the CPU, so this waits until the game is closed and stops between clips when it 
 
 The clip keeps its name and timeline; its sidecar records the encoding (`encoded`) and the
 size it had, so a clip is never encoded twice. A clip that would not get smaller is kept as
-it was, and marked all the same.
+it was, and marked all the same. A clip ffmpeg fails on is tried again on the next pass, and
+left as cut after `MAX_FAILURES` failures with the same encoding.
+
+`codec = "auto"` takes the first encoder this machine's GPU and ffmpeg can run (NVIDIA, then
+AMD, then Intel; AV1, then HEVC, then H.264), found with a few frames' test encode. `cq` is on
+AV1's scale; the others get a lower value for the same picture (`QUALITY_OFFSET`, measured
+with VMAF on a 1440p60 game recording: AV1 cq 34 = 97, 35 MB per 10 s; HEVC NVENC cq 26 = 97,
+49 MB; H.264 NVENC cq 26 = 97, 55 MB; HEVC QSV 26 = 97, 37 MB; H.264 QSV 28 = 97, 43 MB).
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import subprocess
 import sys
@@ -34,6 +42,17 @@ log = logging.getLogger(__name__)
 
 # A clip may come out a frame or two shorter or longer; anything more means a broken encode.
 DURATION_TOLERANCE_S = 0.5
+MAX_FAILURES = 2  # failed encodes with one encoding before a clip is left as cut
+
+# "auto": the order encoders are tried in. AV1 on AMD and Intel is left out until checked.
+AUTO_ORDER = (
+    "av1_nvenc", "hevc_nvenc", "hevc_amf", "hevc_qsv", "h264_nvenc", "h264_amf", "h264_qsv",
+)  # fmt: skip
+# Subtracted from `cq` (AV1's scale) for the same picture quality.
+QUALITY_OFFSET = {
+    "av1_nvenc": 0, "hevc_nvenc": 8, "h264_nvenc": 8,
+    "hevc_qsv": 8, "h264_qsv": 6, "hevc_amf": 8, "h264_amf": 8,
+}  # fmt: skip
 
 
 def _run_low(
@@ -44,16 +63,34 @@ def _run_low(
     return subprocess.run(args, capture_output=capture_output, check=check, creationflags=flags)
 
 
+def quality(enc: ClipEncode) -> int:
+    """The encoder's own quality value for `enc.cq` (given on AV1's scale)."""
+    return max(1, enc.cq - QUALITY_OFFSET.get(enc.codec, 0))
+
+
+def video_args(enc: ClipEncode, gop: int) -> list[str]:
+    """`-c:v` and the encoder's options: constant quality, a keyframe every `gop` frames."""
+    codec, q = enc.codec, str(quality(enc))
+    args = ["-c:v", codec]
+    if codec.endswith("_nvenc"):
+        args += ["-preset", enc.preset, "-tune", "hq", "-rc", "vbr", "-cq", q, "-b:v", "0"]
+        if codec != "av1_nvenc":  # their default cap holds HEVC at ~22 Mbit/s whatever cq says
+            args += ["-maxrate", "300M", "-bufsize", "600M"]
+    elif codec.endswith("_qsv"):
+        args += ["-preset", "slower", "-global_quality", q]
+    elif codec.endswith("_amf"):
+        args += ["-quality", "quality", "-rc", "cqp", "-qp_i", q, "-qp_p", q, "-qp_b", q]
+    if codec.startswith("h264_"):
+        args += ["-profile:v", "high"]
+    return [*args, "-g", str(gop)]
+
+
 def encode_args(ffmpeg: str, src: Path, dest: Path, enc: ClipEncode, fps: float) -> list[str]:
     gop = max(1, round(fps * enc.keyframe_s))
     args = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-        "-map", "0:v:0", "-map", "0:a?",
-        "-c:v", enc.codec, "-preset", enc.preset, "-tune", "hq",
-        "-rc", "vbr", "-cq", str(enc.cq), "-b:v", "0", "-g", str(gop),
+        "-map", "0:v:0", "-map", "0:a?", *video_args(enc, gop),
     ]  # fmt: skip
-    if enc.codec == "h264_nvenc":
-        args += ["-profile:v", "high"]
     args += ["-c:a", "copy"]
     if dest.suffix.lower() == ".mp4":
         args += ["-movflags", "+faststart"]  # plays in the browser before it is all loaded
@@ -90,11 +127,13 @@ def encode_clip(
     result = run(encode_args(exe, clip, part, enc, source.fps), capture_output=True, check=False)
     if result.returncode != 0:
         part.unlink(missing_ok=True)
+        _failed(sidecar, sidecar_path, enc)
         tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
         raise MediaError(f"could not encode {clip.name}: {' '.join(tail) or 'ffmpeg failed'}")
     try:
         length = probe(part, ffprobe=ffprobe, run=run).duration_s
         if abs(length - source.duration_s) > DURATION_TOLERANCE_S:
+            _failed(sidecar, sidecar_path, enc)
             raise MediaError(
                 f"{clip.name}: encoded {length:.1f} s long, the clip is {source.duration_s:.1f} s"
             )
@@ -111,6 +150,58 @@ def encode_clip(
     sidecar.original_bytes = before
     sidecar.save(sidecar_path)
     return Encoded(clip, before, after)
+
+
+def _failed(sidecar: ClipSidecar, sidecar_path: Path, enc: ClipEncode) -> None:
+    """Count a failed encode: after MAX_FAILURES with this encoding the clip stays as cut."""
+    sidecar.failed_encodes.append(enc.label)
+    try:
+        sidecar.save(sidecar_path)
+    except OSError as exc:
+        log.warning("could not mark %s: %s", sidecar_path.name, exc)
+
+
+def gave_up(sidecar: ClipSidecar, enc: ClipEncode) -> bool:
+    return sidecar.failed_encodes.count(enc.label) >= MAX_FAILURES
+
+
+def _run_test(args: Sequence[str]) -> bool:
+    try:
+        done = _run_low(args, capture_output=True)
+    except OSError:
+        return False
+    return done.returncode == 0
+
+
+def works(
+    ffmpeg: str, enc: ClipEncode, *, run: Callable[[Sequence[str]], bool] | None = None
+) -> bool:
+    """This machine's GPU and ffmpeg can encode with `enc`: a few frames' test encode."""
+    args = [
+        ffmpeg, "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=black:s=1280x720:r=30", "-frames:v", "5",
+        *video_args(enc, 30), "-f", "null", "-",
+    ]  # fmt: skip
+    return (run or _run_test)(args)
+
+
+@functools.cache
+def _auto(ffmpeg: str, cq: int, preset: str, keyframe_s: float) -> str | None:
+    from finals_clipper.config import ClipEncode
+
+    for codec in AUTO_ORDER:
+        if works(ffmpeg, ClipEncode(codec=codec, cq=cq, preset=preset, keyframe_s=keyframe_s)):  # type: ignore[arg-type]
+            return codec
+    return None
+
+
+def resolve(enc: ClipEncode, *, ffmpeg: str | None = None) -> ClipEncode | None:
+    """`enc` with "auto" replaced by this machine's encoder; None: none works (keep as cut)."""
+    if enc.codec != "auto":
+        return enc
+    exe = ffmpeg or find_tool("ffmpeg")
+    codec = _auto(exe, enc.cq, enc.preset, enc.keyframe_s)
+    return enc.model_copy(update={"codec": codec}) if codec else None
 
 
 @dataclass(slots=True)
@@ -134,12 +225,19 @@ class EncodePass:
         self.after += other.after
 
 
-def pending_clips(output_dir: Path) -> list[tuple[Path, ClipSidecar]]:
-    """Sidecars of clips not re-encoded yet whose clip is there, oldest folder first."""
+def pending_clips(
+    output_dir: Path, enc: ClipEncode | None = None
+) -> list[tuple[Path, ClipSidecar]]:
+    """Sidecars of clips not re-encoded yet whose clip is there, oldest folder first.
+
+    With `enc`, not the clips that failed with it MAX_FAILURES times already.
+    """
     return [
         (path, sidecar)
         for path, sidecar in read_sidecars(output_dir)
-        if sidecar.encoded is None and (path.parent / sidecar.clip).is_file()
+        if sidecar.encoded is None
+        and (enc is None or not gave_up(sidecar, enc))
+        and (path.parent / sidecar.clip).is_file()
     ]
 
 
@@ -163,6 +261,15 @@ def encode_pending(
     done = EncodePass()
     if enc.codec == "copy":
         return done
+    try:
+        found = resolve(enc)
+    except MediaError as exc:  # no ffmpeg
+        log.warning("clips not encoded: %s", exc)
+        return done
+    if found is None:
+        log.warning("no GPU encoder this ffmpeg can use: clips stay as cut")
+        return done
+    enc = found
     if not _ONE_PASS.acquire(blocking=False):
         return None
     try:
@@ -180,7 +287,7 @@ def _encode_all(
     encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded],
 ) -> EncodePass:
     done = EncodePass()
-    todo = pending_clips(output_dir)
+    todo = pending_clips(output_dir, enc)
     for i, (sidecar_path, sidecar) in enumerate(todo):
         if stop():
             done.stopped = True

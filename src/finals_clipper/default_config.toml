@@ -104,7 +104,7 @@ filename = "{time}_{event}-x{count}_s{score}"
 # game stops the pass between clips. "copy" keeps clips as cut. `finals-clipper compress`
 # does all of them by hand.
 [clip.encode]
-codec = "av1_nvenc"         # or hevc_nvenc / h264_nvenc (plays everywhere, ~2x larger)
+codec = "auto"              # the GPU's best: av1_nvenc, else HEVC / H.264 (NVIDIA, AMD, Intel); "copy": as cut
 cq = 34                     # constant quality: higher is smaller and worse (30: ~55 MB, 38: ~33 MB)
 preset = "p6"
 keyframe_s = 2
@@ -120,7 +120,7 @@ post_roll_s = 3
 [scoring]
 points = { elimination = 10, assist = 4, revive = 3 }
 multikill_bonus = [0, 10, 25, 50]   # extra for 1, 2, 3, 4+ eliminations in one clip
-keep_min_score = 20         # clips below this are deleted keep_low_days after cutting
+keep_min_score = 0          # clips below this are deleted keep_low_days after cutting; renamed ones never
 keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps everything
 keep_max_gb = 0             # all clips together at most this big: the lowest-scoring go first; 0 = no limit
 

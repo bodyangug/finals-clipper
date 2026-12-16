@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from finals_clipper.clips import ClipRequest, clip_relative_path, free_name
 from finals_clipper.detectors.player_state import DeathBar
@@ -85,6 +85,8 @@ class ClipSidecar(BaseModel):
     encoded: str | None = None
     original_bytes: int | None = None  # its size as cut, before re-encoding
     title: str | None = None  # the name it was given by hand (renamed); None: as cut
+    # Encodings ffmpeg failed with, once per failure (encode.py gives up after a few).
+    failed_encodes: list[str] = Field(default_factory=list)
 
     def save(self, path: Path) -> None:
         tmp = path.with_name(path.name + ".tmp")
@@ -523,13 +525,16 @@ def prune(
     lowest-scoring ones, the oldest first among equals, until they fit.
 
     Only clips this tool cut are touched: a clip is deleted together with its sidecar,
-    and only when the sidecar names it. Their sizes are the clip files' only.
+    and only when the sidecar names it. A clip that was renamed is kept: someone chose it.
+    Their sizes are the clip files' only.
     """
     cutoff = now - timedelta(days=keep_low_days)
     removed: list[Path] = []
     left: list[tuple[Path, ClipSidecar, int]] = []
     for path, sidecar in read_sidecars(output_dir):
         clip = path.with_name(sidecar.clip)
+        if sidecar.title:
+            continue  # renamed by hand: neither deleted nor counted against the limit
         if keep_min_score > 0 and sidecar.score < keep_min_score and sidecar.created_at <= cutoff:
             removed.append(clip)
             if not dry_run:
