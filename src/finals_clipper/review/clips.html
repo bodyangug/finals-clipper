@@ -36,6 +36,7 @@
           border-radius: 4px; background: var(--kill); cursor: pointer; transition: transform .1s; }
   .mark.assist { background: var(--assist); }
   .mark.revive { background: var(--revive); }
+  .mark.manual { background: var(--text-2); }
   .mark:hover { transform: scale(1.15); }
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12px; color: var(--dim); }
   .legend > span { display: flex; align-items: center; gap: 6px; }
@@ -145,11 +146,12 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const ORDER = ["elimination", "assist", "revive"];
+const ORDER = ["elimination", "assist", "revive", "manual"];
 const FORMS = {
   elimination: ["килл", "килла", "киллов"],
   assist: ["ассист", "ассиста", "ассистов"],
   revive: ["ревайв", "ревайва", "ревайвов"],
+  manual: ["нажатие", "нажатия", "нажатий"],
 };
 const MULTI = { 2: "Двойной килл", 3: "Тройной килл", 4: "Четыре килла" };
 const FILTERS = [
@@ -158,6 +160,7 @@ const FILTERS = [
   ["elimination", "С киллами", (c) => (c.counts.elimination || 0) > 0],
   ["assist", "С ассистами", (c) => (c.counts.assist || 0) > 0],
   ["revive", "С ревайвами", (c) => (c.counts.revive || 0) > 0],
+  ["manual", "Сохранённые кнопкой", (c) => (c.counts.manual || 0) > 0],
 ];
 const SORTS = {
   best: ["Сначала лучшие", (a, b) => b.score - a.score || a.recorded_at.localeCompare(b.recorded_at)],
@@ -190,10 +193,10 @@ function title(c) {
   if (c.title) return c.title;
   const k = c.counts.elimination || 0;
   if (k >= 2) return MULTI[k] || `${k} ${plural(k, FORMS.elimination)}`;
-  const parts = ORDER.filter((x) => c.counts[x]).map((x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`);
-  return parts.join(" + ") || "клип";
+  const parts = ORDER.filter((x) => c.counts[x] && x !== "manual").map((x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`);
+  return parts.join(" + ") || (c.counts.manual ? "Сохранено кнопкой" : "клип");
 }
-const countText = (c, x) => `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`;
+const countText = (c, x) => x === "manual" ? "по кнопке" : `${c.counts[x]} ${plural(c.counts[x], FORMS[x])}`;
 const eventsLine = (c) => ORDER.filter((x) => c.counts[x]).map((x) => countText(c, x)).join(" · ");
 // The badge takes the colour of the clip's main kind: kills, else the more of assists / revives.
 function mainKind(c) {

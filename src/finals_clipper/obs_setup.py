@@ -8,7 +8,9 @@ What the clipper needs from OBS (and `inspect` checks):
 * a scene collection (`[obs.process] collection`) whose scene shows a Game Capture of the
   game, found by its exe: the game scrambles its window title;
 * the WebSocket server on, at the configured port, with a password the clipper knows
-  (the user variable `[obs] password_env`).
+  (the user variable `[obs] password_env`);
+* OBS's "save replay" hotkey on `[obs] save_hotkey` (if set): the player saves a moment
+  with it, and OBS reads the key, not the clipper.
 
 `apply` makes what is missing by writing OBS's own settings files, with OBS closed (it
 rewrites them when it exits), after a backup of everything it touches. A profile and a
@@ -33,6 +35,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from finals_clipper.config import SAVE_HOTKEYS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -89,6 +93,35 @@ def read_json(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def hotkey_keys(ini: configparser.ConfigParser) -> list[str]:
+    """OBS key names bound to "save replay" in a profile."""
+    try:
+        data = json.loads(ini.get("Hotkeys", "ReplayBuffer", fallback="") or "{}")
+        return [str(b.get("key")) for b in data.get("ReplayBuffer.Save", []) if isinstance(b, dict)]
+    except (ValueError, AttributeError):
+        return []
+
+
+def bind_hotkey(ini: configparser.ConfigParser, key: str) -> bool:
+    """Add `key` (an OBS key name, no modifiers) to "save replay"; False if it was there."""
+    try:
+        data = json.loads(ini.get("Hotkeys", "ReplayBuffer", fallback="") or "{}")
+        if not isinstance(data, dict):
+            data = {}
+    except ValueError:
+        data = {}
+    bindings = [b for b in data.get("ReplayBuffer.Save", []) if isinstance(b, dict)]
+    if any(b.get("key") == key and not _modified(b) for b in bindings):
+        return False
+    data["ReplayBuffer.Save"] = [*bindings, {"key": key}]
+    set_values(ini, "Hotkeys", {"ReplayBuffer": json.dumps(data, separators=(",", ":"))})
+    return True
+
+
+def _modified(binding: dict[str, Any]) -> bool:
+    return any(binding.get(m) for m in ("shift", "control", "alt", "command"))
 
 
 def websocket_file(root: Path) -> Path:
@@ -279,6 +312,9 @@ def inspect(
             problems.append(f"в профиле «{proc.profile}» выключен буфер повтора")
         elif int(ini.get("AdvOut", "RecRBTime", fallback="0") or 0) < BUFFER_S:
             problems.append(f"буфер повтора короче {BUFFER_S} с")
+        key = config.obs.save_key
+        if key and SAVE_HOTKEYS[key] not in hotkey_keys(ini):
+            problems.append(f"сохранение по {key} не назначено в OBS")
     collection = read_json(root / "basic" / "scenes" / f"{proc.collection}.json")
     if collection is None:
         problems.append(f"нет коллекции сцен «{proc.collection}»")
@@ -320,7 +356,9 @@ def _backup(root: Path, now: datetime, paths: list[Path]) -> Path | None:
     return backup
 
 
-def _profile(root: Path, name: str, machine: Machine, rec_dir: Path, done: list[str]) -> None:
+def _profile(
+    root: Path, name: str, machine: Machine, rec_dir: Path, hotkey: str | None, done: list[str]
+) -> None:
     folder = root / "basic" / "profiles" / name
     basic_path = folder / "basic.ini"
     new = not basic_path.is_file()
@@ -356,6 +394,7 @@ def _profile(root: Path, name: str, machine: Machine, rec_dir: Path, done: list[
             },
         )  # fmt: skip
     set_values(ini, "Video", {"AutoRemux": "false"})
+    bound = hotkey is not None and bind_hotkey(ini, SAVE_HOTKEYS[hotkey])
     write_ini(basic_path, ini)
     enc_path = folder / "recordEncoder.json"
     current = read_json(enc_path) if not new else None
@@ -371,6 +410,8 @@ def _profile(root: Path, name: str, machine: Machine, rec_dir: Path, done: list[
         )
     else:
         done.append(f"профиль «{name}»: буфер повтора {adv['RecRBTime']} с, расширенный вывод")
+    if bound:
+        done.append(f"сохранение момента по {hotkey}: клавишу читает OBS")
 
 
 def _capture_source(machine: Machine) -> dict[str, Any]:
@@ -542,7 +583,7 @@ def apply(
     done: list[str] = []
     _first_run(root, done)
     rec_dir.mkdir(parents=True, exist_ok=True)
-    _profile(root, proc.profile, machine, rec_dir, done)
+    _profile(root, proc.profile, machine, rec_dir, config.obs.save_key, done)
     _collection(root, proc.collection, machine, done)
     _websocket(root, config.obs.port, config.obs.password_env, set_password, done)
     log.info("OBS set up (%s); backup: %s", "; ".join(done), backup)

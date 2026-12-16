@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
 
-from finals_clipper import autostart
+from finals_clipper import autostart, notify
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -150,6 +150,7 @@ def run_tray(
 
     def setup(icon: Any) -> None:
         icon.visible = True
+        notify.set_sink(lambda title, text: icon.notify(text, title))
         threading.Thread(target=refresh, name="tray", daemon=True).start()
         if quit is not None:  # a restart from the settings page takes the icon down too
             threading.Thread(
@@ -159,4 +160,5 @@ def run_tray(
     try:
         icon.run(setup=setup)
     finally:
+        notify.set_sink(None)
         stop.set()

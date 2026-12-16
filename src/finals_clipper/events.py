@@ -23,6 +23,7 @@ class EventType(StrEnum):
     DEATH = "death"
     ROUND_WIN = "round_win"
     CASHOUT = "cashout"
+    MANUAL = "manual"  # the player saved the moment with the hotkey (OBS's "save replay")
 
     @property
     def label(self) -> str:
@@ -37,6 +38,7 @@ _LABELS: dict[EventType, str] = {
     EventType.DEATH: "death",
     EventType.ROUND_WIN: "roundwin",
     EventType.CASHOUT: "cashout",
+    EventType.MANUAL: "manual",
 }
 
 

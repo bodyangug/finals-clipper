@@ -259,6 +259,12 @@ class SessionRecorder:
             if self._clock() >= deadline:
                 raise ObsError("OBS did not save the replay buffer")
 
+    def last_replay(self) -> Path | None:
+        """The file OBS saved its replay buffer to last (by us or by its hotkey). ObsError."""
+        with self._lock:
+            path = self._last_replay(self._connect(2.0))
+        return Path(path) if path else None
+
     @staticmethod
     def _last_replay(client: ObsClient) -> str | None:
         try:

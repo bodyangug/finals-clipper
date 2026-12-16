@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from finals_clipper.config import AppConfig, ConfigError, parse_config
+from finals_clipper.config import SAVE_HOTKEYS, AppConfig, ConfigError, parse_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -66,6 +66,13 @@ SECTIONS = (
                 choices=(("live", "живой (буфер повтора)"), ("record", "запись матчей")),
             ),
             Setting(
+                "session.notify",
+                "Уведомления",
+                "bool",
+                "Уведомление Windows после матча (сколько клипов и каких) и когда клип "
+                "сохранён по кнопке.",
+            ),
+            Setting(
                 "session.dry_run",
                 "Пробный прогон",
                 "bool",
@@ -88,6 +95,14 @@ SECTIONS = (
             Setting("clip.output_dir", "Папка клипов", "path"),
             Setting("clip.pre_roll_s", "Секунд до события", "float", minimum=0),
             Setting("clip.post_roll_s", "Секунд после события", "float", minimum=0),
+            Setting(
+                "clip.hotkey_s",
+                "Клип по кнопке, секунд до нажатия",
+                "float",
+                "Живой режим: сколько видео до нажатия клавиши сохранения попадает в клип.",
+                minimum=1,
+                maximum=85,
+            ),
             Setting(
                 "clip.merge_gap_s",
                 "Склеивать события ближе, с",
@@ -176,6 +191,14 @@ SECTIONS = (
         (
             Setting("obs.host", "Адрес WebSocket", "text"),
             Setting("obs.port", "Порт WebSocket", "int", minimum=1, maximum=65535),
+            Setting(
+                "obs.save_hotkey",
+                "Клавиша сохранения момента",
+                "choice",
+                "Сохраняет последние секунды игры в клип. Клавишу читает OBS, не клиппер; "
+                "после смены нажмите «Настроить OBS» при закрытом OBS.",
+                choices=(("none", "нет"), *((k, k) for k in SAVE_HOTKEYS)),
+            ),
             Setting("obs.process.manage", "Запускать и закрывать OBS самому", "bool"),
             Setting("obs.process.exe", "obs64.exe", "path"),
             Setting("obs.process.profile", "Профиль OBS", "text"),

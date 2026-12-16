@@ -90,6 +90,7 @@ pre_roll_s = 12             # video kept before an event (per type: [clip.window
 post_roll_s = 4             # and after it
 max_extension_s = 10        # scans: a moment to review groups events within 10 s of its first
 live_chain_s = 40           # live mode: a clip chains events (merge_gap_s) for at most 40 s
+hotkey_s = 30               # live mode: a clip saved with [obs] save_hotkey keeps this much before the press
                             # (pre_roll + 40 + post_roll must fit OBS's 90 s replay buffer)
 merge_gap_s = 15            # recordings: an event < 15 s after the previous one joins its clip
 output_dir = "{clip_dir}"   # set when this file was made: Videos\Finals Clipper
@@ -125,6 +126,7 @@ keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps e
 keep_max_gb = 0             # all clips together at most this big: the lowest-scoring go first; 0 = no limit
 
 [obs]
+save_hotkey = "F8"          # saves the last clip.hotkey_s seconds as a clip; OBS reads the key; "none": off
 host = "localhost"
 port = 4455
 password_env = "OBS_WS_PASSWORD"   # the password itself is never stored in this file
@@ -172,6 +174,7 @@ match_only = true
 # only logs the clips it would save.
 mode = "live"
 dry_run = false
+notify = true                 # Windows notifications: a match's clips, a clip saved with the hotkey
 match_start_s = 2
 match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)
 match_template = "templates/match_hud.png"

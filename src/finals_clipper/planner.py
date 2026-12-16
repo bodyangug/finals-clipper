@@ -46,10 +46,17 @@ class PlannedClip:
         return {kind: counter[kind] for kind in EventType if counter[kind]}
 
 
+# Points of kinds a config's [scoring.points] may not name: a moment saved by hand ranks with
+# a double kill, above what the detector finds alone.
+FALLBACK_POINTS = {EventType.MANUAL: 30.0}
+
+
 def score_events(events: Iterable[GameEvent], scoring: ScoringConfig) -> int:
     """Points for every event, plus a bonus that grows with the eliminations in the clip."""
     counts = Counter(e.kind for e in events)
-    total = sum(scoring.points.get(kind, 0.0) * n for kind, n in counts.items())
+    total = sum(
+        scoring.points.get(kind, FALLBACK_POINTS.get(kind, 0.0)) * n for kind, n in counts.items()
+    )
     kills = counts[EventType.ELIMINATION]
     if kills:
         bonus = scoring.multikill_bonus

@@ -8,7 +8,14 @@ from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from finals_clipper.events import EventType
 from finals_clipper.paths import bundled, default_clip_dir
@@ -144,6 +151,8 @@ class ClipConfig(_Model):
     # Live mode: a clip chains events (merge_gap_s) up to this long after its first, so that
     # pre roll + this + post roll fits OBS's replay buffer (90 s).
     live_chain_s: Seconds = 40.0
+    # Live mode: a clip saved with the hotkey keeps this much video before the key press.
+    hotkey_s: Annotated[float, Field(gt=0.0, le=85.0)] = 30.0
     encode: ClipEncode = Field(default_factory=ClipEncode)
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
@@ -200,15 +209,42 @@ class ObsProcessConfig(_Model):
     close_delay_s: Annotated[float, Field(ge=0.0)] = 60.0
 
 
+# Keys the save hotkey may be (OBS's key names); "" binds none.
+SAVE_HOTKEYS: dict[str, str] = {
+    **{f"F{n}": f"OBS_KEY_F{n}" for n in range(5, 13)},
+    "Insert": "OBS_KEY_INSERT",
+    "Home": "OBS_KEY_HOME",
+    "PageUp": "OBS_KEY_PAGEUP",
+    "Pause": "OBS_KEY_PAUSE",
+    "Num*": "OBS_KEY_NUMASTERISK",
+    "Num+": "OBS_KEY_NUMPLUS",
+}
+
+
 class ObsConfig(_Model):
     host: str = "localhost"
     port: Annotated[int, Field(ge=1, le=65535)] = 4455
     password_env: str = "OBS_WS_PASSWORD"
+    # The key OBS saves its replay buffer with ("Настроить OBS" binds it); live mode cuts the
+    # last clip.hotkey_s of each such save into a clip. "none": no key.
+    save_hotkey: str = "F8"
     process: ObsProcessConfig = Field(default_factory=ObsProcessConfig)
 
     def password(self) -> str | None:
         """Read the WebSocket password from the environment; it is never stored in the file."""
         return os.environ.get(self.password_env) or None
+
+    @property
+    def save_key(self) -> str | None:
+        """The save hotkey's name ("F8"), None when there is none."""
+        return self.save_hotkey if self.save_hotkey in SAVE_HOTKEYS else None
+
+    @field_validator("save_hotkey")
+    @classmethod
+    def _known_key(cls, value: str) -> str:
+        if value not in ("none", *SAVE_HOTKEYS):
+            raise ValueError(f"unknown key {value!r}; none or one of: {', '.join(SAVE_HOTKEYS)}")
+        return value
 
 
 def _default_row_templates() -> dict[EventType, Path]:
@@ -289,6 +325,8 @@ class SessionConfig(_Model):
     # moments after its events; no recording (needs match_only and the replay buffer on).
     mode: Literal["record", "live"] = "record"
     dry_run: bool = False  # live mode: log the clips it would save, save none
+    # A Windows notification when a match ends (its clips) and when the hotkey saved a clip.
+    notify: bool = True
     match_start_s: Seconds = 2.0
     match_end_s: Seconds = 30.0
     match_template: Path = Path("templates/match_hud.png")

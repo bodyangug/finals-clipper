@@ -2,15 +2,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from finals_clipper import notify
 from finals_clipper.config import AppConfig
 from finals_clipper.events import EventType, GameEvent, Timestamp
-from finals_clipper.live_clip import LiveClipper
+from finals_clipper.live_clip import LiveClipper, match_summary
 from finals_clipper.media import MediaError, VideoInfo
 from finals_clipper.process import read_sidecars
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ELIM, ASSIST = EventType.ELIMINATION, EventType.ASSIST
 START = datetime(2026, 12, 13, 20, 0, 0)
@@ -32,18 +36,41 @@ class FakeSaver:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.saved: list[Path] = []
+        self.last: Path | None = None  # by us or by OBS's hotkey
 
     def save_replay(self) -> Path:
         path = self.folder / f"Replay {len(self.saved) + 1}.mkv"
         path.write_bytes(b"replay")
         self.saved.append(path)
+        self.last = path
         return path
+
+    def hotkey(self, name: str) -> Path:
+        """The player pressed OBS's save key."""
+        path = self.folder / name
+        path.write_bytes(b"replay")
+        self.last = path
+        return path
+
+    def last_replay(self) -> Path | None:
+        return self.last
+
+
+@pytest.fixture
+def shown() -> Iterator[list[tuple[str, str]]]:
+    """Notifications the tray would show."""
+    seen: list[tuple[str, str]] = []
+    notify.set_sink(lambda title, text: seen.append((title, text)))
+    yield seen
+    notify.set_sink(None)
 
 
 def make(
-    tmp_path: Path, **kw: Any
+    tmp_path: Path, *, session: dict[str, Any] | None = None, **kw: Any
 ) -> tuple[LiveClipper, Time, FakeSaver, list[tuple[float, float]]]:
-    config = AppConfig.model_validate({"clip": {"output_dir": str(tmp_path / "clips")}})
+    config = AppConfig.model_validate(
+        {"clip": {"output_dir": str(tmp_path / "clips")}, "session": session or {}}
+    )
     now, saver = Time(), FakeSaver(tmp_path)
     cuts: list[tuple[float, float]] = []
 
@@ -131,3 +158,76 @@ def test_a_buffer_that_cannot_be_cut_is_kept_whole(tmp_path: Path) -> None:
     [entry] = clipper.snapshot()["saved"]
     assert entry["clips"] == ["Replay 1.mkv"]
     assert (tmp_path / "clips" / "2026-12-13" / "Replay 1.mkv").exists()
+
+
+def test_a_hotkey_save_becomes_a_clip_of_its_last_seconds(
+    tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    saver.hotkey("Replay old.mkv")  # from before the match: not this match's
+    clipper.arm()
+    clipper.check_hotkey()
+    assert cuts == [] and (tmp_path / "Replay old.mkv").exists()
+
+    pressed = saver.hotkey("Replay pressed.mkv")
+    now.advance(1.0)
+    clipper.tick()  # polls OBS once a second
+    assert cuts == [(BUFFER_S - 30, BUFFER_S)]  # the last hotkey_s (30 s)
+    assert not pressed.exists()  # cut, then deleted like our own saves
+    [(_, sidecar)] = list(read_sidecars(tmp_path / "clips"))
+    assert sidecar.counts == {EventType.MANUAL: 1} and sidecar.score == 30
+    assert sidecar.clip.endswith("_manual-x1.mp4")
+    assert shown == [("Клип сохранён", "по F8: последние 30 с")]
+    clipper.check_hotkey()
+    assert len(cuts) == 1  # the same save is not cut twice
+
+
+def test_a_hotkey_save_just_before_ours_is_not_taken_for_it(tmp_path: Path) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(10)
+    saver.hotkey("Replay pressed.mkv")  # pressed before the clipper polled
+    now.advance(9.9)  # due now; no poll in between (the poll comes after due saves)
+    clipper._last_poll = now.mono
+    clipper.tick()
+    assert len(cuts) == 2  # the player's clip first, then the kill's from our own save
+    kinds = sorted(next(iter(s.counts)) for _, s in read_sidecars(tmp_path / "clips"))
+    assert kinds == [ELIM, EventType.MANUAL]
+
+
+def test_the_match_end_sums_up_its_clips(tmp_path: Path, shown: list[tuple[str, str]]) -> None:
+    clipper, now, _, _ = make(tmp_path)
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(3)
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(20)
+    clipper.tick()
+    clipper.on_event(event(ASSIST, now.wall))
+    now.advance(1)
+    clipper.disarm()
+    assert shown[-1] == ("Матч закончился", "2 клипа: 2 килла, 1 ассист")
+
+    shown.clear()
+    clipper.arm()
+    clipper.disarm()
+    assert shown == []  # no clips, nothing to say
+
+
+def test_no_notifications_when_they_are_off(tmp_path: Path, shown: list[tuple[str, str]]) -> None:
+    clipper, now, _, _ = make(tmp_path, session={"notify": False})
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(1)
+    clipper.disarm()
+    assert shown == []
+
+
+def test_match_summary_forms() -> None:
+    from collections import Counter
+
+    assert match_summary(1, Counter({ELIM: 1})) == "1 клип: 1 килл"
+    assert match_summary(5, Counter({EventType.REVIVE: 5})) == "5 клипов: 5 ревайвов"
+    assert match_summary(21, Counter({ASSIST: 22})) == "21 клип: 22 ассиста"
+    assert match_summary(2, Counter({ELIM: 1, EventType.MANUAL: 1})) == "2 клипа: 1 килл, кнопкой 1"

@@ -9,6 +9,11 @@ last event, or the extension is over and its post roll filmed), the buffer is
 saved, and the clip window is cut out of the saved file without re-encoding, with the same
 naming, score and sidecar JSON as clips cut from recordings. The saved buffer is deleted.
 
+The player can save a moment too, with OBS's own "save replay" hotkey (`[obs] save_hotkey`,
+bound by the OBS set-up): no key is read here. Every second the clipper asks OBS for the
+file it saved last; one it did not save itself is the player's, and its last `hotkey_s` are
+cut into a clip of a `manual` event. When the match ends, a notification sums up its clips.
+
 Times: an event carries the wall time of its popup's first frame. The saved file ends when
 the save was asked for, so it starts `duration` before that; event times inside it follow.
 """
@@ -18,14 +23,16 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from finals_clipper import notify
 from finals_clipper.clips import ClipPolicy, ClipScheduler, move_clip
-from finals_clipper.events import GameEvent, Timestamp
+from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.media import MediaError, cut_copy, probe
-from finals_clipper.planner import score_events
+from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
 from finals_clipper.process import cut_clip, plan
 
 if TYPE_CHECKING:
@@ -39,12 +46,37 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TICK_S = 0.25
+HOTKEY_POLL_S = 1.0  # how often OBS is asked whether the player saved the buffer
 
 
 class ReplaySaver(Protocol):
     def save_replay(self) -> Path:
         """Save the replay buffer; returns the file once it is written. ObsError if not."""
         ...
+
+    def last_replay(self) -> Path | None:
+        """The file OBS saved the buffer to last, by whoever. ObsError if OBS is gone."""
+        ...
+
+
+KIND_FORMS = {
+    EventType.ELIMINATION: ("килл", "килла", "киллов"),
+    EventType.ASSIST: ("ассист", "ассиста", "ассистов"),
+    EventType.REVIVE: ("ревайв", "ревайва", "ревайвов"),
+}
+
+
+def match_summary(clips: int, kinds: Counter[EventType]) -> str:
+    """ "5 клипов: 3 килла, 1 ассист, 2 ревайва" for the end-of-match notification."""
+    head = f"{clips} {notify.plural(clips, 'клип', 'клипа', 'клипов')}"
+    parts = [
+        f"{n} {notify.plural(n, *KIND_FORMS[kind])}"
+        for kind, n in sorted(kinds.items(), key=lambda kv: list(EventType).index(kv[0]))
+        if kind in KIND_FORMS and n
+    ]
+    if kinds[EventType.MANUAL]:
+        parts.append(f"кнопкой {kinds[EventType.MANUAL]}")
+    return head + (": " + ", ".join(parts) if parts else "")
 
 
 @dataclass(slots=True)
@@ -94,6 +126,10 @@ class LiveClipper:
         self._thread: threading.Thread | None = None
         self._background = background  # tick on a thread of its own (tests tick by hand)
         self.history: list[SavedClip] = []  # newest last
+        self._seen: Path | None = None  # the last saved buffer known not to be the player's
+        self._last_poll = -1e9
+        self._clips = 0  # this match's clips, for the notification at its end
+        self._kinds: Counter[EventType] = Counter()
 
     # --- the match ------------------------------------------------------------------------
 
@@ -104,6 +140,13 @@ class LiveClipper:
                 return
             self._armed = True
             self._scheduler = ClipScheduler(self._policy)
+            self._clips, self._kinds = 0, Counter()
+        try:  # what OBS saved before this match is not a hotkey save of this one
+            self._seen = self._saver.last_replay()
+        except Exception as exc:
+            log.debug("last replay unknown: %s", exc)
+            self._seen = None
+        self._last_poll = self._clock()
         self._stop.clear()
         if self._background:
             self._thread = threading.Thread(target=self._run, name="live-clipper", daemon=True)
@@ -126,8 +169,14 @@ class LiveClipper:
         if flush:
             for request in waiting:
                 self._save(request)
+            self.check_hotkey()  # a save just before the match ended
         elif waiting:
             log.warning("buffer gone: %d clips not saved", len(waiting))
+        with self._lock:
+            clips, kinds = self._clips, self._kinds
+            self._clips, self._kinds = 0, Counter()
+        if clips and self.config.session.notify:
+            notify.notify("Матч закончился", match_summary(clips, kinds))
 
     @property
     def armed(self) -> bool:
@@ -156,6 +205,54 @@ class LiveClipper:
             due = self._scheduler.pop_due(self._clock()) if self._armed else []
         for request in due:
             self._save(request)
+        if self._armed and self._clock() - self._last_poll >= HOTKEY_POLL_S:
+            self._last_poll = self._clock()
+            self.check_hotkey()
+
+    def check_hotkey(self) -> None:
+        """Cut a clip from a buffer the player saved with OBS's hotkey, if there is a new one."""
+        with self._saving:
+            self._hotkey_locked()
+
+    def _hotkey_locked(self) -> None:
+        try:
+            last = self._saver.last_replay()
+        except Exception as exc:  # OBS busy or gone: the session loop sees to that
+            log.debug("could not ask OBS for its last replay: %s", exc)
+            return
+        if last is None or last == self._seen:
+            return
+        self._seen = last
+        entry = SavedClip(self._now().strftime("%H:%M:%S"), 1)
+        try:
+            if self.dry_run or not last.is_file():
+                log.info("hotkey save %s: dry run or gone, no clip", last.name)
+                return
+            entry.clips = self._cut_hotkey(last)
+        except Exception as exc:
+            log.exception("could not cut the clip saved with the hotkey")
+            entry.error = str(exc)
+        with self._lock:
+            self.history = [*self.history[-49:], entry]
+        if entry.clips and self.config.session.notify:
+            key = self.config.obs.save_key or "клавише"
+            notify.notify("Клип сохранён", f"по {key}: последние {self.config.clip.hotkey_s:.0f} с")
+
+    def _cut_hotkey(self, replay: Path) -> list[str]:
+        """The last `hotkey_s` of a buffer the player saved, as a clip of a `manual` event."""
+        saved = self._now()
+        info = self._prober(replay)
+        starts = saved - timedelta(seconds=info.duration_s)
+        press = GameEvent(
+            EventType.MANUAL, Timestamp(mono=info.duration_s, wall=saved), confidence=1.0
+        )
+        [clip] = plan_clips(
+            [press],
+            max_extension_s=0.0,
+            default_window=Window(self.config.clip.hotkey_s, 0.0),
+            bounds=(0.0, info.duration_s),
+        )
+        return self._cut_planned(replay, [clip], starts)
 
     def _run(self) -> None:
         while not self._stop.wait(TICK_S):
@@ -179,6 +276,8 @@ class LiveClipper:
                 self.history = [*self.history[-49:], entry]
 
     def _cut(self, request: ClipRequest) -> list[str]:
+        # A save of the player's not seen yet would pass for ours' "before" and be lost.
+        self._hotkey_locked()
         asked = self._now()
         replay = self._saver.save_replay()
         info = self._prober(replay)
@@ -195,15 +294,23 @@ class LiveClipper:
             log.warning(
                 "the buffer is shorter than the clip: it starts %.1f s late", -events[0].at.mono
             )
+        self._seen = replay  # ours, not the player's
+        return self._cut_planned(replay, plan(events, self.config, info.duration_s), starts)
+
+    def _cut_planned(self, replay: Path, clips: list[PlannedClip], starts: datetime) -> list[str]:
+        """Cut `clips` out of a saved buffer, then delete it (kept whole if cutting fails)."""
         made: list[str] = []
         try:
-            for clip in plan(events, self.config, info.duration_s):
+            for clip in clips:
                 score = score_events(clip.events, self.config.scoring)
                 final, _ = cut_clip(
                     replay, clip, score, self.config, self._out, starts, self._now(),
                     cutter=self._cutter,
                 )  # fmt: skip
                 made.append(final.name)
+                with self._lock:
+                    self._clips += 1
+                    self._kinds.update(e.kind for e in clip.events)
                 log.info("live clip %s (%s)", final, _describe(clip.events))
         except MediaError:
             if made:
@@ -212,6 +319,8 @@ class LiveClipper:
             dest = self._out / starts.strftime("%Y-%m-%d") / replay.name
             final = move_clip(replay, dest)
             log.warning("could not cut the replay; kept it whole as %s", final)
+            with self._lock:
+                self._clips += 1
             return [final.name]
         replay.unlink(missing_ok=True)
         return made

@@ -54,7 +54,7 @@ def test_a_fresh_obs_gets_everything(setup: dict[str, object]) -> None:
     assert not before.ready and len(before.problems) == 3  # profile, scenes, WebSocket
     result = run(setup)
     assert result.backup is None  # nothing was there to keep
-    assert len(result.done) == 4  # first run, profile, scenes, WebSocket
+    assert len(result.done) == 5  # first run, profile, hotkey, scenes, WebSocket
 
     basic = read_ini(root / "basic" / "profiles" / "FinalsClipper" / "basic.ini")
     assert basic.get("Output", "Mode") == "Advanced"
@@ -62,6 +62,7 @@ def test_a_fresh_obs_gets_everything(setup: dict[str, object]) -> None:
     assert basic.get("AdvOut", "RecEncoder") == "obs_nvenc_h264_tex"
     assert basic.get("AdvOut", "RecFilePath") == (setup["rec"]).as_posix()  # type: ignore[attr-defined]
     assert basic.get("Video", "OutputCX") == "2560" and basic.get("Video", "AutoRemux") == "false"
+    assert obs_setup.hotkey_keys(basic) == ["OBS_KEY_F8"]  # the format OBS 33 reads
     encoder = json.loads((root / "basic/profiles/FinalsClipper/recordEncoder.json").read_text())
     assert encoder["keyint_sec"] == 1 and encoder["rate_control"] == "CQP"
 
@@ -86,7 +87,8 @@ def test_an_existing_setup_is_adjusted_not_replaced(setup: dict[str, object]) ->
     profile.mkdir(parents=True)
     (profile / "basic.ini").write_text(
         "[Output]\nMode=Simple\n[AdvOut]\nRecFilePath=D:/video\nRecEncoder=obs_x264\n"
-        "RecRB=false\nRecRBTime=20\n[Video]\nBaseCX=1920\nBaseCY=1080\n",
+        "RecRB=false\nRecRBTime=20\n[Video]\nBaseCX=1920\nBaseCY=1080\n[Hotkeys]\n"
+        'ReplayBuffer={"ReplayBuffer.Save":[{"key":"OBS_KEY_F8","shift":true}]}\n',
         encoding="utf-8-sig",
     )
     (profile / "recordEncoder.json").write_text('{"rate_control": "CRF", "keyint_sec": 0}')
@@ -111,6 +113,8 @@ def test_an_existing_setup_is_adjusted_not_replaced(setup: dict[str, object]) ->
     assert basic.get("AdvOut", "RecFilePath") == "D:/video"  # the user's choices stay
     assert basic.get("AdvOut", "RecEncoder") == "obs_x264"
     assert basic.get("Video", "BaseCX") == "1920"
+    saves = json.loads(basic.get("Hotkeys", "ReplayBuffer"))["ReplayBuffer.Save"]
+    assert saves == [{"key": "OBS_KEY_F8", "shift": True}, {"key": "OBS_KEY_F8"}]  # theirs kept
     encoder = json.loads((profile / "recordEncoder.json").read_text())
     assert encoder == {"rate_control": "CRF", "keyint_sec": 1}  # only the keyframes
     data = json.loads((scenes / "FinalsClipper.json").read_text(encoding="utf-8"))
