@@ -267,5 +267,7 @@
   "в имени нельзя использовать: {chars}": "a name can't contain: {chars}",
   "имя {stem} занято Windows": "the name {stem} is reserved by Windows",
   "имя длиннее {n} символов": "the name is longer than {n} characters",
-  "удалить": "delete"
+  "удалить": "delete",
+  "клавиши": "keys",
+  "Наложить на копию для Discord схему клавиш и мыши": "Put the key and mouse overlay on the Discord copy"
 }

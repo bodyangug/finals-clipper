@@ -261,7 +261,7 @@ class LibraryApp:
             ) from None
         return {"deleted": file}
 
-    def share_clip(self, file: str, action: str) -> dict[str, Any]:
+    def share_clip(self, file: str, action: str, *, keys: bool = False) -> dict[str, Any]:
         """Show a clip in Explorer, put it on the clipboard, or make its Discord copy (which
         then goes on the clipboard: Ctrl+V in Discord attaches it)."""
         from finals_clipper import share
@@ -279,7 +279,9 @@ class LibraryApp:
                 return {"path": str(clip), "copied": True, "size": clip.stat().st_size}
             if action == "discord":
                 folder = self.library.clip_dir() / share.DISCORD_FOLDER
-                made = share.for_discord(clip, folder)
+                changes = self.library.clip_keys(clip) if keys else []
+                overlay = share.Keys(changes, self.library.keys_position()) if changes else None
+                made = share.for_discord(clip, folder, keys=overlay)
                 copied = True
                 try:
                     share.copy_file(made, caption)

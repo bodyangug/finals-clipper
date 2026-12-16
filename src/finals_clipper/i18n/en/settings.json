@@ -34,7 +34,6 @@
   "Для всего, чего нет выше (пороги детектора, области экрана, очки).\n        Сохраняется только файл, который проходит проверку; прежний остаётся в": "For everything not listed above (detector thresholds, screen regions, scoring). Only a file that passes validation is saved; the previous one is kept as",
   "Сохранить файл": "Save file",
   "Вернуть как в файле": "Revert to file",
-
   "Изменено: {n} поле": "{n} unsaved change|{n} unsaved changes",
   "Изменено: {n} поля": "{n} unsaved changes",
   "Изменено: {n} полей": "{n} unsaved changes",
@@ -71,7 +70,6 @@
   "Перезапущено.": "Restarted.",
   "Приложение перезапустилось, но, видимо, на другом адресе: откройте его из значка в трее.": "The app restarted, but probably at a different address: open it from the tray icon.",
   "Отчёт собран, папка открыта: {path}": "Report created, folder opened: {path}",
-
   "Сессия": "Session",
   "Работать с игрой": "Watch the game",
   "Следить за игрой: включать OBS, писать матчи или буфер, резать клипы.": "Watch for the game: start OBS, record matches or run the replay buffer, cut clips.",
@@ -96,7 +94,6 @@
   "Русский": "Russian",
   "Режим разработчика": "Developer mode",
   "Показывает записи матчей и их разметку, что видит детектор, все настройки и config.toml целиком. Нужен для подстройки детектора.": "Shows match recordings and their labels, what the detector sees, every setting and the whole config.toml. Used to tune the detector.",
-
   "Секунд до события": "Seconds before the event",
   "Секунд после события": "Seconds after the event",
   "Клип по кнопке, секунд до нажатия": "Hotkey clip, seconds before the press",
@@ -116,7 +113,6 @@
   "не сжимать": "Don't compress",
   "Качество сжатия (cq)": "Compression quality (cq)",
   "Больше — меньше файл и хуже картинка. 34: ~6 раз меньше, на глаз без потерь. Шкала AV1: для HEVC и H.264 значение пересчитывается к тому же качеству.": "Higher means a smaller file and a worse picture. 34: about 6× smaller with no visible loss. AV1 scale: for HEVC and H.264 the value is converted to the same quality.",
-
   "Хранение": "Storage",
   "Клипы ниже стольки очков…": "Clips scoring below…",
   "0 — хранить все. Переименованные клипы не удаляются никогда.": "0 keeps them all. Renamed clips are never deleted.",
@@ -129,7 +125,6 @@
   "0 — не удалять по возрасту.": "0 never deletes by age.",
   "Все записи не больше, ГБ": "All recordings at most, GB",
   "0 — без предела.": "0 means no limit.",
-
   "Адрес WebSocket": "WebSocket host",
   "Порт WebSocket": "WebSocket port",
   "Клавиша сохранения момента": "Save-moment key",
@@ -140,7 +135,6 @@
   "Коллекция сцен OBS": "OBS scene collection",
   "Закрывать OBS через, с после игры": "Close OBS after the game, s",
   "Пароль WebSocket хранится не в файле, а в переменной Windows: см. ниже.": "The WebSocket password isn't kept in the file but in a Windows variable: see below.",
-
   "Захват": "Capture",
   "Кадров в секунду детектора": "Detector frames per second",
   "Пороги подобраны под 30.": "Thresholds are tuned for 30.",
@@ -149,7 +143,6 @@
   "Видеокарта (cuda)": "GPU (cuda)",
   "процессор": "CPU",
   "Процессор": "CPU",
-
   "{label}: ожидается да/нет": "{label}: expected yes or no",
   "{label}: ожидается число": "{label}: expected a number",
   "{label}: «{value}» — не число": "{label}: “{value}” is not a number",
@@ -179,7 +172,6 @@
   "имя переменной {name} недопустимо": "invalid variable name {name}",
   "недопустимый символ в значении": "the value contains a character that isn't allowed",
   "переменные пользователя задаются так только в Windows": "user variables can only be set this way on Windows",
-
   "нет профиля «{profile}»": "no “{profile}” profile",
   "в профиле «{profile}» простой режим вывода": "profile “{profile}” uses Simple output mode",
   "в профиле «{profile}» выключен буфер повтора": "replay buffer is off in profile “{profile}”",
@@ -202,7 +194,6 @@
   "в коллекции «{name}» нет сцен: добавьте сцену в OBS": "scene collection “{name}” has no scenes: add a scene in OBS",
   "OBS не установлен: скачайте его с obsproject.com и установите": "OBS isn't installed: download it from obsproject.com and install it",
   "OBS запущен: закройте его (Файл → Выход) и нажмите ещё раз": "OBS is running: close it (File → Exit) and try again",
-
   "Finals Clipper — первый запуск": "Finals Clipper — first-time setup",
   "Добро пожаловать в Finals Clipper": "Welcome to Finals Clipper",
   "Три шага, и клиппер готов: дальше он сам запускает OBS вместе с игрой и\n    сохраняет киллы, ассисты и ревайвы в клипы.": "Three steps and Finals Clipper is ready: from then on it starts OBS along with the game and saves your kills, assists and revives as clips.",
@@ -232,7 +223,6 @@
   "Перезапускается с новыми настройками…": "Restarting with the new settings…",
   "Клиппер перезапустился, но, видимо, на другом адресе: откройте его из значка в трее.": "Finals Clipper restarted, but probably at a different address: open it from the tray icon.",
   "Клиппер не отвечает: {error}": "Finals Clipper isn't responding: {error}",
-
   "Finals Clipper — что делает и чего не делает": "Finals Clipper — what it does and doesn't do",
   "Что делает Finals Clipper и чего не делает": "What Finals Clipper does and doesn't do",
   "Клиппер смотрит на экран так же, как его видит стример, и сохраняет моменты\n    через OBS. В процесс игры он не заходит, её память не читает и ничего в неё не\n    рисует.": "Finals Clipper looks at the screen the same way a streamer's software sees it, and saves moments through OBS. It does not enter the game's process, does not read its memory and does not draw anything into it.",
@@ -253,7 +243,6 @@
   "Не рисует поверх игры": "Does not draw over the game",
   ": никаких оверлеев.": ": no overlays.",
   "Не нажимает клавиши и не двигает мышь": "Does not press keys or move the mouse",
-  "за игрока и не читает\n          клавиатуру: клавишу сохранения момента слушает OBS.": "for the player and does not read the keyboard: OBS listens for the save-moment key.",
   "Не отправляет данные в интернет.": "Does not send data to the internet.",
   "Клипы, настройки и журнал\n          остаются на этом компьютере; страница приложения открыта только для него\n          (127.0.0.1).": "Clips, settings and the log stay on this computer; the app's page is open only to this computer (127.0.0.1).",
   "Античит": "Anti-cheat",
@@ -266,5 +255,21 @@
   "Настройки и журнал — в": "Settings and the log: in",
   "и папке": "and the",
   "(путь — в Настройках).": "folder (the path is shown in Settings).",
-  "Пароль OBS WebSocket — только в переменной Windows вашей учётной записи, не в\n        файлах.": "The OBS WebSocket password: only in a Windows variable of your user account, not in files."
+  "Пароль OBS WebSocket — только в переменной Windows вашей учётной записи, не в\n        файлах.": "The OBS WebSocket password: only in a Windows variable of your user account, not in files.",
+  "за игрока. Клавиатуру не читает, пока не включена схема клавиш: тогда во время матча, пока игра на переднем плане, клиппер 60 раз в секунду спрашивает у Windows, нажаты ли 30 игровых клавиш и 5 кнопок мыши. Без перехвата, нажатия хранятся только внутри клипов. Клавишу сохранения момента слушает OBS.": "for the player. It does not read the keyboard unless the key overlay is on: then, during a match and while the game is in front, it asks Windows 60 times a second whether 30 game keys and 5 mouse buttons are down. Nothing is hooked, and the presses are kept only inside clips. OBS listens for the save-moment key.",
+  "Схема клавиш и мыши": "Key and mouse overlay",
+  "Живой режим: во время матча, пока игра на переднем плане, запоминать нажатия игровых клавиш и кнопок мыши (без перехвата, только для клипов). «Для Discord» тогда может наложить схему на копию. Включается после перезапуска.": "Live mode: during a match, while the game is in front, note which game keys and mouse buttons are held (nothing is hooked; only for clips). “For Discord” can then lay the overlay on the copy. Takes effect after a restart.",
+  "Где схема на видео": "Overlay position",
+  "слева посередине": "middle left",
+  "Слева посередине": "Middle left",
+  "справа посередине": "middle right",
+  "Справа посередине": "Middle right",
+  "слева внизу": "bottom left",
+  "Слева внизу": "Bottom left",
+  "справа внизу": "bottom right",
+  "Справа внизу": "Bottom right",
+  "слева вверху": "top left",
+  "Слева вверху": "Top left",
+  "справа вверху": "top right",
+  "Справа вверху": "Top right"
 }

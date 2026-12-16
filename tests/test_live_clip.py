@@ -9,6 +9,7 @@ import pytest
 from finals_clipper import notify
 from finals_clipper.config import AppConfig
 from finals_clipper.events import EventType, GameEvent, Timestamp
+from finals_clipper.input_log import InputRecorder
 from finals_clipper.live_clip import LiveClipper, match_summary
 from finals_clipper.media import MediaError, VideoInfo
 from finals_clipper.process import read_sidecars
@@ -255,3 +256,42 @@ def test_a_long_match_without_events_is_reported(
     now.advance(600)
     clipper.disarm()
     assert clipper.quiet_matches == 0  # it sees the game after all
+
+
+def test_the_keys_held_during_a_clip_go_into_its_sidecar(tmp_path: Path) -> None:
+    held: set[str] = set()
+    clock = Time()
+    inputs = InputRecorder(
+        lambda: True, read=lambda keys: set(held), clock=lambda: clock.wall.timestamp(),
+        background=False,
+    )  # fmt: skip
+    clipper, now, _saver, _cuts = make(tmp_path, inputs=inputs)
+    clock = now  # the recorder reads the clipper's wall clock
+    clipper.arm()
+    held.add("W")
+    inputs.poll()  # W held long before the clip starts
+    now.advance(20)
+    first = now.wall
+    held.add("LMB")
+    inputs.poll()
+    now.advance(0.25)
+    held.discard("LMB")
+    inputs.poll()
+    clipper.on_event(event(ELIM, first))
+    now.advance(16)
+    clipper.tick()
+    [(_path, sidecar)] = list(read_sidecars(tmp_path / "clips"))
+    start = (first - sidecar.recorded_at).total_seconds()
+    assert sidecar.inputs == [
+        (0.0, "W", True), (round(start, 3), "LMB", True), (round(start + 0.25, 3), "LMB", False),
+    ]  # fmt: skip
+
+
+def test_without_the_keys_setting_a_sidecar_has_none(tmp_path: Path) -> None:
+    clipper, now, _saver, _cuts = make(tmp_path)
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(20)
+    clipper.tick()
+    [(_path, sidecar)] = list(read_sidecars(tmp_path / "clips"))
+    assert sidecar.inputs is None

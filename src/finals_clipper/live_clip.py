@@ -41,7 +41,9 @@ if TYPE_CHECKING:
 
     from finals_clipper.clips import ClipRequest
     from finals_clipper.config import AppConfig
+    from finals_clipper.input_log import InputRecorder
     from finals_clipper.media import VideoInfo
+    from finals_clipper.process import ClipSidecar
 
 log = logging.getLogger(__name__)
 
@@ -111,8 +113,10 @@ class LiveClipper:
         prober: Callable[[Path], VideoInfo] = probe,
         cutter: Callable[[Path, Path, float, float], float] = cut_copy,
         background: bool = True,
+        inputs: InputRecorder | None = None,
     ) -> None:
         self.config = config
+        self._inputs = inputs  # the keys held, for the overlay ([clip] keys)
         self._saver = saver
         self._out = output_dir or config.clip.output_dir
         self.dry_run = dry_run
@@ -154,6 +158,8 @@ class LiveClipper:
             log.debug("last replay unknown: %s", exc)
             self._seen = None
         self._last_poll = self._clock()
+        if self._inputs is not None:
+            self._inputs.start()
         self._stop.clear()
         if self._background:
             self._thread = threading.Thread(target=self._run, name="live-clipper", daemon=True)
@@ -179,6 +185,8 @@ class LiveClipper:
             self.check_hotkey()  # a save just before the match ended
         elif waiting:
             log.warning("buffer gone: %d clips not saved", len(waiting))
+        if self._inputs is not None:
+            self._inputs.stop()
         with self._lock:
             clips, kinds, events = self._clips, self._kinds, self._events
             self._clips, self._kinds = 0, Counter()
@@ -332,10 +340,11 @@ class LiveClipper:
         try:
             for clip in clips:
                 score = score_events(clip.events, self.config.scoring)
-                final, _ = cut_clip(
+                final, sidecar = cut_clip(
                     replay, clip, score, self.config, self._out, starts, self._now(),
                     cutter=self._cutter,
                 )  # fmt: skip
+                self._attach_inputs(final, sidecar)
                 made.append(final.name)
                 with self._lock:
                     self._clips += 1
@@ -353,6 +362,20 @@ class LiveClipper:
             return [final.name]
         replay.unlink(missing_ok=True)
         return made
+
+    def _attach_inputs(self, clip: Path, sidecar: ClipSidecar) -> None:
+        """The keys held during the clip go into its sidecar, for the overlay."""
+        if self._inputs is None:
+            return
+        try:
+            length = sidecar.source_end_s - sidecar.source_start_s
+            changes = self._inputs.between(
+                sidecar.recorded_at, sidecar.recorded_at + timedelta(seconds=length)
+            )
+            sidecar.inputs = changes
+            sidecar.save(clip.with_suffix(".json"))
+        except Exception:  # the clip matters more than its overlay
+            log.exception("could not keep the keys of %s", clip.name)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

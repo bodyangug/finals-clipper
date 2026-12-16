@@ -85,3 +85,28 @@ def test_a_real_clip_fits_discord(tmp_path: Path) -> None:
     assert out.stat().st_size <= DISCORD_LIMIT and out != clip
     got = probe(out)
     assert got.codec == "h264" and abs(got.duration_s - 4) < 0.2
+
+
+def test_the_key_overlay_goes_on_a_copy_of_its_own(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=2",
+         "-c:v", h264(), str(clip)],
+        check=True,
+    )  # fmt: skip
+    changes = [(0.0, "W", True), (1.0, "W", False), (1.0, "LMB", True)]
+    out = for_discord(clip, tmp_path / "Discord", keys=share.Keys(changes, "bottom-left"))
+    assert out.name == "clip.keys.mp4"  # beside the plain copy, not instead of it
+    got = probe(out)
+    assert got.codec == "h264" and abs(got.duration_s - 2) < 0.2
+    # A small h264 clip is shared as it is, but not when the overlay goes on it.
+    assert for_discord(clip, tmp_path / "Discord") == clip
+
+
+def test_overlay_args_feed_the_frames_on_stdin() -> None:
+    p = plan(info(10), 9_000_000)
+    args = share.discord_args("ffmpeg", Path("a.mkv"), Path("b.mp4"), p, "h264_nvenc",
+                              ((400, 194), (32, 500)))  # fmt: skip
+    assert args[args.index("-s") + 1] == "400x194" and "pipe:0" in args
+    graph = args[args.index("-filter_complex") + 1]
+    assert "overlay=32:500" in graph and "-vf" not in args

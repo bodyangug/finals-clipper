@@ -343,6 +343,8 @@ def test_recording_clips_are_listed_served_and_cut(server: tuple[int, Path]) -> 
     ).save(clip.with_suffix(".json"))  # fmt: skip
     [listed] = call_json(port, "GET", "/api/rec?" + R)["clips"]
     assert listed["file"] == "2026-12-11/18-00-14_elim-x1.mp4" and listed["score"] == 10
+    [entry] = call_json(port, "GET", "/api/cliplist")["clips"]
+    assert entry["keys"] is False  # no keys were noted for it
     status, headers, body = call(port, "GET", f"/clip?{R}&c={listed['file']}")
     assert status == 200 and body == b"clip bytes" and headers["Content-Type"] == "video/mp4"
     for c in ("2026-12-11/18-00-14_elim-x1.json", "../video/match.mkv", "nope.mp4"):
@@ -632,3 +634,36 @@ def test_renaming_a_recording_over_http(server: tuple[int, Path]) -> None:
     assert call(port, "POST", "/api/clip/share?c=x.mp4&do=copy", {})[0] == 404
     assert call(port, "POST", "/api/clip/share?c=x.mp4", {})[0] == 400  # no action
     assert call(port, "POST", "/api/reveal", {"path": "C:/Windows/notepad.exe"})[0] == 404
+
+
+def test_the_discord_copy_takes_the_clip_keys_when_asked(
+    server: tuple[int, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finals_clipper import share
+
+    port, review_dir = server
+    clip = review_dir.parent.parent / "clips" / "2026-12-11" / "18-00-14_elim-x1.mp4"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(b"clip bytes")
+    ClipSidecar(
+        clip=clip.name, created_at=datetime(2026, 12, 11, 19),
+        recorded_at=datetime(2026, 12, 11, 18),
+        score=10, counts={ELIM: 1}, source="match.mkv",
+        source_start_s=6, source_end_s=18, planned_start_s=6, events=[],
+        inputs=[(0.0, "W", True), (1.5, "W", False)],
+    ).save(clip.with_suffix(".json"))  # fmt: skip
+    [entry] = call_json(port, "GET", "/api/cliplist")["clips"]
+    assert entry["keys"] is True
+    asked: list[share.Keys | None] = []
+
+    def for_discord(src: Path, folder: Path, *, keys: share.Keys | None = None) -> Path:
+        asked.append(keys)
+        return src
+
+    monkeypatch.setattr(share, "for_discord", for_discord)
+    monkeypatch.setattr(share, "copy_file", lambda path, caption="": None)
+    q = "/api/clip/share?c=2026-12-11/18-00-14_elim-x1.mp4&do=discord"
+    call_json(port, "POST", q, {})
+    call_json(port, "POST", q + "&keys=1", {})
+    assert asked[0] is None
+    assert asked[1] == share.Keys([(0.0, "W", True), (1.5, "W", False)], "middle-left")

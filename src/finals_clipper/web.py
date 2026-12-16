@@ -244,7 +244,8 @@ def make_handler(
             elif path == "/api/clip/rename":
                 self._json(app.rename_clip(self._arg(q, "c"), body))
             elif path == "/api/clip/share":
-                self._json(app.share_clip(self._arg(q, "c"), self._arg(q, "do")))
+                keys = q.get("keys") == "1"
+                self._json(app.share_clip(self._arg(q, "c"), self._arg(q, "do"), keys=keys))
             elif path == "/api/reveal":
                 self._json(app.reveal_file(str(body.get("path") or "")))
             elif path == "/api/rec/rename":

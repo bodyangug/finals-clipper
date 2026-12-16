@@ -374,6 +374,20 @@ class Library:
     def clip_dir(self) -> Path:
         return self.output_dir or self.config().clip.output_dir
 
+    def clip_keys(self, clip: Path) -> list[tuple[float, str, bool]]:
+        """The keys held during a clip (its sidecar's), [] if it has none."""
+        try:
+            sidecar = ClipSidecar.model_validate_json(clip.with_suffix(".json").read_bytes())
+        except (ValidationError, OSError):
+            return []
+        return list(sidecar.inputs or [])
+
+    def keys_position(self) -> str:
+        try:
+            return self.config().clip.keys_position
+        except Exception:
+            return "middle-left"
+
     def share_caption(self) -> str:
         """What goes on the clipboard next to a shared clip ("": nothing)."""
         try:
@@ -437,6 +451,7 @@ class Library:
                     "source": source.name,
                     "source_key": keys.get(same_path(source)),
                     "source_start_s": sidecar.source_start_s,
+                    "keys": bool(sidecar.inputs),  # the key overlay can be laid on it
                     "events": [
                         {"kind": e.kind.value, "t": round(e.t_s, 2)} for e in sidecar.events
                     ],

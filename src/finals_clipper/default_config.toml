@@ -96,6 +96,8 @@ post_roll_s = 4             # and after it
 max_extension_s = 10        # scans: a moment to review groups events within 10 s of its first
 live_chain_s = 40           # live mode: a clip chains events (merge_gap_s) for at most 40 s
 share_caption = "Клип сделан с помощью Finals Clipper"  # with a copied clip on the clipboard; "": none
+keys = false                # live mode: note the game keys held in a match, for the key overlay
+keys_position = "middle-left"  # where the overlay goes: middle-/bottom-/top- + left/right
 hotkey_s = 30               # live mode: a clip saved with [obs] save_hotkey keeps this much before the press
                             # (pre_roll + 40 + post_roll must fit OBS's 90 s replay buffer)
 merge_gap_s = 15            # recordings: an event < 15 s after the previous one joins its clip

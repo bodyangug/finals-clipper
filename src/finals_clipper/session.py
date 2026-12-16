@@ -36,6 +36,7 @@ from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.encode import EncodePass, encode_pending
 from finals_clipper.game import find_processes
+from finals_clipper.input_log import InputRecorder
 from finals_clipper.live_clip import LiveClipper
 from finals_clipper.obs import ObsAuthError, ObsClient, ObsError, ObsRequestError, game_frame
 from finals_clipper.obs_launcher import ObsLauncher, ObsLaunchError
@@ -642,6 +643,11 @@ class SessionRunner:
                     recorder,
                     output_dir=output_dir,
                     dry_run=s.dry_run,
+                    inputs=(
+                        InputRecorder.for_game(config.game.process_names)
+                        if config.clip.keys
+                        else None
+                    ),
                 )
                 if live
                 else None

@@ -3,20 +3,23 @@ clipboard (Ctrl+V in Discord or a chat then attaches it)."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import os
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from finals_clipper.media import NO_WINDOW, MediaError, find_tool, probe
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
+    from finals_clipper.input_log import Change
     from finals_clipper.media import VideoInfo
 
 log = logging.getLogger(__name__)
@@ -100,15 +103,70 @@ def h264_encoder(ffmpeg: str) -> str:
     return "libx264"
 
 
-def discord_args(ffmpeg: str, src: Path, dst: Path, p: Plan, encoder: str) -> list[str]:
+@dataclass(frozen=True, slots=True)
+class Keys:
+    """The key overlay for a copy: the clip's key changes and where the overlay goes."""
+
+    changes: Sequence[Change]
+    position: str = "middle-left"
+
+
+def out_width(info: VideoInfo, height: int) -> int:
+    """The width ffmpeg's scale=-2:height gives."""
+    return max(2, round(info.width * height / info.height / 2) * 2)
+
+
+def discord_args(
+    ffmpeg: str,
+    src: Path,
+    dst: Path,
+    p: Plan,
+    encoder: str,
+    overlay: tuple[tuple[int, int], tuple[int, int]] | None = None,
+) -> list[str]:
+    """ffmpeg's arguments; with `overlay` ((width, height), (x, y)) a second input of raw
+    RGBA frames comes on stdin and is laid over the video."""
+    if overlay is None:
+        video = ["-map", "0:v:0", "-vf", f"scale=-2:{p.height},fps={p.fps}"]
+        extra_in: list[str] = []
+    else:
+        (w, h), (x, y) = overlay
+        extra_in = ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w}x{h}", "-r", str(p.fps),
+                    "-i", "pipe:0"]  # fmt: skip
+        graph = (
+            f"[0:v]scale=-2:{p.height},fps={p.fps},setpts=PTS-STARTPTS[v];"
+            f"[1:v]setpts=PTS-STARTPTS[k];[v][k]overlay={x}:{y}:eof_action=pass[out]"
+        )
+        video = ["-filter_complex", graph, "-map", "[out]"]
     return [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-        "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", f"scale=-2:{p.height},fps={p.fps}", "-pix_fmt", "yuv420p",
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), *extra_in,
+        *video, "-map", "0:a:0?", "-pix_fmt", "yuv420p",
         *video_args(encoder, p.video_kbps),
         "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ac", "2",
         "-movflags", "+faststart", str(dst),
     ]  # fmt: skip
+
+
+def _run_fed(args: Sequence[str], frames: Iterable[bytes]) -> subprocess.CompletedProcess[bytes]:
+    """Run ffmpeg with `frames` written to its stdin."""
+    proc = subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        creationflags=NO_WINDOW,
+    )  # fmt: skip
+    errors: list[bytes] = []
+    reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)  # type: ignore[union-attr]
+    reader.start()
+    try:
+        for frame in frames:
+            proc.stdin.write(frame)  # type: ignore[union-attr]
+    except (BrokenPipeError, OSError):
+        pass  # ffmpeg stopped early: its error says why
+    finally:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()  # type: ignore[union-attr]
+    code = proc.wait()
+    reader.join(timeout=5)
+    return subprocess.CompletedProcess(args, code, b"", b"".join(errors))
 
 
 def for_discord(
@@ -118,10 +176,15 @@ def for_discord(
     ffmpeg: str | None = None,
     ffprobe: str | None = None,
     run: Callable[[Sequence[str]], subprocess.CompletedProcess[bytes]] = _run,
+    run_fed: Callable[
+        [Sequence[str], Iterable[bytes]], subprocess.CompletedProcess[bytes]
+    ] = _run_fed,
     encoder: str | None = None,
+    keys: Keys | None = None,
 ) -> Path:
-    """A copy of `clip` under 10 MB in `folder` (made once: a fresh copy is reused)."""
-    dst = folder / f"{clip.stem}.mp4"
+    """A copy of `clip` under 10 MB in `folder` (made once: a fresh copy is reused); with
+    `keys`, the key overlay on it."""
+    dst = folder / (f"{clip.stem}.keys.mp4" if keys else f"{clip.stem}.mp4")
     fresh = dst.is_file() and dst.stat().st_mtime >= clip.stat().st_mtime
     if fresh and dst.stat().st_size <= DISCORD_LIMIT:
         return dst
@@ -130,7 +193,7 @@ def for_discord(
     except MediaError as exc:
         raise ShareError(f"не удалось прочитать клип: {exc}") from None
     small = clip.stat().st_size <= DISCORD_TARGET and clip.suffix.lower() == ".mp4"
-    if small and info.codec == "h264":
+    if small and info.codec == "h264" and keys is None:
         return clip  # already small and playable: shared as it is
     exe = ffmpeg or find_tool("ffmpeg")
     folder.mkdir(parents=True, exist_ok=True)
@@ -139,7 +202,15 @@ def for_discord(
     budget = DISCORD_TARGET
     for _ in range(3):  # the rate control may overshoot: aim lower and again
         p = plan(info, budget)
-        done = run(discord_args(exe, clip, part, p, enc))
+        if keys is None:
+            done = run(discord_args(exe, clip, part, p, enc))
+        else:
+            from finals_clipper.key_overlay import KeyOverlay, frames, overlay_height, placement
+
+            pic = KeyOverlay(overlay_height(p.height))
+            spot = placement((out_width(info, p.height), p.height), pic.size, keys.position)
+            args = discord_args(exe, clip, part, p, enc, (pic.size, spot))
+            done = run_fed(args, frames(keys.changes, info.duration_s, p.fps, pic))
         if done.returncode != 0:
             part.unlink(missing_ok=True)
             message = done.stderr.decode("utf-8", errors="replace").strip().splitlines()

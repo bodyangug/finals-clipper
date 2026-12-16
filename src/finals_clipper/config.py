@@ -156,6 +156,12 @@ class ClipConfig(_Model):
     # Text put on the clipboard next to a shared clip's file (Discord pastes it with the
     # message); "" for none.
     share_caption: str = "Клип сделан с помощью Finals Clipper"  # noqa: RUF001
+    # Live mode: note the game keys and mouse buttons held during a match (only while the
+    # game is in front), for the key overlay on a clip's copy.
+    keys: bool = False
+    keys_position: Literal[
+        "middle-left", "middle-right", "bottom-left", "bottom-right", "top-left", "top-right"
+    ] = "middle-left"
     encode: ClipEncode = Field(default_factory=ClipEncode)
     # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
     # the clip, so a chain of kills 10 s and then 14 s apart is one clip.

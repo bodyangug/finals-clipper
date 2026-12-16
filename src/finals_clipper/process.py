@@ -87,6 +87,8 @@ class ClipSidecar(BaseModel):
     title: str | None = None  # the name it was given by hand (renamed); None: as cut
     # Encodings ffmpeg failed with, once per failure (encode.py gives up after a few).
     failed_encodes: list[str] = Field(default_factory=list)
+    # The keys held during the clip ([clip] keys): [seconds from its start, key, down].
+    inputs: list[tuple[float, str, bool]] | None = None
 
     def save(self, path: Path) -> None:
         tmp = path.with_name(path.name + ".tmp")
