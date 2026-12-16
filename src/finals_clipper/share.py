@@ -7,13 +7,14 @@ import contextlib
 import functools
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from finals_clipper.media import NO_WINDOW, MediaError, find_tool, probe
+from finals_clipper.media import NO_WINDOW, MediaError, find_tool, probe, run_tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -29,6 +30,7 @@ DISCORD_TARGET = 9_300_000  # what the bitrate aims at: muxing and the rate cont
 AUDIO_KBPS = 96
 MIN_VIDEO_KBPS = 250  # below this a clip is mush: too long for 10 MB
 DISCORD_FOLDER = "Discord"
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # the clips' day folders
 # H.264 plays everywhere Discord does (AV1 and HEVC do not embed on every client).
 # libx264 is in a GPL ffmpeg; the exe's LGPL one has libopenh264 instead.
 H264_ORDER = ("h264_nvenc", "h264_qsv", "h264_amf", "libx264", "libopenh264")
@@ -83,7 +85,7 @@ def video_args(encoder: str, kbps: int) -> list[str]:
 
 
 def _run(args: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, capture_output=True, check=False, creationflags=NO_WINDOW)
+    return run_tool(args, timeout_s=600.0)
 
 
 @functools.cache
@@ -157,10 +159,14 @@ def _run_fed(args: Sequence[str], frames: Iterable[bytes]) -> subprocess.Complet
     reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)  # type: ignore[union-attr]
     reader.start()
     try:
-        for frame in frames:
-            proc.stdin.write(frame)  # type: ignore[union-attr]
-    except (BrokenPipeError, OSError):
-        pass  # ffmpeg stopped early: its error says why
+        for frame in frames:  # an error making a frame stops ffmpeg: no half-drawn copy
+            try:
+                proc.stdin.write(frame)  # type: ignore[union-attr]
+            except OSError:  # ffmpeg stopped early (a broken pipe): its error says why
+                break
+    except BaseException:
+        proc.kill()
+        raise
     finally:
         with contextlib.suppress(OSError):
             proc.stdin.close()  # type: ignore[union-attr]
@@ -184,7 +190,9 @@ def for_discord(
 ) -> Path:
     """A copy of `clip` under 10 MB in `folder` (made once: a fresh copy is reused); with
     `keys`, the key overlay on it."""
-    dst = folder / (f"{clip.stem}.keys.mp4" if keys else f"{clip.stem}.mp4")
+    # The day's folder in the name: clips of different days may share a time of day.
+    stem = f"{clip.parent.name}_{clip.stem}" if DAY.fullmatch(clip.parent.name) else clip.stem
+    dst = folder / (f"{stem}.keys.mp4" if keys else f"{stem}.mp4")
     fresh = dst.is_file() and dst.stat().st_mtime >= clip.stat().st_mtime
     if fresh and dst.stat().st_size <= DISCORD_LIMIT:
         return dst
@@ -210,7 +218,11 @@ def for_discord(
             pic = KeyOverlay(overlay_height(p.height))
             spot = placement((out_width(info, p.height), p.height), pic.size, keys.position)
             args = discord_args(exe, clip, part, p, enc, (pic.size, spot))
-            done = run_fed(args, frames(keys.changes, info.duration_s, p.fps, pic))
+            try:
+                done = run_fed(args, frames(keys.changes, info.duration_s, p.fps, pic))
+            except Exception as exc:
+                part.unlink(missing_ok=True)
+                raise ShareError(f"схема клавиш не наложилась: {exc}") from None
         if done.returncode != 0:
             part.unlink(missing_ok=True)
             message = done.stderr.decode("utf-8", errors="replace").strip().splitlines()

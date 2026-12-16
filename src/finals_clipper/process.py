@@ -240,7 +240,7 @@ def process_recording(
     | None = None,
 ) -> ProcessResult:
     """Detect, gate and cut. `on_scored(info, tracks, fps)` gets the score tracks of the pass
-    (session mode saves them as the recording's review scan)."""
+    once its clips are cut (session mode saves them as the recording's review scan)."""
     report = progress or (lambda stage, done, total: None)
     video = video.resolve()
     info = probe(video)
@@ -258,8 +258,6 @@ def process_recording(
         threads=config.review.scan_threads,
         on_frame=lambda t: report("scan", t, info.duration_s),
     )
-    if on_scored is not None:
-        on_scored(info, tracks, rate)
     events = detect_events(tracks, config, rate, recorded_at)
     events, dropped = gate_dead(video, info, events, config)
     planned = plan(events, config, info.duration_s)
@@ -274,6 +272,10 @@ def process_recording(
         now=now,
         progress=report,
     )
+    # Only now: a saved scan lets the clean-up delete the recording (`storage`), so it must
+    # not be there while the recording's clips are not cut yet.
+    if on_scored is not None:
+        on_scored(info, tracks, rate)
     return ProcessResult(info, recorded_at, events, results, dropped)
 
 

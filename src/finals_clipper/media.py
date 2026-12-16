@@ -43,10 +43,37 @@ class Runner(Protocol):
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
+# ffmpeg/ffprobe that runs longer than this hangs (a network drive, a GPU driver): it is
+# stopped and fails, so one stuck run does not hold up every recording and clip after it.
+TOOL_TIMEOUT_S = 1800.0
+
+
+def run_tool(
+    args: Sequence[str],
+    *,
+    capture_output: bool = True,
+    check: bool = False,
+    timeout_s: float = TOOL_TIMEOUT_S,
+    creationflags: int = NO_WINDOW,
+) -> subprocess.CompletedProcess[bytes]:
+    """subprocess.run for ffmpeg/ffprobe: no console window, and a run past `timeout_s` is
+    killed and fails like any failed run (CalledProcessError with `check`)."""
+    try:
+        return subprocess.run(
+            args, capture_output=capture_output, check=check, timeout=timeout_s,
+            creationflags=creationflags,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        message = f"{Path(args[0]).name} timed out after {timeout_s:.0f} s".encode()
+        if check:
+            raise subprocess.CalledProcessError(-1, list(args), b"", message) from None
+        return subprocess.CompletedProcess(list(args), -1, b"", message)
+
+
 def _run(
     args: Sequence[str], *, capture_output: bool, check: bool
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, capture_output=capture_output, check=check, creationflags=NO_WINDOW)
+    return run_tool(args, capture_output=capture_output, check=check)
 
 
 def find_tool(name: str) -> str:

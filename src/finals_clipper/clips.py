@@ -118,6 +118,10 @@ class ClipScheduler:
     def pending_count(self) -> int:
         return len(self._pending)
 
+    def last_mono(self) -> float | None:
+        """When the newest waiting event happened (None: nothing waits)."""
+        return self._pending[-1].events[-1].at.mono if self._pending else None
+
     def add(self, event: GameEvent) -> None:
         if self._pending and event.at.mono < self._pending[-1].events[-1].at.mono:
             raise ValueError("events must arrive in time order")

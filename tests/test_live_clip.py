@@ -12,6 +12,7 @@ from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.input_log import InputRecorder
 from finals_clipper.live_clip import LiveClipper, match_summary
 from finals_clipper.media import MediaError, VideoInfo
+from finals_clipper.obs import ObsError
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
@@ -295,3 +296,46 @@ def test_without_the_keys_setting_a_sidecar_has_none(tmp_path: Path) -> None:
     clipper.tick()
     [(_path, sidecar)] = list(read_sidecars(tmp_path / "clips"))
     assert sidecar.inputs is None
+
+
+def test_an_event_a_hair_out_of_order_still_joins_the_clip(tmp_path: Path) -> None:
+    clipper, now, _saver, _cuts = make(tmp_path)
+    clipper.arm()
+    first = now.wall
+    clipper.on_event(event(ELIM, first + timedelta(seconds=0.05)))
+    clipper.on_event(event(ASSIST, first))  # its streak was shorter: reported second
+    now.advance(20)
+    clipper.tick()
+    [(_path, sidecar)] = list(read_sidecars(tmp_path / "clips"))
+    assert sidecar.counts == {ELIM: 1, ASSIST: 1}
+
+
+def test_a_buffer_no_clip_fits_is_kept_whole_not_deleted(tmp_path: Path) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    clipper.arm()
+    # Reported 200 s late: the moment is no longer in the 90 s buffer.
+    clipper.on_event(event(ELIM, now.wall - timedelta(seconds=200)))
+    now.advance(1)
+    clipper.tick()
+    [replay] = saver.saved
+    assert cuts == [] and not replay.exists()
+    assert list((tmp_path / "clips").rglob(replay.name))  # moved into the clips, whole
+
+
+def test_a_save_of_ours_written_late_is_not_taken_for_a_press(tmp_path: Path) -> None:
+    clipper, now, saver, cuts = make(tmp_path)
+    clipper.arm()
+    real_save = saver.save_replay
+
+    def slow() -> Path:
+        real_save()  # OBS writes it, but answers too late
+        raise ObsError("OBS did not save the replay buffer")
+
+    saver.save_replay = slow  # type: ignore[method-assign]
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(20)
+    clipper.tick()
+    now.advance(2)
+    clipper.tick()  # the hotkey poll now sees that file
+    assert cuts == []  # no "saved with F8" clip for a key nobody pressed
+    assert [bool(h.error) for h in clipper.history] == [True]  # only our failed save

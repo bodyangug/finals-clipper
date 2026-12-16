@@ -56,6 +56,9 @@ log = logging.getLogger(__name__)
 
 RETRY_S = 30.0  # retry a failed start of recording this often while the game runs
 HEALTH_S = 10.0  # check that OBS is still recording this often
+# OBS not answering this many health checks in a row (while its process lives) is a lost
+# recording; fewer is a busy OBS (a slow answer, a dropped connection) and is asked again.
+HEALTH_TRIES = 3
 
 
 # --- the game ------------------------------------------------------------------------------
@@ -107,14 +110,23 @@ def game_probe(names: tuple[str, ...]) -> Callable[[], bool]:
 def newest_recording(folder: Path, since: float) -> Path | None:
     """The video in `folder` last written at or after `since` (epoch seconds)."""
     best: tuple[float, Path] | None = None
-    if not folder.is_dir():
+    try:
+        if not folder.is_dir():
+            return None
+        for p in folder.iterdir():
+            if p.suffix.lower() not in VIDEO_SUFFIXES:
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:  # gone meanwhile
+                continue
+            if mtime >= since and (best is None or mtime > best[0]):
+                best = (mtime, p)
+    except OSError as exc:  # the folder's drive went away
+        log.warning("cannot look into %s: %s", folder, exc)
         return None
-    for p in folder.iterdir():
-        if p.suffix.lower() not in VIDEO_SUFFIXES or not p.is_file():
-            continue
-        mtime = p.stat().st_mtime
-        if mtime >= since and (best is None or mtime > best[0]):
-            best = (mtime, p)
     return best[1] if best else None
 
 
@@ -200,6 +212,12 @@ class SessionRecorder:
             client = self._prepare()
             what = "replay buffer" if self.replay else "recording"
             if client.request(self._status).get("outputActive"):
+                if not self.recording and self.started_at is not None and self.launcher.owns():
+                    # The OBS we started, where we started an output before: it is ours (a
+                    # health check gave up on it). Take it back rather than disown it.
+                    self.recording, self.foreign = True, False
+                    log.info("OBS's %s runs: taken back as ours", what)
+                    return
                 self.foreign = not self.recording
                 if self.foreign:
                     log.info("OBS's %s already runs: it is left to the user", what)
@@ -223,11 +241,14 @@ class SessionRecorder:
                 self.foreign = False
                 return None
             self.recording = False
-            try:
-                path = self._connect(5.0).request(self._stop).get("outputPath")
-            except ObsError as exc:
-                log.warning("could not stop the %s (%s)", self._stop, exc)
-                path = None
+            path = None
+            for attempt in (1, 2):  # a busy OBS: once more on a new connection
+                try:
+                    path = self._connect(5.0).request(self._stop).get("outputPath")
+                    break
+                except ObsError as exc:
+                    log.warning("could not stop the %s (%s), try %d", self._stop, exc, attempt)
+                    self._drop_locked()
             if self.replay:
                 log.info("replay buffer stopped")
                 return None
@@ -278,9 +299,12 @@ class SessionRecorder:
     def drop(self) -> None:
         """Forget the connection (OBS went away)."""
         with self._lock:
-            if self._client is not None:
-                self._client.close()
-                self._client = None
+            self._drop_locked()
+
+    def _drop_locked(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
 
 # --- processing ----------------------------------------------------------------------------
@@ -314,7 +338,8 @@ def wait_until_written(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """Return once the file has stopped growing (OBS may still be finishing it)."""
+    """Return once the file has stopped growing (OBS may still be finishing it); TimeoutError
+    if it still grows after `timeout_s` (something still writes it: not ready to cut)."""
     deadline = clock() + timeout_s
     last = -1
     while clock() < deadline:
@@ -323,6 +348,7 @@ def wait_until_written(
             return
         last = size
         sleep(settle_s)
+    raise TimeoutError(f"{path.name} is still being written")
 
 
 class SessionProcessor:
@@ -609,6 +635,7 @@ class SessionRunner:
         # idle one keeps OBS from finishing its shutdown).
         self.before_obs_close: Callable[[], None] | None = None
         self._state = _State()
+        self._obs_misses = 0  # health checks in a row OBS did not answer
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -701,13 +728,15 @@ class SessionRunner:
             self._begin()
         elif change == "exited":
             self._note("игра закрыта")
-            self._finish_recording()
-            self.processor.submit_encode()  # clips cut in the game (live mode) and any left
-            self.match.reset()
-            with self._lock:
-                st.phase, st.error, st.retry_at, st.view = "idle", None, None, ""
-            if self.recorder.launcher.owns():
-                st.close_at = now + self.config.obs.process.close_delay_s
+            try:
+                self._finish_recording()
+            finally:  # whatever happened to the last recording, the session goes idle
+                self.processor.submit_encode()  # clips cut in the game (live mode), any left
+                self.match.reset()
+                with self._lock:
+                    st.phase, st.error, st.retry_at, st.view = "idle", None, None, ""
+                if self.recorder.launcher.owns():
+                    st.close_at = now + self.config.obs.process.close_delay_s
         elif self.watcher.running:
             if st.retry_at is not None and now >= st.retry_at:
                 self._begin()
@@ -814,10 +843,21 @@ class SessionRunner:
         self._state.checked_at = self._clock()
         try:
             if self.recorder.is_recording():
+                self._obs_misses = 0
                 return
             problem = "OBS перестал писать"
         except ObsError as exc:
+            self._obs_misses += 1
+            alive = self.recorder.launcher.running()
+            if alive and self._obs_misses < HEALTH_TRIES:
+                log.warning(
+                    "OBS did not answer (%s), %d of %d: asked again on a new connection",
+                    exc, self._obs_misses, HEALTH_TRIES,
+                )  # fmt: skip
+                self.recorder.drop()
+                return
             problem = f"OBS не отвечает: {exc}"
+        self._obs_misses = 0
         log.warning("%s; the recording so far is processed, recording starts again", problem)
         self._note(problem)
         if self.clipper is not None:

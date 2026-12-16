@@ -148,3 +148,18 @@ def test_gpu_decoder_is_tried_once_per_recording(tmp_path: Path) -> None:
     mpeg4 = VideoInfo(1280, 720, 60.0, 30.0, "mpeg4")
     assert gpu_decoder(video, mpeg4, ffmpeg="ffmpeg-ok", run=works) is None
     assert gpu_decoder(video, None, ffmpeg="ffmpeg-ok", run=works) is None
+
+
+def test_a_hung_tool_is_stopped_and_fails() -> None:
+    import subprocess
+    import sys
+    import time
+
+    from finals_clipper.media import run_tool
+
+    started = time.monotonic()
+    done = run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout_s=0.5)
+    assert done.returncode == -1 and b"timed out" in done.stderr
+    assert time.monotonic() - started < 10
+    with pytest.raises(subprocess.CalledProcessError):
+        run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout_s=0.5, check=True)

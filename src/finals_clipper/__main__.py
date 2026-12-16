@@ -593,7 +593,10 @@ def cmd_session(args: argparse.Namespace) -> int:
     stop = threading.Event()
     try:
         while not stop.is_set():
-            runner.step()
+            try:
+                runner.step()
+            except Exception:  # as SessionRunner.run: a bug must not end the session
+                logging.getLogger("finals_clipper").exception("session step failed")
             stop.wait(2.0)
     except KeyboardInterrupt:
         pass

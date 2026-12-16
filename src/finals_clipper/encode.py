@@ -19,7 +19,6 @@ with VMAF on a 1440p60 game recording: AV1 cq 34 = 97, 35 MB per 10 s; HEVC NVEN
 
 from __future__ import annotations
 
-import functools
 import logging
 import subprocess
 import sys
@@ -28,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from finals_clipper.filelock import FileLock
-from finals_clipper.media import NO_WINDOW, MediaError, Runner, find_tool, probe
+from finals_clipper.media import NO_WINDOW, MediaError, Runner, find_tool, probe, run_tool
 from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
@@ -60,7 +59,7 @@ def _run_low(
 ) -> subprocess.CompletedProcess[bytes]:
     """ffmpeg below normal priority: whatever else runs comes first."""
     flags = (subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0) | NO_WINDOW
-    return subprocess.run(args, capture_output=capture_output, check=check, creationflags=flags)
+    return run_tool(args, capture_output=capture_output, check=check, creationflags=flags)
 
 
 def quality(enc: ClipEncode) -> int:
@@ -166,8 +165,8 @@ def gave_up(sidecar: ClipSidecar, enc: ClipEncode) -> bool:
 
 
 def _run_test(args: Sequence[str]) -> bool:
-    try:
-        done = _run_low(args, capture_output=True)
+    try:  # five frames: a GPU that needs longer is not one to encode with
+        done = run_tool(args, timeout_s=60.0)
     except OSError:
         return False
     return done.returncode == 0
@@ -185,12 +184,20 @@ def works(
     return (run or _run_test)(args)
 
 
-@functools.cache
+_AUTO: dict[tuple[str, int, str, float], str] = {}  # what worked, per ffmpeg and settings
+
+
 def _auto(ffmpeg: str, cq: int, preset: str, keyframe_s: float) -> str | None:
+    """The first encoder that works. Only a found one is remembered: a GPU busy or asleep
+    at the first try gets another chance on the next pass."""
     from finals_clipper.config import ClipEncode
 
+    key = (ffmpeg, cq, preset, keyframe_s)
+    if key in _AUTO:
+        return _AUTO[key]
     for codec in AUTO_ORDER:
         if works(ffmpeg, ClipEncode(codec=codec, cq=cq, preset=preset, keyframe_s=keyframe_s)):  # type: ignore[arg-type]
+            _AUTO[key] = codec
             return codec
     return None
 

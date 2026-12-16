@@ -88,7 +88,8 @@ def test_a_real_clip_fits_discord(tmp_path: Path) -> None:
 
 
 def test_the_key_overlay_goes_on_a_copy_of_its_own(tmp_path: Path) -> None:
-    clip = tmp_path / "clip.mp4"
+    clip = tmp_path / "2026-12-16" / "clip.mp4"
+    clip.parent.mkdir()
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=2",
          "-c:v", h264(), str(clip)],
@@ -96,7 +97,8 @@ def test_the_key_overlay_goes_on_a_copy_of_its_own(tmp_path: Path) -> None:
     )  # fmt: skip
     changes = [(0.0, "W", True), (1.0, "W", False), (1.0, "LMB", True)]
     out = for_discord(clip, tmp_path / "Discord", keys=share.Keys(changes, "bottom-left"))
-    assert out.name == "clip.keys.mp4"  # beside the plain copy, not instead of it
+    # Beside the plain copy, not instead of it; named with its day (times repeat across days).
+    assert out.name == "2026-12-16_clip.keys.mp4"
     got = probe(out)
     assert got.codec == "h264" and abs(got.duration_s - 2) < 0.2
     # A small h264 clip is shared as it is, but not when the overlay goes on it.

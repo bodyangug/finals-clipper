@@ -27,6 +27,8 @@ from finals_clipper.obs_launcher import (
 )
 from finals_clipper.process import ClipResult, ProcessResult
 from finals_clipper.session import (
+    HEALTH_S,
+    HEALTH_TRIES,
     GameWatcher,
     SessionProcessor,
     SessionRecorder,
@@ -818,3 +820,31 @@ def test_low_space_on_the_clips_drive_is_noted_at_a_match_start(
     runner.step()
     assert any("мало места" in line for line in runner.snapshot()["log"])
     assert len(shown) == 1 and shown[0][0] == "Мало места на диске"  # one drive, said once
+
+
+def test_obs_not_answering_once_does_not_lose_the_recording(tmp_path: Path) -> None:
+    runner, clock, game, obs, _running, submitted = make_runner(tmp_path)
+    runner.processor.submit_encode = lambda: None  # type: ignore[method-assign]
+    game[0] = True
+    runner.step()
+    assert runner.recorder.recording and obs.on()
+    answer = obs.request
+    misses = {"left": HEALTH_TRIES - 1}
+
+    def busy(kind: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        if kind == "GetVersion" and misses["left"]:
+            misses["left"] -= 1
+            raise ObsError("timed out")
+        return answer(kind, data)
+
+    obs.request = busy  # type: ignore[method-assign]
+    for _ in range(HEALTH_TRIES):
+        clock.t += HEALTH_S + 1
+        runner.step()
+    # Busy, not gone: still our recording, nothing cut from a file OBS still writes.
+    assert runner.recorder.recording and not runner.recorder.foreign and submitted == []
+    game[0] = False
+    for _ in range(3):
+        clock.t += 11
+        runner.step()
+    assert obs.calls.count("StopRecord") == 1 and not obs.on()

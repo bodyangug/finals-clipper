@@ -139,6 +139,7 @@ class LiveClipper:
         self._kinds: Counter[EventType] = Counter()
         self._events = 0  # own events this match
         self._armed_at = 0.0
+        self._unclaimed = False  # a save of ours timed out: OBS may write it later
         self.quiet_matches = 0  # long matches in a row without one event
 
     # --- the match ------------------------------------------------------------------------
@@ -230,10 +231,14 @@ class LiveClipper:
             if not self._armed:
                 return
             self._events += 1
-            try:
-                self._scheduler.add(stamped)
-            except ValueError:  # out of order by a hair: it still belongs to the last clip
-                log.debug("event out of order, dropped: %s", event)
+            last = self._scheduler.last_mono()
+            if last is not None and stamped.at.mono < last:
+                # Out of order by a hair (kinds fire after different streaks, clock jitter):
+                # it still belongs to the last clip, at the same moment as the one before.
+                stamped = GameEvent(
+                    stamped.kind, Timestamp(last, stamped.at.wall), stamped.confidence
+                )
+            self._scheduler.add(stamped)
 
     # --- saving ---------------------------------------------------------------------------
 
@@ -260,6 +265,10 @@ class LiveClipper:
         if last is None or last == self._seen:
             return
         self._seen = last
+        if self._unclaimed:  # the save of ours that timed out, written after all: not a press
+            self._unclaimed = False
+            log.warning("a late save of ours (%s) is left in OBS's folder", last.name)
+            return
         entry = SavedClip(self._now().strftime("%H:%M:%S"), 1)
         try:
             if self.dry_run or not last.is_file():
@@ -277,7 +286,7 @@ class LiveClipper:
 
     def _cut_hotkey(self, replay: Path) -> list[str]:
         """The last `hotkey_s` of a buffer the player saved, as a clip of a `manual` event."""
-        saved = self._now()
+        saved = self._saved_at(replay)
         info = self._prober(replay)
         starts = saved - timedelta(seconds=info.duration_s)
         press = GameEvent(
@@ -315,14 +324,21 @@ class LiveClipper:
     def _cut(self, request: ClipRequest) -> list[str]:
         # A save of the player's not seen yet would pass for ours' "before" and be lost.
         self._hotkey_locked()
-        asked = self._now()
-        replay = self._saver.save_replay()
+        asked, asked_mono = self._now(), self._clock()
+        try:
+            replay = self._saver.save_replay()
+        except Exception:
+            self._unclaimed = True  # OBS may still write it: not to be taken for a press
+            raise
+        self._seen = replay  # ours, not the player's (even if it cannot be read below)
         info = self._prober(replay)
         starts = asked - timedelta(seconds=info.duration_s)
+        # Where each event sits in the file, on the monotonic clock: the wall clock may jump
+        # (summer time, a time sync) and would move every event out of the buffer.
         events = [
             GameEvent(
                 kind=e.kind,
-                at=Timestamp(mono=(e.at.wall - starts).total_seconds(), wall=e.at.wall),
+                at=Timestamp(mono=info.duration_s - (asked_mono - e.at.mono), wall=e.at.wall),
                 confidence=e.confidence,
             )
             for e in request.events
@@ -331,13 +347,25 @@ class LiveClipper:
             log.warning(
                 "the buffer is shorter than the clip: it starts %.1f s late", -events[0].at.mono
             )
-        self._seen = replay  # ours, not the player's
         return self._cut_planned(replay, plan(events, self.config, info.duration_s), starts)
+
+    def _saved_at(self, replay: Path) -> datetime:
+        """When the player pressed the save key: OBS creates the file then, and reports it
+        only once written (seconds later). Now, if the file's time is not believable."""
+        now = self._now()
+        try:
+            st = replay.stat()
+            created = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime))
+        except OSError:
+            return now
+        return created if timedelta(0) <= now - created <= timedelta(seconds=30) else now
 
     def _cut_planned(self, replay: Path, clips: list[PlannedClip], starts: datetime) -> list[str]:
         """Cut `clips` out of a saved buffer, then delete it (kept whole if cutting fails)."""
         made: list[str] = []
         try:
+            if not clips:  # nothing fits the buffer (it is shorter than thought): keep it
+                raise MediaError("no clip fits the saved buffer")
             for clip in clips:
                 score = score_events(clip.events, self.config.scoring)
                 final, sidecar = cut_clip(
@@ -350,7 +378,7 @@ class LiveClipper:
                     self._clips += 1
                     self._kinds.update(e.kind for e in clip.events)
                 log.info("live clip %s (%s)", final, _describe(clip.events))
-        except MediaError:
+        except (MediaError, OSError):
             if made:
                 raise
             # Cutting failed: keep the whole saved buffer as the clip rather than nothing.

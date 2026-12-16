@@ -84,18 +84,18 @@ def test_auto_takes_the_first_encoder_that_works(monkeypatch: pytest.MonkeyPatch
         return codec in ("hevc_qsv", "h264_nvenc")
 
     monkeypatch.setattr(encode, "_run_test", test_encode)
-    encode._auto.cache_clear()
+    encode._AUTO.clear()
     try:
         found = resolve(ClipEncode(codec="auto", cq=30), ffmpeg="ffmpeg")
         assert found is not None and found.codec == "hevc_qsv" and found.cq == 30
         assert tried == ["av1_nvenc", "hevc_nvenc", "hevc_amf", "hevc_qsv"]
         assert found.label == "hevc_qsv cq30"
         monkeypatch.setattr(encode, "_run_test", lambda args: False)
-        encode._auto.cache_clear()
+        encode._AUTO.clear()
         assert resolve(ClipEncode(codec="auto"), ffmpeg="ffmpeg") is None  # kept as cut
         assert resolve(AV1, ffmpeg="ffmpeg") is AV1  # a chosen encoder is not tested
     finally:
-        encode._auto.cache_clear()
+        encode._AUTO.clear()
 
 
 def fake_encode(after: Callable[[int], int]) -> Callable[..., Encoded]:
@@ -202,7 +202,7 @@ def test_a_clip_ffmpeg_keeps_failing_on_is_left_as_cut(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not nvenc("av1_nvenc"), reason="no NVENC AV1 encoder here")
 def test_auto_finds_this_machines_encoder() -> None:
-    encode._auto.cache_clear()
+    encode._AUTO.clear()
     found = resolve(ClipEncode(codec="auto"))
     assert found is not None and found.codec == "av1_nvenc"
 
