@@ -110,6 +110,12 @@ def run_tray(
     """Show the icon until Quit (or `quit` is set); `base` is the app's local address."""
     import pystray
 
+    from finals_clipper import appid
+    from finals_clipper.paths import app_home
+
+    # Before the icon exists: Windows names its notifications after the process's app id.
+    appid.register(appid.icon_file(app_home(), lambda: make_icon("idle", 256)))
+
     def toggle_autostart(icon: Any, item: Any) -> None:
         try:
             if autostart.is_enabled():
