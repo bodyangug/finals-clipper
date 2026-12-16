@@ -281,8 +281,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             "session",
             title,
             Level.OFF,
-            "выключена: [session] enabled = true в config.toml включит запись игр",
-            [("что делает", "пишет игру в OBS, после выхода режет из записи клипы")],
+            "выключена: включите «Работать с игрой» в настройках",
+            [("что делает", "следит за игрой и сохраняет клипы ваших моментов в матчах")],
         )
     s = config.session
     live = snapshot.get("live")

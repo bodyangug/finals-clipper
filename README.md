@@ -1,29 +1,57 @@
 # Finals Clipper
 
-Passive auto-clipper for The Finals. OBS (launched hidden) records the play session; after
-the game the clipper finds eliminations and other events in the recording, cuts and scores
-clips with ffmpeg and deletes the source. A live mode on top of OBS's replay buffer comes later.
+Passive auto-clipper for The Finals. During a match OBS keeps a replay buffer; the app
+watches the screen for your eliminations, assists and revives and saves each one (chained
+with the ones right after it) as a short clip. Clips are scored, named after what is in
+them, re-encoded smaller once the game is closed, and shown in a local page where they can
+be watched, renamed and shared to Discord.
 
-It never touches the game process: screen capture only, the same way OBS works.
-See [docs/plan.md](docs/plan.md) for the design and the phases.
+It never touches the game process: screen capture only, the same way OBS works. Nothing is
+sent anywhere. See [docs/plan.md](docs/plan.md) for the design and how the detector was
+tuned, and [CHANGELOG.md](CHANGELOG.md) for what is in a release.
+
+## For players
+
+Download `FinalsClipper-<version>.zip`, unzip it anywhere and run `FinalsClipper.exe`; a
+set-up wizard opens in the browser and sets OBS up. You need Windows 10/11 and OBS Studio 30
+or newer. The player's guide (Russian and English) is
+[packaging/README.txt](packaging/README.txt); it ships next to the exe.
+
+## Building the exe
+
+```powershell
+uv sync
+uv run python packaging/build.py --zip
+```
+
+It writes `dist/FinalsClipper/` (the exe, `_internal/`, `ffmpeg/`, the guide and
+`THIRD-PARTY-NOTICES.txt`) and `dist/FinalsClipper-<version>.zip`. ffmpeg is an LGPL build
+with shared libraries, downloaded once into `packaging/ffmpeg` and checked against a pinned
+SHA-256. The exe keeps the user's config, logs and scans in `%APPDATA%\Finals Clipper`
+(`FINALS_CLIPPER_HOME` overrides it) and makes a config from `default_config.toml` on its
+first start.
+
+## Running from source
 
 Requirements: Python 3.12 (via pyenv), [uv](https://docs.astral.sh/uv/), ffmpeg and ffprobe
-on PATH.
+on PATH (or the bundled ones in `packaging/ffmpeg`).
 
-## Setting up OBS
-
-Start OBS once, add a Game Capture of the game, enable the WebSocket server with a password
-and put that password into the user environment variable `OBS_WS_PASSWORD`. Then exit OBS
-(File → Exit) and run:
-
-```
-uv run python tools/setup_obs.py [--rec-path D:/video] [--dry-run]
+```powershell
+uv sync
+uv run finals-clipper tray       # the app, in the notification area
+uv run finals-clipper ui         # the same with its page opened
 ```
 
-It copies the current profile and scene collection to `FinalsClipper` and sets: advanced
-output, mkv, NVENC H.264 CQP 20 with a keyframe every second (clips are cut on keyframes),
-no auto-remux, Replay Buffer 90 s / 1500 MB, game capture by exe, minimise to the tray. The
-files it changes are backed up first; it never reads the WebSocket password.
+From the project folder a `config.toml` there is used; otherwise the one in the user's
+folder. OBS is set up from the wizard (`/welcome`) or Settings → OBS: the app writes its
+own `FinalsClipper` profile and scene collection (game capture by exe, replay buffer 90 s,
+a keyframe every second so clips cut cleanly, NVENC/AMF/QSV by the GPU), turns the
+WebSocket server on with a generated password and keeps that password only in the user
+environment variable `OBS_WS_PASSWORD`. OBS must be closed while it does that; the files it
+changes are backed up first.
+
+The sections below are the developer's tools: they need developer mode (Settings →
+Developer mode) in the app, or the command line.
 
 ## Reviewing a recording
 
@@ -131,9 +159,10 @@ uv run finals-clipper ui
 uv run finals-clipper ui --video "D:\Recordings\match.mkv" --start 6:20   # rehearse on a recording
 ```
 
-One local app (127.0.0.1 only) with three sections in its top bar: **Состояние** (this
-page), **Записи** (the recordings dashboard, see above; `finals-clipper review` opens the same
-app there) and **Клипы**: every clip in `clip.output_dir`, best or newest first, filtered by
+One local app (127.0.0.1 only, Russian or English by `[app] language`) with these tabs in
+its top bar: **Обзор** (this page), **Клипы**, **Настройки**, **О программе**, and in developer
+mode **Записи** (the recordings dashboard, see above; `finals-clipper review` opens the same
+app there). **Клипы**: every clip in `clip.output_dir`, best or newest first, filtered by
 multi-kills, kills, assists or revives, with a player (← → for the neighbouring clip, the
 next one plays when a clip ends), its events to jump to, a link to its place in the
 recording, and **Переименовать** / **Удалить** (also ✎ / 🗑 on a card under the mouse). A
@@ -283,14 +312,13 @@ uv run finals-clipper check   # validate config.toml and print a summary
 
 ## Status
 
-- [x] Project skeleton, config (`config.py`, `config.toml`)
-- [x] Event engine: debounce, rising edge, cooldown (`engine.py`)
-- [x] Live-mode clip scheduling, multikill merge, naming and filing (`clips.py`)
-- [x] Phase 1 tools: `calibrate` and `review`
-- [x] Phase 1: templates are enough on a real match (kills and assists, no OCR needed)
-- [x] Phase 2: `eval` against reviewed recordings
-- [ ] Phase 2: player-state detector (spectating), recordings of your own
-- [x] Phase 3: `process` (cut, score, sidecar JSON) and `prune`
-- [x] Phase 3: OBS control and game watcher: record the session, process it after the game
-      (tested without a real recording: see docs/plan.md)
-- [ ] Phase 5: live mode (replay buffer)
+- [x] Detector: templates for eliminations, assists and revives, 1080p to 4K, death-bar
+      and score-row checks for events seen while dead (`detectors/`, `engine.py`)
+- [x] Review, `eval` and `calibrate` tools for tuning it against real matches
+- [x] Record mode: OBS records each match, clips are cut after the game (`session.py`)
+- [x] Live mode: clips from OBS's replay buffer during the match (`live_clip.py`), the default
+- [x] Scoring, naming, GPU re-encoding and clean-up of clips and recordings
+- [x] App: tray, local pages, settings, first-start wizard, OBS set-up, notifications,
+      sharing, problem report, English interface, key overlay
+- [x] Windows exe with ffmpeg (`packaging/`)
+- [ ] Later: mouse movement on the key overlay, automatic HUD-scale calibration, updates

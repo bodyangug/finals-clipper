@@ -16,6 +16,8 @@ a = Analysis(  # noqa: F821
     ],
     hiddenimports=[*collect_submodules("finals_clipper"), "pystray._win32"],
     excludes=["tkinter", "matplotlib", "IPython", "pytest", "mypy"],
+    # pystray is LGPL: kept as its own .py files in _internal\pystray, so it can be replaced.
+    module_collection_mode={"pystray": "py"},
 )
 pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821

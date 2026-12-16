@@ -33,6 +33,7 @@ FFMPEG_URL = (
 FFMPEG_SHA256 = "4a4ab99b0c347f704b1fbe8da31b162f58c336dfd19e4b1a496f63496cad70a0"
 FFMPEG_DIR = HERE / "ffmpeg"  # not in git
 NEEDED = ("ffmpeg.exe", "ffprobe.exe")
+DOCS = ("README.txt", "THIRD-PARTY-NOTICES.txt")
 
 
 def fetch_ffmpeg(into: Path) -> None:
@@ -78,6 +79,7 @@ def ffmpeg_folder(given: Path | None) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ffmpeg", type=Path, help="folder with ffmpeg.exe, ffprobe.exe, DLLs")
+    parser.add_argument("--zip", action="store_true", help="also make dist/FinalsClipper-<v>.zip")
     args = parser.parse_args()
     ffmpeg = ffmpeg_folder(args.ffmpeg)
 
@@ -90,7 +92,29 @@ def main() -> int:
         return code
     shutil.copytree(ffmpeg, DIST / "ffmpeg", dirs_exist_ok=True)  # next to the exe
     print(f"ffmpeg from {ffmpeg} -> {DIST / 'ffmpeg'}")
+    for doc in DOCS:  # the player's guide and the licences, next to the exe
+        shutil.copy2(HERE / doc, DIST / doc)
+    if args.zip:
+        made = make_zip(DIST, ROOT / "dist" / f"FinalsClipper-{version()}.zip")
+        print(f"zip: {made} ({made.stat().st_size / 2**20:.0f} MB)")
     return 0
+
+
+def version() -> str:
+    from importlib import metadata
+
+    return metadata.version("finals-clipper")
+
+
+def make_zip(folder: Path, dest: Path) -> Path:
+    """`folder` zipped as one top folder of the same name (players unzip it anywhere)."""
+    part = dest.with_suffix(".part")
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                zf.write(path, Path(folder.name) / path.relative_to(folder))
+    part.replace(dest)
+    return dest
 
 
 if __name__ == "__main__":

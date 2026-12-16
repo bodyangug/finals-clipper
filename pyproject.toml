@@ -1,6 +1,6 @@
 [project]
 name = "finals-clipper"
-version = "0.1.0"
+version = "1.0.0"
 description = "Passive auto-clipper for The Finals: detects on-screen events and saves the OBS replay buffer."
 readme = "README.md"
 authors = [

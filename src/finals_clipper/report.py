@@ -15,7 +15,6 @@ import platform
 import sys
 import zipfile
 from datetime import datetime
-from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,10 +28,9 @@ HIDDEN = "<скрыто>"
 
 
 def app_version() -> str:
-    try:
-        return metadata.version("finals-clipper")
-    except metadata.PackageNotFoundError:
-        return "unknown"
+    from finals_clipper import version
+
+    return version()
 
 
 def scrub(text: str, secrets: Iterable[str], home: Path | None = None) -> str:

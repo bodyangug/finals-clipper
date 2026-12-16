@@ -19,6 +19,8 @@
   @media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
   .yes h2::before { content: "✓ "; color: var(--ok); }
   .no h2::before { content: "✕ "; color: var(--error); }
+  .version { color: var(--mute); font-size: 13px; margin: 0; }
+  .version a { color: var(--text-2); }
 </style>
 </head>
 <body>
@@ -81,7 +83,10 @@
         файлах.</li>
     </ul>
   </section>
+  <p class="version">Finals Clipper <span id="version" translate="no"></span> ·
+    <a href="/settings#report">сообщить о проблеме</a></p>
 </div>
+<script>document.getElementById("version").textContent = window.FC_VERSION || "";</script>
 </div>
 </body>
 </html>

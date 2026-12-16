@@ -166,11 +166,8 @@
   "Пишет сессию": "Recording the session",
   "нет конфига": "no config",
   "Нет конфига": "No config",
-  "выключена: [session] enabled = true в config.toml включит запись игр": "off: [session] enabled = true in config.toml turns on game recording",
   "Выключена": "Off",
-  "[session] enabled = true в config.toml включит запись игр": "[session] enabled = true in config.toml turns on game recording",
   "что делает": "what it does",
-  "пишет игру в OBS, после выхода режет из записи клипы": "records the game in OBS and cuts clips from the recording after you quit",
   "Пишет игру в OBS, после выхода режет из записи клипы": "Records the game in OBS and cuts clips from the recording after you quit",
   "режет клипы": "cuts clips",
   "ничего не режет": "cuts nothing",
@@ -377,5 +374,8 @@
   "{n} матчей подряд без событий: детектор, похоже, не видит плашки игры (масштаб интерфейса, разрешение, язык)": "{n} matches in a row without events: the detector doesn't seem to see the game's popups (UI scale, resolution, language)",
   "{n} матчей подряд без событий": "{n} matches in a row without events",
   "{n} клип, свободно {gb} ГБ": "{n} clip, {gb} GB free|{n} clips, {gb} GB free",
-  "{n} клипа, свободно {gb} ГБ": "{n} clips, {gb} GB free"
+  "{n} клипа, свободно {gb} ГБ": "{n} clips, {gb} GB free",
+  "выключена: включите «Работать с игрой» в настройках": "off: turn on “Watch the game” in the settings",
+  "включите «Работать с игрой» в настройках": "turn on “Watch the game” in the settings",
+  "следит за игрой и сохраняет клипы ваших моментов в матчах": "watches the game and saves clips of your moments in matches"
 }

@@ -161,4 +161,7 @@ def script() -> str:
     lang = _language
     data = json.dumps(catalog(lang) if lang != "ru" else {}, ensure_ascii=False)
     code = resources.files(__package__).joinpath("i18n.js").read_text(encoding="utf-8")
-    return f"window.FC_LANG = {json.dumps(lang)};\nwindow.FC_I18N = {data};\n{code}\n"
+    from finals_clipper import version
+
+    head = f"window.FC_LANG = {json.dumps(lang)};\nwindow.FC_VERSION = {json.dumps(version())};\n"
+    return f"{head}window.FC_I18N = {data};\n{code}\n"
