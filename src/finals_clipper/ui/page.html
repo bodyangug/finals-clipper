@@ -169,7 +169,7 @@
   </section>
 
   <div class="row">
-    <section class="panel detector">
+    <section class="panel detector" id="detector-panel" hidden>
       <div class="panel-head">
         <h2>Что видит детектор</h2>
         <span class="meta mono" id="source">—</span>
@@ -326,8 +326,9 @@ function spark(canvas, history, threshold, now) {
 }
 
 let previewBusy = false;
+let developer = false; // developer mode: the detector's pictures are shown (and fetched)
 function refreshImages(live) {
-  if (!live || previewBusy) return;
+  if (!live || previewBusy || !developer) return;
   previewBusy = true;
   const stamp = Date.now(), img = new Image();
   img.onload = () => { const p = $("preview"); p.src = img.src; p.hidden = false;
@@ -465,12 +466,15 @@ async function poll() {
   try {
     const res = await fetch("/api/status", { cache: "no-store" });
     const data = await res.json();
+    developer = !!data.developer;
     renderChecks(data.checks);
     renderLive(data.live);
     renderClips(data.clips);
     const clipsCheck = data.checks.find(c => c.key === "clips");
     $("clips-count").textContent = clipsCheck ? clipsCheck.summary : "";
-    refreshObs(data.obs_frame);
+    // What the detector and OBS see: developer mode only (each picture costs a capture).
+    $("detector-panel").hidden = !developer;
+    if (developer) refreshObs(data.obs_frame);
     $("stamp").textContent = "обновлено " + new Date().toLocaleTimeString("ru-RU");
     $("stamp").classList.remove("lost");
   } catch (err) {

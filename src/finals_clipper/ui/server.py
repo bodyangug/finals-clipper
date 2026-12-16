@@ -106,7 +106,14 @@ class StatusApp:
         form["obs_password"] = {"name": name, **userenv.describe(name)}
         form["autostart"] = autostart.is_enabled() if sys.platform == "win32" else None
         form["can_restart"] = self.can_restart
+        form["developer"] = self.developer
         return form
+
+    @property
+    def developer(self) -> bool:
+        """Developer mode: the pages show the developer's tools ([app] developer)."""
+        config = self.config
+        return bool(config and config.app.developer)
 
     def save_settings(self, changes: dict[str, Any]) -> None:
         from finals_clipper.settings import save_changes
@@ -255,6 +262,7 @@ class StatusApp:
             "live": live,
             "clips": [asdict(c) for c in clips],
             "obs_frame": self.obs_frame() is not None,
+            "developer": self.developer,
         }
 
     def _check_game(self) -> Check:

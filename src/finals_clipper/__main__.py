@@ -527,18 +527,19 @@ def cmd_tray(args: argparse.Namespace) -> int:
                 config_path=config_path,
                 clip_dir=status.output_dir,
                 quit=status.quit,
+                developer=lambda: status.developer,
             )
         except Exception:
             logging.getLogger("finals_clipper").exception("the tray icon failed")
             raise
 
-    # The first start shows the settings: the config was just made from the defaults.
+    # The first start shows the set-up wizard: the config was just made from the defaults.
     first = bool(getattr(args, "first_run", False))
     return run_app(
         config_path,
         config,
         open_browser=first,
-        open_path="/settings" if first else "/",
+        open_path="/welcome" if first else "/",
         foreground=tray,
         restartable=True,
     )

@@ -38,6 +38,7 @@ class Setting:
     choices: tuple[tuple[str, str], ...] = ()  # (value, label)
     minimum: float | None = None
     maximum: float | None = None
+    advanced: bool = False  # shown in developer mode only
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +65,7 @@ SECTIONS = (
                 "Живой: клипы из буфера повтора OBS через секунды после события, без "
                 "записи. Запись: OBS пишет матч целиком, клипы режутся после игры.",
                 choices=(("live", "живой (буфер повтора)"), ("record", "запись матчей")),
+                advanced=True,
             ),
             Setting(
                 "session.notify",
@@ -77,15 +79,28 @@ SECTIONS = (
                 "Пробный прогон",
                 "bool",
                 "Живой режим: только писать в журнал, какие клипы были бы сохранены.",
+                advanced=True,
             ),
             Setting(
                 "session.delete_source",
                 "Удалять запись после нарезки",
                 "bool",
                 "Режим записи: запись матча удаляется, когда клипы из неё вырезаны.",
+                advanced=True,
             ),
             Setting(
-                "session.min_free_gb", "Предупреждать, если свободно меньше, ГБ", "float", minimum=0
+                "session.min_free_gb",
+                "Предупреждать, если свободно меньше, ГБ",
+                "float",
+                minimum=0,
+                advanced=True,
+            ),
+            Setting(
+                "app.developer",
+                "Режим разработчика",
+                "bool",
+                "Показывает записи матчей и их разметку, что видит детектор, все настройки "
+                "и config.toml целиком. Нужен для подстройки детектора.",
             ),
         ),
     ),
@@ -109,6 +124,7 @@ SECTIONS = (
                 "float",
                 "Событие меньше чем через столько секунд после предыдущего попадает в его клип.",
                 minimum=0,
+                advanced=True,
             ),
             Setting(
                 "clip.live_chain_s",
@@ -117,12 +133,14 @@ SECTIONS = (
                 "Предел склейки от первого события: до + это + после должно влезать в "
                 "буфер повтора OBS (90 с).",
                 minimum=0,
+                advanced=True,
             ),
             Setting(
                 "clip.filename",
                 "Имя файла клипа",
                 "text",
                 "Подстановки: {date} {time} {event} {count} {events} {score}.",
+                advanced=True,
             ),
             Setting(
                 "clip.encode.codec",
@@ -173,6 +191,7 @@ SECTIONS = (
                 "Папки записей",
                 "paths",
                 "По одной на строку: их видео видны в разделе «Записи».",
+                advanced=True,
             ),
             Setting(
                 "storage.keep_days",
@@ -180,17 +199,23 @@ SECTIONS = (
                 "float",
                 "0 — не удалять по возрасту.",
                 minimum=0,
+                advanced=True,
             ),
             Setting(
-                "storage.max_gb", "Все записи не больше, ГБ", "float", "0 — без предела.", minimum=0
+                "storage.max_gb",
+                "Все записи не больше, ГБ",
+                "float",
+                "0 — без предела.",
+                minimum=0,
+                advanced=True,
             ),
         ),
     ),
     Section(
         "OBS",
         (
-            Setting("obs.host", "Адрес WebSocket", "text"),
-            Setting("obs.port", "Порт WebSocket", "int", minimum=1, maximum=65535),
+            Setting("obs.host", "Адрес WebSocket", "text", advanced=True),
+            Setting("obs.port", "Порт WebSocket", "int", minimum=1, maximum=65535, advanced=True),
             Setting(
                 "obs.save_hotkey",
                 "Клавиша сохранения момента",
@@ -199,12 +224,18 @@ SECTIONS = (
                 "после смены нажмите «Настроить OBS» при закрытом OBS.",
                 choices=(("none", "нет"), *((k, k) for k in SAVE_HOTKEYS)),
             ),
-            Setting("obs.process.manage", "Запускать и закрывать OBS самому", "bool"),
-            Setting("obs.process.exe", "obs64.exe", "path"),
-            Setting("obs.process.profile", "Профиль OBS", "text"),
-            Setting("obs.process.collection", "Коллекция сцен OBS", "text"),
             Setting(
-                "obs.process.close_delay_s", "Закрывать OBS через, с после игры", "float", minimum=0
+                "obs.process.manage", "Запускать и закрывать OBS самому", "bool", advanced=True
+            ),
+            Setting("obs.process.exe", "obs64.exe", "path", advanced=True),
+            Setting("obs.process.profile", "Профиль OBS", "text", advanced=True),
+            Setting("obs.process.collection", "Коллекция сцен OBS", "text", advanced=True),
+            Setting(
+                "obs.process.close_delay_s",
+                "Закрывать OBS через, с после игры",
+                "float",
+                minimum=0,
+                advanced=True,
             ),
         ),
         note="Пароль WebSocket хранится не в файле, а в переменной Windows: см. ниже.",
@@ -219,12 +250,14 @@ SECTIONS = (
                 "Пороги подобраны под 30.",
                 minimum=1,
                 maximum=240,
+                advanced=True,
             ),
             Setting(
                 "review.hwaccel",
                 "Декодирование при сканировании",
                 "choice",
                 choices=(("cuda", "видеокарта (cuda)"), ("", "процессор")),
+                advanced=True,
             ),
         ),
     ),
@@ -286,6 +319,7 @@ def read_settings(path: Path) -> dict[str, Any]:
                     "choices": [list(c) for c in s.choices],
                     "min": s.minimum,
                     "max": s.maximum,
+                    "advanced": s.advanced,
                     "value": _plain(value),
                     "default": _plain(_get(defaults, s.key)),
                 }

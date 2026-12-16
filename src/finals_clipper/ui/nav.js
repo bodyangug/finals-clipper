@@ -61,6 +61,10 @@
     tab("/about", "О программе", here === "/about") +
     `</div><div class="right"><span class="lights"></span></div></div>`;
   document.body.prepend(nav);
+  // Recordings are a developer's tool: their tab shows in developer mode (or on their pages).
+  const onRecords = here === "/records" || here === "/rec";
+  const recordsTab = nav.querySelector('.tabs a[href="/records"]');
+  recordsTab.hidden = !onRecords;
 
   // The session's state reads as one pill; a level of "ok" while it only waits shows blue.
   const SHOWN = { game: "Игра", obs: "OBS", detector: "Детектор" };
@@ -68,8 +72,9 @@
   async function poll() {
     try {
       const res = await fetch("/api/status", { cache: "no-store" });
-      if (res.status === 404) return; // this server has no status part
+      if (res.status === 404) { recordsTab.hidden = false; return; } // no status part: the library
       const data = await res.json();
+      recordsTab.hidden = !(data.developer || onRecords);
       const session = data.checks.find((c) => c.key === "session");
       if (here !== "/") {
         nav.querySelector(".lights").innerHTML = data.checks

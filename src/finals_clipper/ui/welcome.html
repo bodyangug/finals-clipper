@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finals Clipper — первый запуск</title>
+<link rel="stylesheet" href="/theme.css">
+<style>
+  .wizard { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+  .wizard h1 { font-size: 28px; font-weight: 700; margin: 0; }
+  .wizard .lead { color: var(--text-2); line-height: 1.6; margin: 0; }
+  .stepper { display: flex; gap: 8px; flex-wrap: wrap; }
+  .stepper .st { display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 8px;
+                 border-radius: 999px; background: var(--surface); color: var(--mute); font-weight: 500; }
+  .stepper .st b { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+                   background: var(--raised); color: var(--text-2); font-size: 13px; }
+  .stepper .st.on { color: var(--text); }
+  .stepper .st.on b { background: var(--accent); color: #1A1407; }
+  .stepper .st.done b { background: var(--ok-soft); color: var(--ok); }
+  .step h2 { font-size: 20px; margin: 0 0 6px; }
+  .step > p { color: var(--text-2); line-height: 1.6; margin: 0 0 18px; }
+  .row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+  .row .name { font-weight: 600; }
+  .row .help { color: var(--mute); font-size: 13px; line-height: 1.5; }
+  .row.inline { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
+  .row .input, .row .select { width: 100%; }
+  .acts { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 8px; }
+  .acts .right { display: flex; gap: 10px; }
+  .state { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .list { margin: 0 0 16px; padding-left: 20px; color: var(--text-2); line-height: 1.6; }
+  .list.done li::marker { color: var(--ok); }
+  .msg { margin-top: 12px; white-space: pre-wrap; }
+  .notice.warn { background: var(--warn-soft); color: var(--warn); }
+  kbd { padding: 1px 7px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line-strong);
+        font-family: inherit; font-size: 13px; }
+</style>
+</head>
+<body>
+<script src="/nav.js"></script>
+<div class="fc-page">
+<div class="wizard">
+  <h1>Добро пожаловать в Finals Clipper</h1>
+  <p class="lead">Три шага, и клиппер готов: дальше он сам запускает OBS вместе с игрой и
+    сохраняет киллы, ассисты и ревайвы в клипы.</p>
+  <div class="stepper" id="stepper"></div>
+
+  <!-- 1: clips and the key -->
+  <section class="panel step" data-step="0">
+    <h2>Клипы и клавиша</h2>
+    <p>Куда класть клипы и какой клавишей сохранять момент, который детектор не ловит
+      (кэшаут, смешной случай).</p>
+    <div class="row">
+      <label class="name" for="out">Папка клипов</label>
+      <input class="input mono" id="out" spellcheck="false">
+      <span class="help">Клип — 15–40 секунд, после сжатия ~40 МБ.</span>
+    </div>
+    <div class="row">
+      <label class="name" for="key">Клавиша «сохранить момент»</label>
+      <select class="select" id="key"></select>
+      <span class="help">Сохраняет последние 30 секунд игры. Клавишу читает OBS, не клиппер.</span>
+    </div>
+    <div class="row inline">
+      <div>
+        <label class="name" for="notify">Уведомления</label>
+        <div class="help">После матча: сколько клипов и каких.</div>
+      </div>
+      <input type="checkbox" class="switch" id="notify">
+    </div>
+    <div class="acts"><span></span>
+      <div class="right"><button class="btn primary" id="next0">Дальше</button></div></div>
+  </section>
+
+  <!-- 2: OBS -->
+  <section class="panel step" data-step="1" hidden>
+    <h2>OBS</h2>
+    <p>OBS записывает игру, клиппер только говорит, что сохранить. Нужен профиль с буфером
+      повтора, захват игры и WebSocket — кнопка ниже сделает это сама.</p>
+    <div class="state" id="obs-state"><span class="pill"><span class="dot"></span>проверяю…</span></div>
+    <ul class="list" id="obs-problems" hidden></ul>
+    <ul class="list done" id="obs-done" hidden></ul>
+    <div class="acts">
+      <button class="btn" id="back1">Назад</button>
+      <div class="right">
+        <a class="btn" id="obs-download" href="https://obsproject.com/download" target="_blank" rel="noopener" hidden>Скачать OBS</a>
+        <button class="btn" id="obs-check">Проверить снова</button>
+        <button class="btn primary" id="obs-run" hidden>Настроить OBS</button>
+        <button class="btn primary" id="next1" hidden>Дальше</button>
+        <button class="btn" id="skip1">Пропустить</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3: done -->
+  <section class="panel step" data-step="2" hidden>
+    <h2>Готово</h2>
+    <p>Запустите The Finals: клиппер сам откроет OBS свёрнутым в трей, включит буфер повтора на
+      время матча и сохранит клипы. Момент вне событий — <kbd id="key-name">F8</kbd>.
+      Клипы — на вкладке «Клипы» и в папке, OBS закроется через минуту после игры.</p>
+    <div class="row inline" id="auto-row">
+      <div>
+        <label class="name" for="autostart">Запускать вместе с Windows</label>
+        <div class="help">Клиппер ждёт игру в трее и ничего не делает без неё.</div>
+      </div>
+      <input type="checkbox" class="switch" id="autostart">
+    </div>
+    <div class="acts">
+      <button class="btn" id="back2">Назад</button>
+      <div class="right"><button class="btn primary" id="finish">Начать</button></div>
+    </div>
+  </section>
+
+  <div class="notice msg" id="msg" hidden></div>
+</div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const TITLES = ["Клипы и клавиша", "OBS", "Готово"];
+let step = 0, form = null, needsRestart = false;
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? { cache: "no-store" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+function say(text, kind) {
+  $("msg").hidden = !text;
+  $("msg").textContent = text || "";
+  $("msg").className = "notice msg " + (kind || "");
+}
+function item(key) {
+  for (const s of form.sections) for (const i of s.items) if (i.key === key) return i;
+  return null;
+}
+function show(n) {
+  step = n;
+  for (const el of document.querySelectorAll(".step")) el.hidden = Number(el.dataset.step) !== n;
+  $("stepper").innerHTML = TITLES.map((t, i) =>
+    `<span class="st ${i === n ? "on" : i < n ? "done" : ""}"><b>${i < n ? "✓" : i + 1}</b>${esc(t)}</span>`).join("");
+  say("");
+  if (n === 1) loadObs();
+}
+
+// --- 1: clips and the key -----------------------------------------------------------------
+async function load() {
+  form = await api("/api/settings");
+  $("out").value = item("clip.output_dir")?.value || "";
+  const key = item("obs.save_hotkey");
+  $("key").innerHTML = (key?.choices || []).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  $("key").value = key?.value || "F8";
+  $("notify").checked = item("session.notify")?.value !== false;
+  $("auto-row").hidden = form.autostart === null;
+  $("autostart").checked = !!form.autostart;
+}
+$("next0").onclick = async () => {
+  const changes = {};
+  const want = { "clip.output_dir": $("out").value.trim(), "obs.save_hotkey": $("key").value,
+                 "session.notify": $("notify").checked, "session.enabled": true };
+  for (const [k, v] of Object.entries(want)) if (item(k) && item(k).value !== v) changes[k] = v;
+  if (!want["clip.output_dir"]) { say("Укажите папку клипов.", "error"); return; }
+  try {
+    if (Object.keys(changes).length) {
+      form = await api("/api/settings", { changes });
+      needsRestart = true;
+    }
+    $("key-name").textContent = $("key").value === "none" ? "нет клавиши" : $("key").value;
+    show(1);
+  } catch (e) { say("Не сохранено:\n" + e.message, "error"); }
+};
+
+// --- 2: OBS --------------------------------------------------------------------------------
+function pill(cls, text) { return `<span class="pill ${cls}"><span class="dot"></span>${esc(text)}</span>`; }
+function showObs(s) {
+  $("obs-state").innerHTML = !s.installed ? pill("error", "OBS не установлен")
+    : s.ready ? pill("ok", "OBS готов для клиппера")
+    : pill("warn", "OBS нужно настроить") + (s.running ? pill("", "OBS запущен: закройте его") : "");
+  $("obs-problems").hidden = s.ready || !s.problems.length || !s.installed;
+  $("obs-problems").innerHTML = s.problems.map((p) => `<li>${esc(p)}</li>`).join("");
+  $("obs-download").hidden = s.installed;
+  $("obs-run").hidden = !s.installed || s.ready;
+  $("next1").hidden = !s.ready;
+  $("skip1").hidden = s.ready;
+}
+async function loadObs() {
+  try { showObs((await api("/api/settings/obs-setup")).obs_setup); }
+  catch (e) { say(e.message, "error"); }
+}
+$("obs-check").onclick = loadObs;
+$("obs-run").onclick = async () => {
+  $("obs-run").disabled = true;
+  try {
+    const { obs_setup } = await api("/api/settings/obs-setup", {});
+    showObs(obs_setup);
+    $("obs-done").hidden = false;
+    $("obs-done").innerHTML = obs_setup.done.map((d) => `<li>${esc(d)}</li>`).join("");
+    say("OBS настроен.", "ok");
+  } catch (e) { say("OBS не настроен: " + e.message, "error"); }
+  finally { $("obs-run").disabled = false; }
+};
+$("back1").onclick = () => show(0);
+$("next1").onclick = () => show(2);
+$("skip1").onclick = () => show(2);
+
+// --- 3: done -------------------------------------------------------------------------------
+$("back2").onclick = () => show(1);
+$("autostart").onchange = async () => {
+  try { $("autostart").checked = (await api("/api/settings/autostart", { on: $("autostart").checked })).autostart; }
+  catch (e) { say(e.message, "error"); }
+};
+$("finish").onclick = async () => {
+  if (!needsRestart) { location.href = "/"; return; }
+  if (!form.can_restart) {
+    say("Настройки сохранены. Закройте клиппер (значок в трее → Выход) и запустите снова.", "warn");
+    return;
+  }
+  // The settings are read at start: the app restarts with them, then shows the overview.
+  try { await api("/api/restart", {}); } catch (e) { say(e.message, "error"); return; }
+  $("finish").disabled = true;
+  say("Перезапускается с новыми настройками…", "warn");
+  const started = Date.now();
+  const wait = async () => {
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      if (res.ok && Date.now() - started > 1500) { location.href = "/"; return; }
+    } catch (_) { /* not up yet */ }
+    if (Date.now() - started > 30000) {
+      say("Клиппер перезапустился, но, видимо, на другом адресе: откройте его из значка в трее.", "warn");
+      return;
+    }
+    setTimeout(wait, 1000);
+  };
+  setTimeout(wait, 2000);
+};
+
+load().then(() => show(0)).catch((e) => say("Клиппер не отвечает: " + e.message, "error"));
+</script>
+</body>
+</html>

@@ -159,6 +159,15 @@ def test_settings_over_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             "saved": False,
         }
         assert form["can_restart"] is False
+        assert form["developer"] is False  # a player's view: no developer's tools
+        advanced = {i["key"] for s in form["sections"] for i in s["items"] if i["advanced"]}
+        assert {"capture.fps", "obs.port", "session.mode"} <= advanced
+        assert "clip.output_dir" not in advanced and "app.developer" not in advanced
+        _, status_data = _call(port, "GET", "/api/status")
+        assert status_data["developer"] is False
+
+        status, form = _call(port, "POST", "/api/settings", {"changes": {"app.developer": True}})
+        assert status == 200 and form["developer"] is True
 
         status, form = _call(port, "POST", "/api/settings", {"changes": {"clip.post_roll_s": 5}})
         assert status == 200 and load_config(path).clip.post_roll_s == 5

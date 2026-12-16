@@ -295,6 +295,8 @@ def test_pages_and_library(server: tuple[int, Path]) -> None:
     status, headers, script = call(port, "GET", "/nav.js")
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
     assert b"/records" in script and b"/logo.svg" in script and b"/about" in script
+    status, _, welcome = call(port, "GET", "/welcome")
+    assert status == 200 and "Настроить OBS".encode() in welcome
     status, _, about = call(port, "GET", "/about")
     assert status == 200 and b"Easy Anti-Cheat" in about
     status, headers, sheet = call(port, "GET", "/theme.css")

@@ -40,6 +40,7 @@ PAGES = {
     "/clips": ("finals_clipper.review", "clips.html"),
     "/settings": ("finals_clipper.ui", "settings.html"),
     "/about": ("finals_clipper.ui", "about.html"),
+    "/welcome": ("finals_clipper.ui", "welcome.html"),
 }
 
 

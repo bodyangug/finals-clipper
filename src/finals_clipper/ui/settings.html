@@ -167,6 +167,13 @@
         </div>
         <div class="ctl"><button class="btn" id="restart">Перезапустить приложение</button></div>
       </div>
+      <div class="field">
+        <div class="info">
+          <span class="name">Мастер настройки</span>
+          <span class="help">Три шага первого запуска: клипы и клавиша, OBS, готово.</span>
+        </div>
+        <div class="ctl"><a class="btn" href="/welcome">Открыть мастер</a></div>
+      </div>
     </section>
 
     <details class="panel card" id="raw-box" data-menu="Весь config.toml">
@@ -385,13 +392,16 @@ function render(data) {
   const used = new Set();
   const menu = [];
   let pwPlaced = false;
+  const dev = !!data.developer; // developer mode: every setting and the raw file
   for (const sec of data.sections) {
+    const items = sec.items.filter((i) => dev || !i.advanced);
+    if (!items.length) continue;
     const s = document.createElement("section");
     s.className = "panel card";
     s.id = sectionId(sec, used);
     s.innerHTML = `<h2>${esc(sec.title)}</h2>` + (sec.note ? `<p class="note">${esc(sec.note)}</p>` : "");
     menu.push([s.id, sec.title]);
-    for (const item of sec.items) {
+    for (const item of items) {
       const row = document.createElement("div");
       const { el, read } = control(item);
       const wide = item.kind === "path" || item.kind === "paths";
@@ -416,7 +426,7 @@ function render(data) {
         s.appendChild(clipWindow(fields["clip.pre_roll_s"], fields[item.key]));
     }
     box.appendChild(s);
-    if (!pwPlaced && sec.items.some((i) => i.key.startsWith("obs."))) {
+    if (!pwPlaced && items.some((i) => i.key.startsWith("obs."))) {
       for (const panel of [setupPanel, pwPanel]) {
         box.appendChild(panel);
         menu.push([panel.id, panel.dataset.menu]);
@@ -430,7 +440,8 @@ function render(data) {
       menu.push([panel.id, panel.dataset.menu]);
     }
   }
-  for (const id of ["app", "raw-box"]) menu.push([id, $(id).dataset.menu]);
+  $("raw-box").hidden = !dev;
+  for (const id of dev ? ["app", "raw-box"] : ["app"]) menu.push([id, $(id).dataset.menu]);
   $("menu").innerHTML = menu.map(([id, title]) => `<a href="#${esc(id)}">${esc(title)}</a>`).join("");
   spy();
 

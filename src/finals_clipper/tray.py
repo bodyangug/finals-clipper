@@ -106,6 +106,7 @@ def run_tray(
     config_path: Path,
     clip_dir: Callable[[], Path | None],
     quit: threading.Event | None = None,
+    developer: Callable[[], bool] = lambda: False,
 ) -> None:
     """Show the icon until Quit (or `quit` is set); `base` is the app's local address."""
     import pystray
@@ -128,7 +129,9 @@ def run_tray(
 
     menu = pystray.Menu(
         pystray.MenuItem("Открыть", lambda: webbrowser.open(base + "/"), default=True),
-        pystray.MenuItem("Записи", lambda: webbrowser.open(base + "/records")),
+        pystray.MenuItem(
+            "Записи", lambda: webbrowser.open(base + "/records"), visible=lambda item: developer()
+        ),
         pystray.MenuItem("Клипы", lambda: webbrowser.open(base + "/clips")),
         pystray.MenuItem("Папка клипов", lambda: open_folder(clip_dir())),
         pystray.MenuItem("Настройки", lambda: webbrowser.open(base + "/settings")),

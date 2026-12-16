@@ -350,7 +350,16 @@ class StorageConfig(_Model):
     max_gb: Annotated[float, Field(ge=0.0)] = 0.0  # all recordings at most this big; 0: no limit
 
 
+class AppSection(_Model):
+    """The app itself."""
+
+    # Show the developer's tools: recordings and their labelling, what the detector sees,
+    # every setting and the raw config.toml. Off: what a player needs.
+    developer: bool = False
+
+
 class AppConfig(_Model):
+    app: AppSection = Field(default_factory=AppSection)
     game: GameConfig = Field(default_factory=GameConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     detection: dict[EventType, DetectionConfig] = Field(default_factory=dict)
