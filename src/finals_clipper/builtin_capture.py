@@ -488,6 +488,12 @@ class BuiltinRecorder:
             self._launch()
             self.recording = was
 
+    def latest_frame(self) -> np.ndarray | None:
+        """The detector's latest frame as it is (for a look at what is captured), or None."""
+        if not self.alive() or self._clock() - self._frame_at > STALE_S:
+            return None
+        return self._frame
+
     def start(self) -> None:
         """A match: the buffer is kept for it (the capture starts if it does not run)."""
         with self._lock:

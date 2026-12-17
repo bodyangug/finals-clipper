@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
+    from finals_clipper.builtin_capture import BuiltinRecorder
     from finals_clipper.config import AppConfig
     from finals_clipper.session import SessionRunner
     from finals_clipper.ui.live import LiveDetector
@@ -277,16 +278,14 @@ class StatusApp:
 
     def _check_builtin(self, config: AppConfig) -> Check:
         """The built-in recorder's card, in OBS's place."""
-        from finals_clipper.builtin_capture import BuiltinRecorder
-
         b = config.builtin
         details = [
             ("кодек", f"{b.codec} cq {b.cq}, {b.fps} к/с"),
             ("буфер", f"{b.buffer_s:g} с на диске"),
             ("звук", "только игра" if b.audio else "без звука"),
         ]
-        recorder = self.session.recorder if self.session else None
-        if not isinstance(recorder, BuiltinRecorder):
+        recorder = self._builtin_recorder()
+        if recorder is None:
             return Check("obs", "Запись", Level.OFF, "встроенный: запустится с игрой", details)
         details.append(("папка буфера", str(recorder.folder)))
         if recorder.alive():
@@ -298,9 +297,31 @@ class StatusApp:
         return Check("obs", "Запись", Level.WARN, f"встроенный: {problem}", details)
 
     def obs_frame(self) -> bytes | None:
-        """The last picture of OBS's game capture, or None if it has none."""
+        """The last picture of what records the game (OBS's game capture, or the built-in
+        capture's latest frame as JPEG), or None if there is none."""
+        recorder = self._builtin_recorder()
+        if recorder is not None:
+            frame = recorder.latest_frame()
+            if frame is None:
+                return None
+            import cv2
+
+            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            return jpeg.tobytes() if ok else None
         state = self.obs.last
         return state.frame if state else None
+
+    def _has_obs_frame(self) -> bool:
+        recorder = self._builtin_recorder()
+        if recorder is not None:
+            return recorder.latest_frame() is not None
+        return self.obs.last is not None and self.obs.last.frame is not None
+
+    def _builtin_recorder(self) -> BuiltinRecorder | None:
+        from finals_clipper.builtin_capture import BuiltinRecorder
+
+        recorder = self.session.recorder if self.session else None
+        return recorder if isinstance(recorder, BuiltinRecorder) else None
 
     def _check_clips(self) -> tuple[Check, list[Any]]:
         out = self.output_dir()
@@ -326,7 +347,7 @@ class StatusApp:
             "checks": [c.payload() for c in checks],
             "live": live,
             "clips": [asdict(c) for c in clips],
-            "obs_frame": self.obs_frame() is not None,
+            "obs_frame": self._has_obs_frame(),
             "developer": self.developer,
         }
 

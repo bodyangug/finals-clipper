@@ -272,3 +272,29 @@ def test_the_keys_go_into_the_clip_when_it_is_encoded(tmp_path: Path) -> None:
     # Burned in: no second overlay over it in the player.
     again = encode_clip(clip, sidecar_path, marked, AV1, keys_position="middle-left")
     assert again.after > 0
+
+
+def test_a_clip_held_open_for_a_moment_is_still_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finals_clipper import encode as encode_module
+
+    part, clip = tmp_path / "a.encoding.mp4", tmp_path / "a.mp4"
+    part.write_bytes(b"new")
+    clip.write_bytes(b"old")
+    real = Path.replace
+    refusals = [2]
+
+    def replace(self: Path, target: Path) -> Path:
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    encode_module._replace(part, clip, wait_s=0)
+    assert clip.read_bytes() == b"new"
+    refusals[0] = 9
+    part.write_bytes(b"newer")
+    with pytest.raises(PermissionError):
+        encode_module._replace(part, clip, tries=3, wait_s=0)

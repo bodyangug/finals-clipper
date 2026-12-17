@@ -27,6 +27,7 @@ import logging
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -169,7 +170,7 @@ def encode_clip(
             )
         after = part.stat().st_size
         if after < before or keys:  # with the keys on it, it is the clip now, whatever its size
-            part.replace(clip)  # refused while a player holds the clip: tried again next time
+            _replace(part, clip)
         else:
             after = before
     except OSError as exc:
@@ -205,6 +206,19 @@ def _encode_with_keys(
         return run_fed(args, frames(keys, source.duration_s, source.fps, pic), creationflags=flags)
     except OSError as exc:  # no ffmpeg
         return subprocess.CompletedProcess(args, -1, b"", str(exc).encode())
+
+
+def _replace(part: Path, clip: Path, *, tries: int = 5, wait_s: float = 1.0) -> None:
+    """`part` becomes `clip`. Windows refuses while something has the clip open (a player, a
+    preview, a virus scan): asked again a few times, then left for the next pass."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            part.replace(clip)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(wait_s)
 
 
 def _failed(sidecar: ClipSidecar, sidecar_path: Path, enc: ClipEncode) -> None:

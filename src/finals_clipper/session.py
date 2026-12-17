@@ -771,7 +771,9 @@ class SessionRunner:
                 with self._lock:
                     st.phase, st.error, st.retry_at, st.view = "idle", None, None, ""
                 if self.recorder.launcher.owns():
-                    st.close_at = now + self.config.obs.process.close_delay_s
+                    # OBS waits a while (the game may be back); the capture has no window left.
+                    builtin = isinstance(self.recorder, BuiltinRecorder)
+                    st.close_at = now + (0.0 if builtin else self.config.obs.process.close_delay_s)
         elif self.watcher.running:
             if st.retry_at is not None and now >= st.retry_at:
                 self._begin()

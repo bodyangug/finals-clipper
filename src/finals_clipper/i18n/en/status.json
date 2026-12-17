@@ -7,7 +7,6 @@
   "Состояние: все проверки": "Status: all checks",
   "Что видит детектор": "What the detector sees",
   "Нет источника кадров": "No frame source",
-  "Что пишет OBS": "What OBS records",
   "События": "Events",
   "пока ничего": "nothing yet",
   "Свежие клипы": "Latest clips",
@@ -406,5 +405,6 @@
   "нужен ffmpeg 8+ (захват окна, gfxcapture)": "needs ffmpeg 8+ (window capture, gfxcapture)",
   "встроенный буфер; клип сохраняется ~15 с после последнего события": "built-in buffer; a clip is saved ~15 s after the last event",
   "встроенный буфер; клип сохраняется ~15 с после последнего события — пробный: только журнал, без клипов": "built-in buffer; a clip is saved ~15 s after the last event — dry run: log only, no clips",
-  "Запись": "Recording"
+  "Запись": "Recording",
+  "Что пишет запись": "What the recording sees"
 }
