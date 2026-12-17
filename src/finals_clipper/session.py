@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from finals_clipper import notify
+from finals_clipper.builtin_capture import BuiltinRecorder
 from finals_clipper.detectors.match_hud import MatchHud
 from finals_clipper.detectors.player_state import DeathBar
 from finals_clipper.encode import EncodePass, encode_pending
@@ -608,7 +609,7 @@ class SessionRunner:
         config: AppConfig,
         *,
         watcher: GameWatcher,
-        recorder: SessionRecorder,
+        recorder: SessionRecorder | BuiltinRecorder,
         processor: SessionProcessor,
         hud: MatchHud | None = None,
         dead: Callable[[Any], bool] | None = None,
@@ -642,6 +643,8 @@ class SessionRunner:
         self.before_obs_close: Callable[[], None] | None = None
         self._state = _State()
         self._obs_misses = 0  # health checks in a row OBS did not answer
+        # Who captures, in the page's notes: OBS, or the built-in capture.
+        self._who = "Захват" if isinstance(recorder, BuiltinRecorder) else "OBS"
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -650,7 +653,18 @@ class SessionRunner:
     def from_config(cls, config: AppConfig, *, output_dir: Path | None = None) -> SessionRunner:
         s = config.session
         live = s.mode == "live"
-        recorder = SessionRecorder(config.obs, ObsLauncher(config.obs.process), replay=live)
+        recorder: SessionRecorder | BuiltinRecorder
+        if s.recorder == "builtin":
+            from finals_clipper.input_log import game_in_front
+
+            clips = output_dir or config.clip.output_dir
+            recorder = BuiltinRecorder(
+                config,
+                folder=config.builtin.folder or clips / ".buffer",
+                in_front=game_in_front(config.game.process_names),
+            )
+        else:
+            recorder = SessionRecorder(config.obs, ObsLauncher(config.obs.process), replay=live)
         probe = game_probe(config.game.process_names)
         watcher = GameWatcher(
             probe,
@@ -771,7 +785,7 @@ class SessionRunner:
                 self.before_obs_close()
             self.recorder.drop()
             if self.recorder.launcher.close():
-                self._note("OBS закрыт")
+                self._note(f"{self._who} закрыт")
 
     def _begin(self) -> None:
         with self._lock:
@@ -785,7 +799,7 @@ class SessionRunner:
         try:
             self.recorder.prepare()
         except (ObsError, ObsLaunchError) as exc:
-            self._failed(f"OBS не готов: {exc}")
+            self._failed(f"{self._who} не готов: {exc}")
             return
         self.match.reset()
         with self._lock:
@@ -808,7 +822,7 @@ class SessionRunner:
         elif dead:
             view = "в матче, вы мертвы"
         else:
-            view = "не в матче" if frame is not None else "OBS не видит игру"
+            view = "не в матче" if frame is not None else f"{self._who} не видит игру"
         with self._lock:
             self._state.view = view
         return seen or dead
@@ -821,7 +835,7 @@ class SessionRunner:
                 self._check_health()  # processes what was recorded, then starts over
             else:
                 self.recorder.drop()
-                self._failed(f"OBS не отвечает: {exc}")
+                self._failed(f"{self._who} не отвечает: {exc}")
             return
         if change == "started":
             self._note("матч начался")
@@ -870,7 +884,7 @@ class SessionRunner:
             if self.recorder.is_recording():
                 self._obs_misses = 0
                 return
-            problem = "OBS перестал писать"
+            problem = f"{self._who} перестал писать"
         except ObsError as exc:
             self._obs_misses += 1
             alive = self.recorder.launcher.running()
@@ -881,7 +895,7 @@ class SessionRunner:
                 )  # fmt: skip
                 self.recorder.drop()
                 return
-            problem = f"OBS не отвечает: {exc}"
+            problem = f"{self._who} не отвечает: {exc}"
         self._obs_misses = 0
         log.warning("%s; the recording so far is processed, recording starts again", problem)
         self._note(problem)

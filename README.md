@@ -50,6 +50,17 @@ WebSocket server on with a generated password and keeps that password only in th
 environment variable `OBS_WS_PASSWORD`. OBS must be closed while it does that; the files it
 changes are backed up first.
 
+**Without OBS (experimental).** With `[session] recorder = "builtin"` (Settings → Session →
+"What captures the game") the app captures the game itself: ffmpeg takes the game's window
+through Windows' own capture (Windows.Graphics.Capture: nothing goes into the game),
+encodes it on an NVIDIA GPU (`[builtin]`: HEVC cq 23, 60 fps) into a rolling buffer of
+one-second pieces on disk (`.buffer` in the clips folder), and the game's sound only through
+Windows' process loopback (not Discord, not the microphone). A save joins the last 90 s
+of pieces into one file, and the clips are cut out of it as out of OBS's. The buffer goes
+to the disk a little at a time instead of 1.5 GB at once on each save; the save key
+([obs] save_hotkey) is read by the app while the game is in front. Needs ffmpeg 8+
+(bundled) and Windows 10 2004+ for the sound.
+
 The sections below are the developer's tools: they need developer mode (Settings →
 Developer mode) in the app, or the command line.
 

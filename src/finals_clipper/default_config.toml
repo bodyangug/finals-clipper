@@ -183,6 +183,7 @@ match_only = true
 # is saved from the buffer once nothing more can join, then cut to its window. dry_run = true
 # only logs the clips it would save.
 mode = "live"
+recorder = "obs"            # who captures the game: "obs" (its replay buffer) or "builtin" (the app itself, no OBS)
 dry_run = false
 cut_after_match = true        # live mode: in a match only save the buffer; cut clips when it ends
 notify = true                 # Windows notifications: a match's clips, a clip saved with the hotkey
@@ -190,6 +191,15 @@ match_start_s = 2
 match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)
 match_template = "templates/match_hud.png"
 match_threshold = 0.6
+
+[builtin]
+# The built-in recorder ([session] recorder = "builtin"): the game's window captured by
+# ffmpeg on the GPU into a rolling buffer on disk; a clip is cut out of it like out of OBS's.
+codec = "hevc_nvenc"          # NVIDIA: hevc_nvenc, h264_nvenc or av1_nvenc
+cq = 23                       # constant quality: higher is smaller and worse
+fps = 60
+buffer_s = 90                 # seconds kept: pre_roll + live_chain + post_roll must fit
+audio = true                  # the game's sound only (not Discord, not the microphone)
 
 [storage]
 # A session recording takes ~1 GB a minute at 1440p. Once scanned (session mode scans it while

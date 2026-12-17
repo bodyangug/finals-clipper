@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Built-in capture, no OBS needed (`[session] recorder = "builtin"`, experimental): the
+  game's window captured by ffmpeg (Windows.Graphics.Capture) and encoded on the GPU into a
+  rolling buffer on disk, the game's own sound through Windows' process loopback, the save
+  key read by the app. Clips are cut from it as from OBS's buffer.
+
 ## 1.0.0 — 2026-12-16
 
 The first release for players: a Windows app (`FinalsClipper.exe`, one folder, ffmpeg

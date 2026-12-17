@@ -344,6 +344,9 @@ class SessionConfig(_Model):
     # "live": OBS keeps its replay buffer during a match, and each clip is saved from it
     # moments after its events; no recording (needs match_only and the replay buffer on).
     mode: Literal["record", "live"] = "record"
+    # Who captures the game in live mode: "obs" (OBS's replay buffer) or "builtin" (the app
+    # itself, through ffmpeg: no OBS needed; [builtin]).
+    recorder: Literal["obs", "builtin"] = "obs"
     dry_run: bool = False  # live mode: log the clips it would save, save none
     # Live mode: during a match only save the buffer; cut the clips out of the saved files
     # once it is over (the game keeps the disk to itself mid-fight).
@@ -359,7 +362,25 @@ class SessionConfig(_Model):
     def _live_needs_matches(self) -> Self:
         if self.mode == "live" and not self.match_only:
             raise ValueError("session.mode = 'live' needs match_only = true")
+        if self.recorder == "builtin" and self.mode != "live":
+            raise ValueError("session.recorder = 'builtin' needs mode = 'live'")
         return self
+
+
+class BuiltinConfig(_Model):
+    """The built-in recorder ([session] recorder = "builtin"): the game's window captured
+    by ffmpeg into a rolling buffer on disk (`builtin_capture.py`)."""
+
+    # NVIDIA's encoders take the captured picture straight from the GPU.
+    codec: Literal["hevc_nvenc", "h264_nvenc", "av1_nvenc"] = "hevc_nvenc"
+    cq: int = Field(23, ge=1, le=51)  # constant quality: higher is smaller and worse
+    fps: int = Field(60, ge=24, le=240)
+    # Seconds kept: pre_roll + live_chain + post_roll must fit (see [clip] live_chain_s).
+    buffer_s: Seconds = 90.0
+    audio: bool = True  # the game's sound (only the game's: not Discord, not the microphone)
+    # The rolling buffer's folder; empty: ".buffer" in the clips' folder.
+    folder: Path | None = None
+    detector_width: int = Field(1280, ge=320)  # frames for the match HUD detector
 
 
 class StorageConfig(_Model):
@@ -394,6 +415,7 @@ class AppConfig(_Model):
     obs: ObsConfig = Field(default_factory=ObsConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     session: SessionConfig = Field(default_factory=SessionConfig)
+    builtin: BuiltinConfig = Field(default_factory=BuiltinConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
 
     @model_validator(mode="after")

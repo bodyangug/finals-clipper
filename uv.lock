@@ -126,6 +126,7 @@ name = "finals-clipper"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "comtypes" },
     { name = "dxcam" },
     { name = "numpy" },
     { name = "opencv-python" },
@@ -147,6 +148,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "comtypes", specifier = ">=1.4" },
     { name = "dxcam", specifier = ">=0.3.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "opencv-python", specifier = ">=5.1.0.95" },

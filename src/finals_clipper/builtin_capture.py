@@ -1,0 +1,540 @@
+"""The built-in recorder: the game captured by ffmpeg itself, no OBS ([session] recorder).
+
+ffmpeg takes the game's window through Windows' own capture (Windows.Graphics.Capture, as
+the yellow-border screenshot tools do: nothing is put into the game), encodes it on the GPU
+and writes a rolling buffer of one-second MPEG-TS pieces. Saving the buffer joins the last
+`buffer_s` of pieces into one file, the way OBS's replay buffer saves: the live clipper cuts
+its clips out of that file exactly as it does out of OBS's.
+
+Unlike OBS's buffer, which sits in memory and is written out at once (1.5 GB in a second,
+mid-fight), this one goes to the disk a little at a time, and a save copies a few hundred
+MB at low priority.
+
+The game's sound comes from Windows' process loopback (`process_audio`): only the game,
+like OBS's game capture. The same ffmpeg also hands out a small frame twice a second for
+the match HUD detector, so the game is captured once.
+
+Works with the `SessionRunner` in place of `SessionRecorder`: its errors are `ObsError`s,
+so the session handles a capture that stops the way it handles OBS stopping.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import io
+import logging
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import IO, TYPE_CHECKING
+
+import numpy as np
+
+from finals_clipper.media import MediaError, find_tool
+from finals_clipper.obs import ObsError
+from finals_clipper.process_audio import FFMPEG_FORMAT, RATE, AudioError, ProcessAudio, silence
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
+
+    from finals_clipper.config import AppConfig
+    from finals_clipper.game import Window
+
+log = logging.getLogger(__name__)
+
+SEGMENT_S = 1  # one keyframe a second, one piece a second: a save is precise to it
+SMALL_FPS = 2  # frames a second for the match HUD detector
+REPLAY_PREFIX = "Replay"  # the name the live clipper looks for, as OBS's saves
+NO_WINDOW = 0x08000000
+BELOW_NORMAL = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
+# Virtual-key codes of the save keys ([obs] save_hotkey names them).
+VK = {
+    **{f"F{n}": 0x6F + n for n in range(5, 13)},
+    "Insert": 0x2D,
+    "Home": 0x24,
+    "PageUp": 0x21,
+    "Pause": 0x13,
+    "Num*": 0x6A,
+    "Num+": 0x6B,
+}
+
+
+class CaptureError(ObsError):
+    """The built-in capture cannot run or stopped; the message is safe to show."""
+
+
+_capture_ffmpeg: str | None = None
+
+
+def capture_ffmpeg() -> str:
+    """An ffmpeg with Windows' window capture (gfxcapture, ffmpeg 8 and later): the app's
+    own copy, or from source the one the exe is built with, else PATH's if it has it."""
+    global _capture_ffmpeg
+    if _capture_ffmpeg is not None:
+        return _capture_ffmpeg
+    from finals_clipper.paths import bundled_root
+
+    exe = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    candidates = [str(bundled_root() / "packaging" / "ffmpeg" / exe)]
+    with contextlib.suppress(MediaError):
+        candidates.insert(0, find_tool("ffmpeg"))
+    for path in candidates:
+        try:
+            out = subprocess.run(
+                [path, "-hide_banner", "-filters"],
+                capture_output=True, timeout=10, creationflags=NO_WINDOW,
+            ).stdout  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if b"gfxcapture" in out:
+            _capture_ffmpeg = path
+            return path
+    raise CaptureError("нужен ffmpeg 8+ (захват окна, gfxcapture)")
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    name: str
+    start: float  # seconds into the stream
+    end: float
+
+    @property
+    def length(self) -> float:
+        return self.end - self.start
+
+
+def read_segments(text: str) -> list[Segment]:
+    """ffmpeg's segment list (csv: name,start,end), oldest first; a torn last line skipped."""
+    found = []
+    for row in csv.reader(io.StringIO(text)):
+        try:
+            found.append(Segment(row[0], float(row[1]), float(row[2])))
+        except (IndexError, ValueError):
+            continue
+    return found
+
+
+def last_seconds(segments: Sequence[Segment], seconds: float) -> list[Segment]:
+    """The newest pieces covering at least `seconds` (all of them if they are fewer)."""
+    picked: list[Segment] = []
+    total = 0.0
+    for seg in reversed(segments):
+        if total >= seconds:
+            break
+        picked.append(seg)
+        total += seg.length
+    return picked[::-1]
+
+
+def small_size(window: tuple[int, int], width: int) -> tuple[int, int]:
+    """The detector frame's size: `width` wide (even), the window's shape."""
+    w, h = window
+    width = min(width, w) // 2 * 2
+    return width, max(2, round(width * h / w / 2) * 2)
+
+
+def capture_args(
+    ffmpeg: str,
+    hwnd: int,
+    folder: Path,
+    *,
+    codec: str,
+    cq: int,
+    fps: int,
+    keep: int,
+    small: tuple[int, int],
+    audio: bool,
+) -> list[str]:
+    """ffmpeg: the window's picture (and the sound from stdin) to a rolling set of pieces,
+    and small frames (BGR24, `small` px) to stdout."""
+    graph = (
+        f"gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=0,split[e][s];"
+        f"[s]fps={SMALL_FPS},hwdownload,format=bgra,scale={small[0]}:{small[1]}[small]"
+    )
+    sound = [*FFMPEG_FORMAT, "-i", "pipe:0"] if audio else []
+    return [
+        ffmpeg, "-hide_banner", "-v", "warning", *([] if audio else ["-nostdin"]),
+        *sound, "-filter_complex", graph,
+        "-map", "[e]", *(["-map", "0:a"] if audio else []),
+        "-c:v", codec, "-preset", "p4", "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
+        "-bf", "0", "-g", str(fps * SEGMENT_S),
+        *(["-c:a", "aac", "-b:a", "160k"] if audio else []),
+        "-f", "segment", "-segment_time", str(SEGMENT_S), "-segment_format", "mpegts",
+        "-segment_wrap", str(keep + 20), "-segment_list", str(folder / "list.csv"),
+        "-segment_list_type", "csv", "-segment_list_size", str(keep + 5),
+        str(folder / "piece%04d.ts"),
+        "-map", "[small]", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]  # fmt: skip
+
+
+class _Launcher:
+    """What the session asks of OBS's launcher, for the built-in capture."""
+
+    def __init__(self, recorder: BuiltinRecorder) -> None:
+        self._rec = recorder
+
+    @property
+    def launched(self) -> object | None:
+        return self._rec.process
+
+    def running(self) -> bool:
+        return self._rec.alive()
+
+    def owns(self) -> bool:
+        return self._rec.process is not None
+
+    def ensure_running(self) -> bool:
+        self._rec.prepare()
+        return True
+
+    def close(self, timeout_s: float = 5.0) -> bool:
+        return self._rec.close()
+
+
+class BuiltinRecorder:
+    """The game's window to a rolling buffer on disk; `save_replay` writes it out.
+
+    The capture runs from `prepare` (the game started: the HUD detector needs frames)
+    to `close`; `start`/`stop` only mark a match (live mode keeps the buffer meanwhile).
+    """
+
+    replay = True  # a replay buffer, no recording of its own
+    foreign = False
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        folder: Path,
+        find_window: Callable[[], Window | None] | None = None,
+        popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime] = datetime.now,
+        key_down: Callable[[int], bool] | None = None,
+        in_front: Callable[[], bool] | None = None,
+    ) -> None:
+        self.config = config
+        self.folder = folder  # the rolling pieces
+        self.record_dir: Path | None = folder / "saved"  # saves, as OBS's folder
+        self._find_window = find_window or self._game_window
+        self._popen, self._clock, self._wall, self._sleep, self._now = (
+            popen, clock, wall, sleep, now
+        )  # fmt: skip
+        self._key_down = key_down or _key_down
+        self._in_front = in_front
+        self.launcher = _Launcher(self)
+        self.process: subprocess.Popen[bytes] | None = None
+        self.recording = False
+        self.started_at: float | None = None
+        self._audio: ProcessAudio | _Silence | None = None
+        self._small = (0, 0)
+        self._frame: np.ndarray | None = None
+        self._errors: list[str] = []
+        self._failure: str | None = None  # why the capture did not start, for the page
+        self._last: Path | None = None
+        self._lock = threading.RLock()
+        self._saving = threading.Lock()
+        self._stop_keys = threading.Event()
+
+    # --- the capture --------------------------------------------------------------------
+
+    def alive(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def problem(self) -> str | None:
+        """What ffmpeg said last, when it stopped or did not start."""
+        return "; ".join(self._errors[-2:]) or self._failure
+
+    def prepare(self) -> None:
+        """Make sure the capture runs; CaptureError if it cannot (no window yet, no GPU)."""
+        with self._lock:
+            if self.alive():
+                return
+            self._close_locked()
+            try:
+                self._launch()
+            except CaptureError as exc:
+                self._failure = str(exc)
+                raise
+            self._failure = None
+
+    def _launch(self) -> None:
+        cfg = self.config.builtin
+        window = self._find_window()
+        if window is None or window.minimized or min(window.size) <= 0:
+            raise CaptureError("окно игры не найдено (или свёрнуто)")
+        shutil.rmtree(self.folder, ignore_errors=True)  # an old list would pass for this one
+        self.folder.mkdir(parents=True, exist_ok=True)
+        assert self.record_dir is not None
+        self.record_dir.mkdir(parents=True, exist_ok=True)
+        keep = int(cfg.buffer_s / SEGMENT_S)
+        self._small = small_size(window.size, cfg.detector_width)
+        args = capture_args(
+            capture_ffmpeg(), window.hwnd, self.folder,
+            codec=cfg.codec, cq=cfg.cq, fps=cfg.fps, keep=keep, small=self._small,
+            audio=cfg.audio,
+        )  # fmt: skip
+        self._errors = []
+        self._frame = None
+        try:
+            proc = self._popen(
+                args,
+                stdin=subprocess.PIPE if cfg.audio else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                creationflags=NO_WINDOW | BELOW_NORMAL,
+            )
+        except OSError as exc:
+            raise CaptureError(f"ffmpeg не запускается: {exc}") from exc
+        self.process = proc
+        threading.Thread(target=self._read_frames, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
+        if cfg.audio:
+            self._audio = self._start_audio(proc, window.pid)
+        if not self._wait_for_frame(proc, 8.0):
+            problem = "; ".join(self._errors[-3:]) or "нет кадров"
+            self._close_locked()
+            raise CaptureError(f"захват окна не начался: {problem}")
+        self._stop_keys.clear()
+        threading.Thread(target=self._watch_key, daemon=True).start()
+        log.info(
+            "built-in capture started: window %dx%d, %s cq %d, buffer %.0f s in %s",
+            *window.size, cfg.codec, cfg.cq, cfg.buffer_s, self.folder,
+        )  # fmt: skip
+
+    def _start_audio(self, proc: subprocess.Popen[bytes], pid: int) -> ProcessAudio | _Silence:
+        assert proc.stdin is not None
+        sink = proc.stdin.write
+        audio = ProcessAudio(pid, sink)
+        try:
+            audio.start()
+            return audio
+        except AudioError as exc:  # the clips are made all the same, without the sound
+            log.warning("no game sound (%s): silence instead", exc)
+            quiet = _Silence(sink)
+            quiet.start()
+            return quiet
+
+    def _wait_for_frame(self, proc: subprocess.Popen[bytes], timeout_s: float) -> bool:
+        deadline = self._clock() + timeout_s
+        while self._frame is None:
+            if proc.poll() is not None or self._clock() >= deadline:
+                return False
+            self._sleep(0.05)
+        return True
+
+    def _read_frames(self, proc: subprocess.Popen[bytes]) -> None:
+        assert proc.stdout is not None
+        w, h = self._small
+        size = w * h * 3
+        while True:
+            data = _read_exact(proc.stdout, size)
+            if data is None:
+                return
+            self._frame = np.frombuffer(data, np.uint8).reshape(h, w, 3)
+
+    def _read_errors(self, proc: subprocess.Popen[bytes]) -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                self._errors = [*self._errors[-19:], line]
+                log.debug("ffmpeg: %s", line)
+
+    def close(self) -> bool:
+        """Stop the capture (the game is gone); True if it ran."""
+        with self._lock:
+            return self._close_locked()
+
+    def _close_locked(self) -> bool:
+        self._stop_keys.set()
+        if self._audio is not None:
+            self._audio.stop()
+            self._audio = None
+        proc, self.process = self.process, None
+        self.recording = False
+        if proc is None:
+            return False
+        ran = proc.poll() is None
+        if ran:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            log.info("built-in capture stopped")
+        return ran
+
+    # --- what the session asks ----------------------------------------------------------
+
+    def frame(self, width: int) -> np.ndarray | None:
+        """The game's latest small frame (BGR); CaptureError if the capture stopped."""
+        if not self.alive():
+            raise CaptureError("захват остановился: " + ("; ".join(self._errors[-2:]) or "—"))
+        frame = self._frame
+        if frame is None or frame.shape[1] == width:
+            return frame
+        import cv2
+
+        return cv2.resize(frame, (width, round(frame.shape[0] * width / frame.shape[1])))
+
+    def start(self) -> None:
+        """A match: the buffer is kept for it (the capture starts if it does not run)."""
+        with self._lock:
+            self.prepare()
+            if not self.recording:
+                self.recording = True
+                self.started_at = self._wall()
+                log.info("replay buffer started (built-in)")
+
+    def is_recording(self) -> bool:
+        if not self.alive():
+            raise CaptureError("захват остановился: " + ("; ".join(self._errors[-2:]) or "—"))
+        return self.recording
+
+    def stop(self) -> Path | None:
+        with self._lock:
+            if self.recording:
+                log.info("replay buffer stopped (built-in)")
+            self.recording = False
+        return None
+
+    def lost_recording(self) -> Path | None:
+        return None
+
+    def drop(self) -> None:
+        """Nothing to let go of (OBS's connection, there)."""
+
+    # --- saving -------------------------------------------------------------------------
+
+    def save_replay(self, timeout_s: float = 20.0) -> Path:
+        """Write the last `buffer_s` to a file and return it. CaptureError if it cannot."""
+        with self._saving:
+            path = self._save(timeout_s)
+        self._last = path
+        return path
+
+    def _save(self, timeout_s: float) -> Path:
+        if not self.alive():
+            raise CaptureError("захват не идёт")
+        before = self._segments()
+        done = before[-1].end if before else 0.0
+        deadline = self._clock() + timeout_s
+        # The piece being written when the save was asked must be in: wait till it is done.
+        while True:
+            pieces = self._segments()
+            if pieces and pieces[-1].end > done:
+                break
+            if not self.alive() or self._clock() >= deadline:
+                raise CaptureError("буфер не дописался")
+            self._sleep(0.1)
+        chosen = last_seconds(pieces, self.config.builtin.buffer_s)
+        assert self.record_dir is not None
+        self.record_dir.mkdir(parents=True, exist_ok=True)
+        stamp = self._now().strftime("%Y-%m-%d %H-%M-%S")
+        path = self.record_dir / f"{REPLAY_PREFIX} {stamp}.ts"
+        n = 1
+        while path.exists():
+            n += 1
+            path = self.record_dir / f"{REPLAY_PREFIX} {stamp} ({n}).ts"
+        part = path.with_name(path.name + ".part")
+        try:
+            with part.open("wb") as out:
+                for seg in chosen:  # MPEG-TS pieces join by simply following each other
+                    with (self.folder / seg.name).open("rb") as src:
+                        shutil.copyfileobj(src, out, 4 << 20)
+            part.replace(path)
+        except OSError as exc:
+            part.unlink(missing_ok=True)
+            raise CaptureError(f"буфер не сохранён: {exc}") from exc
+        log.info("buffer saved: %s (%.0f s)", path.name, sum(s.length for s in chosen))
+        return path
+
+    def _segments(self) -> list[Segment]:
+        try:
+            return read_segments((self.folder / "list.csv").read_text(encoding="utf-8"))
+        except OSError:
+            return []
+
+    def last_replay(self) -> Path | None:
+        """The file the buffer was saved to last (by the clipper or the save key)."""
+        return self._last
+
+    # --- the save key -------------------------------------------------------------------
+
+    def _watch_key(self) -> None:
+        """The save key ([obs] save_hotkey) saves the buffer, as OBS's hotkey does; the
+        live clipper then cuts the last seconds of it. Only while the game is in front."""
+        key = self.config.obs.save_key
+        vk = VK.get(key or "")
+        if vk is None:
+            return
+        held = False
+        while not self._stop_keys.wait(0.05):
+            down = self._key_down(vk) and (self._in_front is None or self._in_front())
+            if down and not held and self.recording:
+                threading.Thread(target=self._save_by_key, daemon=True).start()
+            held = down
+
+    def _save_by_key(self) -> None:
+        try:
+            self.save_replay()
+        except ObsError as exc:
+            log.warning("save key: %s", exc)
+
+    def _game_window(self) -> Window | None:
+        from finals_clipper.game import find_game
+
+        return find_game(self.config.game.process_names).window
+
+
+class _Silence:
+    """Silence at the sound's pace, when the game's sound cannot be had."""
+
+    def __init__(self, sink: Callable[[bytes], object]) -> None:
+        self._sink = sink
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        start, written = time.perf_counter(), 0
+        try:
+            while not self._stop.wait(0.02):
+                if (n := int((time.perf_counter() - start) * RATE) - written) > 0:
+                    self._sink(silence(n))
+                    written += n
+        except (OSError, ValueError):
+            return
+
+
+def _read_exact(stream: IO[bytes], size: int) -> bytes | None:
+    chunks: list[bytes] = []
+    left = size
+    while left:
+        chunk = stream.read(left)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        left -= len(chunk)
+    return b"".join(chunks)
+
+
+def _key_down(vk: int) -> bool:
+    import ctypes
+
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)

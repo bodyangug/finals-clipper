@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from finals_clipper import builtin_capture
+from finals_clipper.builtin_capture import (
+    VK,
+    BuiltinRecorder,
+    CaptureError,
+    Segment,
+    capture_args,
+    last_seconds,
+    read_segments,
+    small_size,
+)
+from finals_clipper.config import AppConfig, SessionConfig, load_config
+from finals_clipper.game import Window
+from finals_clipper.process_audio import GapFiller
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_the_segment_list_is_read_and_a_torn_line_skipped() -> None:
+    text = "piece0001.ts,0.000000,1.016667\npiece0002.ts,1.016667,2.016667\npiece0003.ts,2.01"
+    assert read_segments(text) == [
+        Segment("piece0001.ts", 0.0, 1.016667),
+        Segment("piece0002.ts", 1.016667, 2.016667),
+    ]
+
+
+def test_the_newest_pieces_cover_the_buffer() -> None:
+    pieces = [Segment(f"p{i}.ts", float(i), i + 1.0) for i in range(10)]
+    assert [s.name for s in last_seconds(pieces, 3)] == ["p7.ts", "p8.ts", "p9.ts"]
+    assert [s.name for s in last_seconds(pieces, 2.5)] == ["p7.ts", "p8.ts", "p9.ts"]
+    assert last_seconds(pieces, 100) == pieces  # fewer than asked: all of them
+
+
+def test_the_detector_frame_keeps_the_window_shape() -> None:
+    assert small_size((2560, 1440), 1280) == (1280, 720)
+    assert small_size((3440, 1440), 1280) == (1280, 536)  # ultrawide
+    assert small_size((1280, 720), 1920) == (1280, 720)  # never larger than the window
+
+
+def test_capture_args() -> None:
+    folder = Path("D:/clips/.buffer")
+    args = capture_args(
+        "ffmpeg", 4242, folder, codec="hevc_nvenc", cq=23, fps=60, keep=90,
+        small=(1280, 720), audio=True,
+    )  # fmt: skip
+    line = " ".join(args)
+    assert "gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=0" in line
+    assert "scale=1280:720[small]" in line
+    assert "-f f32le -ar 48000 -ac 2 -i pipe:0" in line and "-map 0:a" in line
+    assert "-c:v hevc_nvenc" in line and "-cq 23" in line and "-g 60" in line
+    assert "-segment_wrap 110" in line and "-segment_list_size 95" in line
+    assert args[-1] == "pipe:1" and "-nostdin" not in args
+    quiet = capture_args(
+        "ffmpeg", 1, folder, codec="h264_nvenc", cq=20, fps=30, keep=90,
+        small=(640, 360), audio=False,
+    )  # fmt: skip
+    assert "-nostdin" in quiet and "0:a" not in quiet and "pipe:0" not in quiet
+
+
+def test_save_keys_have_key_codes() -> None:
+    from finals_clipper.config import SAVE_HOTKEYS
+
+    assert set(VK) == set(SAVE_HOTKEYS)
+    assert VK["F8"] == 0x77
+
+
+def test_silence_is_filled_in_by_the_clock() -> None:
+    gaps = GapFiller(0.0, rate=1000, gap_s=0.1)
+    gaps.add(50)
+    assert gaps.due(0.08) == 0  # a packet late, not a quiet spell
+    assert gaps.due(0.5) == 500 - 50 - 20  # quiet: filled in, less a packet's worth
+    gaps.add(430)
+    assert gaps.due(0.5) == 0
+
+
+# --- the recorder, with a stand-in ffmpeg --------------------------------------------------
+
+
+class FakeProc:
+    def __init__(self, frames: bytes, pid: int = 77) -> None:
+        self.stdout = io.BytesIO(frames)
+        self.stderr = io.BytesIO(b"")
+        self.stdin = None
+        self.pid = pid
+        self.code: int | None = None
+        self.terminated = False
+
+    def poll(self) -> int | None:
+        return self.code
+
+    def terminate(self) -> None:
+        self.terminated, self.code = True, 0
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.code or 0
+
+    def kill(self) -> None:
+        self.code = -9
+
+
+def window(**kw: Any) -> Window:
+    values: dict[str, Any] = {"hwnd": 4242, "pid": 99, "title": "THE FINALS"}
+    values.update(client=(0, 0, 2560, 1440), monitor=(0, 0, 2560, 1440), primary=True)
+    values.update(monitor_device="DISPLAY1", minimized=False)
+    values.update(kw)
+    return Window(**values)
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> AppConfig:
+    config = load_config(ROOT / "src" / "finals_clipper" / "default_config.toml")
+    builtin = config.builtin.model_copy(update={"audio": False, "detector_width": 64})
+    return config.model_copy(update={"builtin": builtin})
+
+
+def make(
+    tmp_path: Path, config: AppConfig, **kw: Any
+) -> tuple[BuiltinRecorder, list[list[str]], list[FakeProc]]:
+    calls: list[list[str]] = []
+    procs: list[FakeProc] = []
+    frame = np.full((36, 64, 3), 7, np.uint8).tobytes()
+
+    def popen(args: list[str], **_: Any) -> FakeProc:
+        calls.append(args)
+        procs.append(FakeProc(frame * 2))
+        return procs[-1]
+
+    rec = BuiltinRecorder(
+        config,
+        folder=tmp_path / "buffer",
+        find_window=kw.pop("find_window", lambda: window()),
+        popen=popen,  # type: ignore[arg-type]
+        sleep=kw.pop("sleep", lambda s: None),
+        key_down=kw.pop("key_down", lambda vk: False),
+        **kw,
+    )
+    return rec, calls, procs
+
+
+@pytest.fixture(autouse=True)
+def ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builtin_capture, "capture_ffmpeg", lambda: "ffmpeg")
+
+
+def test_the_capture_starts_with_the_game_window_and_gives_frames(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    rec, calls, procs = make(tmp_path, config)
+    rec.prepare()
+    assert len(calls) == 1 and "gfxcapture=hwnd=4242" in " ".join(calls[0])
+    assert rec.alive() and rec.launcher.running() and rec.launcher.owns()
+    frame = rec.frame(64)
+    assert frame is not None and frame.shape == (36, 64, 3)
+    rec.prepare()  # runs already
+    assert len(calls) == 1
+    rec.start()
+    assert rec.recording and rec.is_recording() and rec.started_at is not None
+    assert rec.stop() is None and rec.is_recording() is False
+    assert rec.launcher.close() and procs[0].terminated and not rec.alive()
+    with pytest.raises(CaptureError):
+        rec.frame(64)  # stopped: the session treats it as OBS gone
+
+
+def test_no_window_no_capture(tmp_path: Path, config: AppConfig) -> None:
+    rec, calls, _ = make(tmp_path, config, find_window=lambda: None)
+    with pytest.raises(CaptureError, match="окно игры"):
+        rec.prepare()
+    rec, calls, _ = make(tmp_path, config, find_window=lambda: window(minimized=True))
+    with pytest.raises(CaptureError):
+        rec.prepare()
+    assert calls == []
+
+
+def test_a_save_joins_the_newest_pieces_once_the_current_one_is_done(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    buffer_s = config.builtin.buffer_s
+    folder = tmp_path / "buffer"
+    pieces = int(buffer_s) + 5
+
+    def write(n: int) -> None:
+        rows = [f"piece{i:04d}.ts,{i}.0,{i + 1}.0" for i in range(n)]
+        (folder / "list.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        for i in range(n):
+            (folder / f"piece{i:04d}.ts").write_bytes(bytes([i % 256]) * 3)
+
+    waits: list[float] = []
+
+    def sleep(s: float) -> None:
+        waits.append(s)
+        if len(waits) == 2:
+            write(pieces + 1)  # the piece being written when asked is done
+
+    rec, _, _ = make(tmp_path, config, sleep=sleep)
+    rec.prepare()
+    write(pieces)
+    rec.start()
+    saved = rec.save_replay()
+    assert saved.parent == tmp_path / "buffer" / "saved" and saved.name.startswith("Replay ")
+    assert saved.suffix == ".ts" and rec.last_replay() == saved
+    data = saved.read_bytes()
+    assert len(data) == 3 * int(buffer_s)  # the last buffer_s pieces, the new one included
+    assert data[-1] == pieces % 256 and data[0] == (pieces + 1 - int(buffer_s)) % 256
+
+
+def test_a_save_fails_when_the_buffer_does_not_move(tmp_path: Path, config: AppConfig) -> None:
+    clock = [0.0]
+
+    def sleep(s: float) -> None:
+        clock[0] += s
+
+    rec, _, _ = make(tmp_path, config, sleep=sleep, clock=lambda: clock[0])
+    rec.prepare()
+    with pytest.raises(CaptureError, match="буфер"):
+        rec.save_replay(timeout_s=1.0)
+
+
+def test_the_save_key_saves_the_buffer_in_a_match(tmp_path: Path, config: AppConfig) -> None:
+    pressed = [False]
+    rec, _, _ = make(tmp_path, config, key_down=lambda vk: vk == VK["F8"] and pressed[0])
+    saves: list[int] = []
+    rec._save_by_key = lambda: saves.append(1)  # type: ignore[method-assign]
+    rec.prepare()
+    import time
+
+    time.sleep(0.15)
+    pressed[0] = True
+    time.sleep(0.15)
+    assert saves == []  # out of a match: nothing
+    pressed[0] = False
+    rec.start()
+    time.sleep(0.15)
+    pressed[0] = True
+    time.sleep(0.3)  # held: one save
+    rec.close()
+    assert saves == [1]
+
+
+def test_builtin_needs_live_mode() -> None:
+    with pytest.raises(ValueError, match="builtin"):
+        SessionConfig(recorder="builtin", mode="record")
+    assert SessionConfig(recorder="builtin", mode="live").recorder == "builtin"

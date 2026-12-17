@@ -127,7 +127,6 @@
   "Адрес WebSocket": "WebSocket host",
   "Порт WebSocket": "WebSocket port",
   "Клавиша сохранения момента": "Save-moment key",
-  "Сохраняет последние секунды игры в клип. Клавишу читает OBS, не клиппер; после смены нажмите «Настроить OBS» при закрытом OBS.": "Saves the last seconds of play as a clip. OBS listens for the key, not Finals Clipper; after changing it, click “Set up OBS” with OBS closed.",
   "нет": "none",
   "Запускать и закрывать OBS самому": "Start and close OBS automatically",
   "Профиль OBS": "OBS profile",
@@ -276,5 +275,9 @@
   "Между матчами и после игры клипы пережимаются на видеокарте. «Авто» берёт лучший кодек, который есть у видеокарты: AV1 на NVIDIA RTX 40, иначе HEVC или H.264 (NVIDIA, AMD, Intel).": "Between matches and after the game, clips are re-encoded on the GPU. “Auto” picks the best codec your GPU supports: AV1 on NVIDIA RTX 40, otherwise HEVC or H.264 (NVIDIA, AMD, Intel).",
   "Сжимать между матчами": "Compress between matches",
   "Пока вы в меню игры, клипы прошедшего матча пережимаются сразу. Начался матч: сжатие останавливается после текущего клипа. Выключено: только после выхода из игры.": "While you are in the game's menus, the last match's clips are re-encoded right away. When a match starts, it stops after the clip at hand. Off: only once the game is closed.",
-  "программой ffmpeg: режет после матча, сжимает\n          между матчами и после игры.": "with ffmpeg: cuts after the match, compresses between matches and after the game."
+  "программой ffmpeg: режет после матча, сжимает\n          между матчами и после игры.": "with ffmpeg: cuts after the match, compresses between matches and after the game.",
+  "Чем захватывать игру": "What captures the game",
+  "OBS: его буфер повтора, OBS должен быть установлен и настроен. Встроенный: приложение само снимает окно игры (видеокарта NVIDIA) и звук только игры, OBS не нужен; пробный. Только в живом режиме. Включается после перезапуска.": "OBS: its replay buffer; OBS must be installed and set up. Built-in: the app captures the game window itself (NVIDIA GPU) and the game's sound only, no OBS needed; experimental. Live mode only. Takes effect after a restart.",
+  "встроенный, без OBS": "built-in, no OBS",
+  "Сохраняет последние секунды игры в клип. С OBS клавишу читает OBS: после смены нажмите «Настроить OBS» при закрытом OBS. Со встроенным захватом её читает клиппер, пока игра на переднем плане.": "Saves the last seconds of play as a clip. With OBS, OBS listens for the key: after changing it, click “Set up OBS” with OBS closed. With the built-in capture, Finals Clipper listens for it while the game is in front."
 }

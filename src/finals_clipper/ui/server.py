@@ -249,6 +249,8 @@ class StatusApp:
         config = self.config
         if config is None:
             return Check("obs", "OBS", Level.OFF, "нет конфига")
+        if config.session.recorder == "builtin":
+            return self._check_builtin(config)
         game = self._game.get()
         check = self._obs_probe(
             config.obs,
@@ -272,6 +274,28 @@ class StatusApp:
             + "): Настройки → «Настройка OBS»"
         )
         return Check("obs", "OBS", Level.WARN, summary, check.details)
+
+    def _check_builtin(self, config: AppConfig) -> Check:
+        """The built-in recorder's card, in OBS's place."""
+        from finals_clipper.builtin_capture import BuiltinRecorder
+
+        b = config.builtin
+        details = [
+            ("кодек", f"{b.codec} cq {b.cq}, {b.fps} к/с"),
+            ("буфер", f"{b.buffer_s:g} с на диске"),
+            ("звук", "только игра" if b.audio else "без звука"),
+        ]
+        recorder = self.session.recorder if self.session else None
+        if not isinstance(recorder, BuiltinRecorder):
+            return Check("obs", "Захват", Level.OFF, "встроенный: запустится с игрой", details)
+        details.append(("папка буфера", str(recorder.folder)))
+        if recorder.alive():
+            what = "буфер идёт (матч)" if recorder.recording else "ждёт матч"
+            return Check("obs", "Захват", Level.OK, f"встроенный: окно игры, {what}", details)
+        if self._game.get().level is Level.OFF:
+            return Check("obs", "Захват", Level.OFF, "встроенный: ждёт игру", details)
+        problem = recorder.problem() or "не идёт"
+        return Check("obs", "Захват", Level.WARN, f"встроенный: {problem}", details)
 
     def obs_frame(self) -> bytes | None:
         """The last picture of OBS's game capture, or None if it has none."""

@@ -919,3 +919,13 @@ def test_from_config_encodes_only_out_of_matches(tmp_path: Path) -> None:
     assert not proc._game()  # the menus
     runner._state.phase = "recording"
     assert proc._game()
+
+
+def test_from_config_uses_the_builtin_recorder_when_asked(tmp_path: Path) -> None:
+    from finals_clipper.builtin_capture import BuiltinRecorder
+
+    runner = SessionRunner.from_config(config_with(tmp_path, mode="live", recorder="builtin"))
+    assert isinstance(runner.recorder, BuiltinRecorder)
+    assert runner.recorder.folder == tmp_path / "clips" / ".buffer"
+    assert runner.clipper is not None and runner.clipper._saver is runner.recorder
+    assert runner._who == "Захват"
