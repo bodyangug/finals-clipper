@@ -308,7 +308,12 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             ("матчи", when.replace("только матчи: ", "")),
             (
                 "живой режим",
-                "буфер повтора OBS; клип сохраняется ~15 с после последнего события"
+                (
+                    "встроенный буфер"
+                    if config.session.recorder == "builtin"
+                    else "буфер повтора OBS"
+                )
+                + "; клип сохраняется ~15 с после последнего события"
                 + (" — пробный: только журнал, без клипов" if live["dry_run"] else ""),
             ),
         ]
