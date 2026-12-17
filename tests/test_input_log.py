@@ -125,3 +125,9 @@ def test_placement() -> None:
     assert placement(video, size, "bottom-left") == (32, 1080 - 200 - 32)
     assert placement(video, size, "top-right") == (1920 - 400 - 32, 32)
     assert placement(video, size, "middle-left") == (32, round(1080 * 0.58 - 100))
+
+
+def test_the_keys_of_a_whole_match_are_kept_for_its_cuts_after_it() -> None:
+    from finals_clipper.input_log import KEEP_S
+
+    assert KEEP_S >= 30 * 60  # a long match, cut after it ends

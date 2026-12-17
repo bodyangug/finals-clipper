@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 KEY_POLL_HZ = 60
-KEEP_S = 180.0  # a live clip is at most ~90 s of buffer back from now
+# The clips of a match are cut after it ([session] cut_after_match): the keys of its first
+# minutes are needed then. A few changes a second: an hour is a few hundred kB.
+KEEP_S = 3600.0
 
 
 @dataclass(frozen=True, slots=True)
