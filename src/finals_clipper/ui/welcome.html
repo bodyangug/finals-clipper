@@ -30,6 +30,15 @@
   .list { margin: 0 0 16px; padding-left: 20px; color: var(--text-2); line-height: 1.6; }
   .list.done li::marker { color: var(--ok); }
   .msg { margin-top: 12px; white-space: pre-wrap; }
+  .choices { display: grid; gap: 10px; margin-bottom: 18px; }
+  .choice { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 12px;
+            background: var(--sunken); border: 1px solid var(--line); cursor: pointer; }
+  .choice:hover { border-color: var(--line-strong); }
+  .choice:has(input:checked) { border-color: var(--accent); background: var(--raised); }
+  .choice input { margin-top: 3px; accent-color: var(--accent); }
+  .choice b { font-weight: 600; }
+  .choice .help { display: block; color: var(--mute); font-size: 13px; line-height: 1.5; margin-top: 4px; }
+  #obs-box > p { color: var(--text-2); line-height: 1.6; margin: 0 0 12px; }
   .notice.warn { background: var(--warn-soft); color: var(--warn); }
   kbd { padding: 1px 7px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line-strong);
         font-family: inherit; font-size: 13px; }
@@ -40,8 +49,8 @@
 <div class="fc-page">
 <div class="wizard">
   <h1>Добро пожаловать в Finals Clipper</h1>
-  <p class="lead">Три шага, и клиппер готов: дальше он сам запускает OBS вместе с игрой и
-    сохраняет киллы, ассисты и ревайвы в клипы.</p>
+  <p class="lead">Три шага, и клиппер готов: дальше он сам следит за игрой и сохраняет
+    киллы, ассисты и ревайвы в клипы.</p>
   <div class="stepper" id="stepper"></div>
 
   <!-- 1: clips and the key -->
@@ -57,7 +66,7 @@
     <div class="row">
       <label class="name" for="key">Клавиша «сохранить момент»</label>
       <select class="select" id="key"></select>
-      <span class="help">Сохраняет последние 30 секунд игры. Клавишу читает OBS, не клиппер.</span>
+      <span class="help">Сохраняет последние секунды игры, когда детектор ничего не поймал.</span>
     </div>
     <div class="row inline">
       <div>
@@ -70,22 +79,34 @@
       <div class="right"><button class="btn primary" id="next0">Дальше</button></div></div>
   </section>
 
-  <!-- 2: OBS -->
+  <!-- 2: what records the game -->
   <section class="panel step" data-step="1" hidden>
-    <h2>OBS</h2>
-    <p>OBS записывает игру, клиппер только говорит, что сохранить. Нужен профиль с буфером
-      повтора, захват игры и WebSocket — кнопка ниже сделает это сама.</p>
-    <div class="state" id="obs-state"><span class="pill"><span class="dot"></span>проверяю…</span></div>
-    <ul class="list" id="obs-problems" hidden></ul>
-    <ul class="list done" id="obs-done" hidden></ul>
+    <h2>Запись</h2>
+    <p>Чем записывать игру, чтобы было из чего резать клипы.</p>
+    <div class="choices" role="radiogroup">
+      <label class="choice"><input type="radio" name="rec" value="obs">
+        <span><b>OBS</b><span class="help">Проверенный путь. Нужен установленный OBS: клиппер сам
+          настроит его профиль и будет запускать вместе с игрой.</span></span></label>
+      <label class="choice"><input type="radio" name="rec" value="builtin">
+        <span><b>Встроенная запись, без OBS</b> <span class="pill warn">пробная</span>
+          <span class="help">Клиппер сам снимает окно игры и звук только игры. Нужна видеокарта
+          NVIDIA; звук — с Windows 11.</span></span></label>
+    </div>
+    <div id="obs-box" hidden>
+      <p>OBS записывает игру, клиппер только говорит, что сохранить. Нужен профиль с буфером
+        повтора, захват игры и WebSocket — кнопка ниже сделает это сама.</p>
+      <div class="state" id="obs-state"><span class="pill"><span class="dot"></span>проверяю…</span></div>
+      <ul class="list" id="obs-problems" hidden></ul>
+      <ul class="list done" id="obs-done" hidden></ul>
+    </div>
     <div class="acts">
       <button class="btn" id="back1">Назад</button>
       <div class="right">
         <a class="btn" id="obs-download" href="https://obsproject.com/download" target="_blank" rel="noopener" hidden>Скачать OBS</a>
-        <button class="btn" id="obs-check">Проверить снова</button>
+        <button class="btn" id="obs-check" hidden>Проверить снова</button>
         <button class="btn primary" id="obs-run" hidden>Настроить OBS</button>
         <button class="btn primary" id="next1" hidden>Дальше</button>
-        <button class="btn" id="skip1">Пропустить</button>
+        <button class="btn" id="skip1" hidden>Пропустить</button>
       </div>
     </div>
   </section>
@@ -93,9 +114,13 @@
   <!-- 3: done -->
   <section class="panel step" data-step="2" hidden>
     <h2>Готово</h2>
-    <p>Запустите The Finals: клиппер сам откроет OBS свёрнутым в трей, включит буфер повтора на
-      время матча и сохранит клипы. Момент вне событий — <kbd id="key-name">F8</kbd>.
-      Клипы — на вкладке «Клипы» и в папке, OBS закроется через минуту после игры.</p>
+    <p id="done-obs">Запустите The Finals: клиппер сам откроет OBS свёрнутым в трей, включит буфер
+      повтора на время матча и сохранит клипы. Клипы — на вкладке «Клипы» и в папке, OBS
+      закроется через минуту после игры.</p>
+    <p id="done-builtin" hidden>Запустите The Finals: клиппер сам начнёт снимать окно игры, на
+      время матча будет держать на диске последние полторы минуты и сохранит из них клипы. Клипы —
+      на вкладке «Клипы» и в папке.</p>
+    <p>Момент вне событий — <kbd id="key-name">F8</kbd>.</p>
     <div class="row inline" id="auto-row">
       <div>
         <label class="name" for="autostart">Запускать вместе с Windows</label>
@@ -118,8 +143,8 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const TITLES = ["Клипы и клавиша", "OBS", "Готово"];
-let step = 0, form = null, needsRestart = false;
+const TITLES = ["Клипы и клавиша", "Запись", "Готово"];
+let step = 0, form = null, needsRestart = false, recorder = "obs";
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? { cache: "no-store" } : {
@@ -144,7 +169,11 @@ function show(n) {
   $("stepper").innerHTML = TITLES.map((t, i) =>
     `<span class="st ${i === n ? "on" : i < n ? "done" : ""}"><b>${i < n ? "✓" : i + 1}</b>${esc(t)}</span>`).join("");
   say("");
-  if (n === 1) loadObs();
+  if (n === 1) pickRecorder(recorder);
+  if (n === 2) {
+    $("done-obs").hidden = recorder === "builtin";
+    $("done-builtin").hidden = recorder !== "builtin";
+  }
 }
 
 // --- 1: clips and the key -----------------------------------------------------------------
@@ -155,6 +184,7 @@ async function load() {
   $("key").innerHTML = (key?.choices || []).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
   $("key").value = key?.value || "F8";
   $("notify").checked = item("session.notify")?.value !== false;
+  recorder = item("session.recorder")?.value === "builtin" ? "builtin" : "obs";
   $("auto-row").hidden = form.autostart === null;
   $("autostart").checked = !!form.autostart;
 }
@@ -174,9 +204,35 @@ $("next0").onclick = async () => {
   } catch (e) { say("Не сохранено:\n" + e.message, "error"); }
 };
 
-// --- 2: OBS --------------------------------------------------------------------------------
+// --- 2: what records the game --------------------------------------------------------------
+let obsState = null;
+function pickRecorder(which) {
+  recorder = which;
+  for (const r of document.querySelectorAll('input[name="rec"]')) r.checked = r.value === which;
+  const obs = which === "obs";
+  $("obs-box").hidden = !obs;
+  $("obs-check").hidden = !obs;
+  if (obs) { if (obsState) showObs(obsState); loadObs(); return; }
+  for (const id of ["obs-download", "obs-run", "skip1"]) $(id).hidden = true;
+  $("next1").hidden = false;
+}
+for (const r of document.querySelectorAll('input[name="rec"]')) r.onchange = () => pickRecorder(r.value);
+async function saveRecorder() {
+  const want = { "session.recorder": recorder };
+  if (recorder === "builtin") want["session.mode"] = "live"; // it has a replay buffer only
+  const changes = {};
+  for (const [k, v] of Object.entries(want)) if (item(k) && item(k).value !== v) changes[k] = v;
+  if (!Object.keys(changes).length) return true;
+  try {
+    form = await api("/api/settings", { changes });
+    needsRestart = true;
+    return true;
+  } catch (e) { say("Не сохранено:\n" + e.message, "error"); return false; }
+}
 function pill(cls, text) { return `<span class="pill ${cls}"><span class="dot"></span>${esc(text)}</span>`; }
 function showObs(s) {
+  obsState = s;
+  if (recorder !== "obs") return;
   $("obs-state").innerHTML = !s.installed ? pill("error", "OBS не установлен")
     : s.ready ? pill("ok", "OBS готов для клиппера")
     : pill("warn", "OBS нужно настроить") + (s.running ? pill("", "OBS запущен: закройте его") : "");
@@ -205,8 +261,8 @@ $("obs-run").onclick = async () => {
   finally { $("obs-run").disabled = false; }
 };
 $("back1").onclick = () => show(0);
-$("next1").onclick = () => show(2);
-$("skip1").onclick = () => show(2);
+$("next1").onclick = async () => { if (await saveRecorder()) show(2); };
+$("skip1").onclick = async () => { if (await saveRecorder()) show(2); };
 
 // --- 3: done -------------------------------------------------------------------------------
 $("back2").onclick = () => show(1);

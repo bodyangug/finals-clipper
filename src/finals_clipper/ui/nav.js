@@ -67,7 +67,7 @@
   recordsTab.hidden = !onRecords;
 
   // The session's state reads as one pill; a level of "ok" while it only waits shows blue.
-  const SHOWN = { game: "Игра", obs: "OBS", detector: "Детектор" };
+  const SHOWN = { game: "Игра", obs: "OBS", detector: "Детектор" }; // obs: its card's title (OBS or Запись)
   const right = nav.querySelector(".right");
   async function poll() {
     try {
@@ -79,7 +79,7 @@
       if (here !== "/") {
         nav.querySelector(".lights").innerHTML = data.checks
           .filter((c) => c.key in SHOWN)
-          .map((c) => `<a class="light ${c.level}" href="/" title="${esc(c.summary)}"><i></i>${SHOWN[c.key]}</a>`)
+          .map((c) => `<a class="light ${c.level}" href="/" title="${esc(c.summary)}"><i></i>${c.key === "obs" ? esc(c.title) : SHOWN[c.key]}</a>`)
           .join("");
       }
       let pill = right.querySelector(".state");

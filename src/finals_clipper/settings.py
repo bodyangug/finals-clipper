@@ -84,6 +84,15 @@ SECTIONS = (
                 choices=(("obs", "OBS"), ("builtin", "встроенный, без OBS")),
             ),
             Setting(
+                "obs.save_hotkey",
+                "Клавиша сохранения момента",
+                "choice",
+                "Сохраняет последние секунды игры в клип. С OBS клавишу читает OBS: после "
+                "смены нажмите «Настроить OBS» при закрытом OBS. Со встроенным захватом её "
+                "читает клиппер, пока игра на переднем плане.",
+                choices=(("none", "нет"), *((k, k) for k in SAVE_HOTKEYS)),
+            ),
+            Setting(
                 "session.notify",
                 "Уведомления",
                 "bool",
@@ -285,15 +294,6 @@ SECTIONS = (
             Setting("obs.host", "Адрес WebSocket", "text", advanced=True),
             Setting("obs.port", "Порт WebSocket", "int", minimum=1, maximum=65535, advanced=True),
             Setting(
-                "obs.save_hotkey",
-                "Клавиша сохранения момента",
-                "choice",
-                "Сохраняет последние секунды игры в клип. С OBS клавишу читает OBS: после "
-                "смены нажмите «Настроить OBS» при закрытом OBS. Со встроенным захватом её "
-                "читает клиппер, пока игра на переднем плане.",
-                choices=(("none", "нет"), *((k, k) for k in SAVE_HOTKEYS)),
-            ),
-            Setting(
                 "obs.process.manage", "Запускать и закрывать OBS самому", "bool", advanced=True
             ),
             Setting("obs.process.exe", "obs64.exe", "path", advanced=True),
@@ -308,6 +308,50 @@ SECTIONS = (
             ),
         ),
         note="Пароль WebSocket хранится не в файле, а в переменной Windows: см. ниже.",
+    ),
+    Section(
+        "Встроенная запись",
+        (
+            Setting(
+                "builtin.codec",
+                "Кодек",
+                "choice",
+                "Кодирует видеокарта NVIDIA, игре это почти ничего не стоит. HEVC — меньше "
+                "файлы при том же качестве; H.264 — старые видеокарты; AV1 — RTX 40 и новее.",
+                choices=(
+                    ("hevc_nvenc", "HEVC (H.265)"),
+                    ("h264_nvenc", "H.264"),
+                    ("av1_nvenc", "AV1"),
+                ),
+            ),
+            Setting(
+                "builtin.cq",
+                "Качество (CQ)",
+                "int",
+                "Меньше — лучше и больше. 23 почти не отличить от игры; клипы потом всё "
+                "равно сжимаются.",
+                minimum=1,
+                maximum=51,
+            ),
+            Setting("builtin.fps", "Кадров в секунду", "int", minimum=24, maximum=240),
+            Setting(
+                "builtin.audio",
+                "Звук игры",
+                "bool",
+                "Только звук самой игры: Discord, музыка и микрофон в клип не попадают.",
+            ),
+            Setting(
+                "builtin.buffer_s",
+                "Буфер, с",
+                "float",
+                "Сколько секунд игры держится на диске (кусками по секунде).",
+                minimum=30,
+                advanced=True,
+            ),
+        ),
+        note="Работает, когда в «Сессии» выбран встроенный захват. Нужна видеокарта NVIDIA; "
+        "звук только игры — с Windows 11 (на Windows 10 клипы без звука). Изменения — после "
+        "перезапуска.",
     ),
     Section(
         "Захват",

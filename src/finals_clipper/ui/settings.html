@@ -406,8 +406,12 @@ function render(data, keep = {}) {
   const menu = [];
   let pwPlaced = false;
   const dev = !!data.developer; // developer mode: every setting and the raw file
+  // What is recorded with: the other recorder's settings and OBS's panels stay out of the way.
+  const recorder = data.sections.flatMap((s) => s.items).find((i) => i.key === "session.recorder");
+  const builtin = (("session.recorder" in keep ? keep["session.recorder"] : recorder?.value) === "builtin");
+  const other = builtin ? "obs." : "builtin.";
   for (const sec of data.sections) {
-    const items = sec.items.filter((i) => dev || !i.advanced);
+    const items = sec.items.filter((i) => (dev || !i.advanced) && !(i.key.startsWith(other) && !dev));
     if (!items.length) continue;
     const s = document.createElement("section");
     s.className = "panel card";
@@ -434,12 +438,14 @@ function render(data, keep = {}) {
       el.addEventListener("input", edited);
       el.addEventListener("change", edited);
       fields[item.key] = { item, el, read, row, err };
+      if (item.key === "session.recorder") // the other recorder's settings come and go with it
+        el.addEventListener("change", () => { const keep = changes(); render(form, keep); refreshDirty(); });
       s.appendChild(row);
       if (item.key === "clip.post_roll_s" && fields["clip.pre_roll_s"])
         s.appendChild(clipWindow(fields["clip.pre_roll_s"], fields[item.key]));
     }
     box.appendChild(s);
-    if (!pwPlaced && items.some((i) => i.key.startsWith("obs."))) {
+    if (!pwPlaced && !builtin && items.some((i) => i.key.startsWith("obs."))) {
       for (const panel of [setupPanel, pwPanel]) {
         box.appendChild(panel);
         menu.push([panel.id, panel.dataset.menu]);
@@ -447,7 +453,8 @@ function render(data, keep = {}) {
       pwPlaced = true;
     }
   }
-  if (!pwPlaced) {
+  setupPanel.hidden = pwPanel.hidden = builtin; // no OBS to set up
+  if (!pwPlaced && !builtin) {
     for (const panel of [setupPanel, pwPanel]) {
       box.appendChild(panel);
       menu.push([panel.id, panel.dataset.menu]);
