@@ -339,7 +339,9 @@ class BuiltinRecorder:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 bufsize=0,
-                creationflags=NO_WINDOW | BELOW_NORMAL,
+                # Normal priority: below the normal one, a heavy fight (the game at full
+                # tilt) left the capture without time and the clip stuttered for seconds.
+                creationflags=NO_WINDOW,
             )
             self.process = proc
             threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
