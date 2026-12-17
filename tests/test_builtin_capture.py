@@ -305,3 +305,9 @@ def test_a_slow_sound_reader_never_holds_the_capture_up() -> None:
     sink._thread.join(5)
     assert got and got[-1] == bytes([9]) * 100  # the newest kept, the oldest dropped
     assert len(got) < 10
+
+
+def test_a_stand_in_process_is_left_out_of_the_app_job() -> None:
+    from finals_clipper.child_jobs import end_with_app
+
+    assert end_with_app(object()) is False  # no Windows process handle

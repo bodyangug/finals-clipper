@@ -35,6 +35,7 @@ from typing import IO, TYPE_CHECKING
 
 import numpy as np
 
+from finals_clipper.child_jobs import end_with_app
 from finals_clipper.media import MediaError, find_tool, run_tool
 from finals_clipper.obs import ObsError
 from finals_clipper.process_audio import (
@@ -344,6 +345,7 @@ class BuiltinRecorder:
                 creationflags=NO_WINDOW,
             )
             self.process = proc
+            end_with_app(proc)  # never left capturing after the app is gone
             threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
             eyes = self._popen(
                 eyes_args(ffmpeg, window.hwnd, self._small),
@@ -357,6 +359,7 @@ class BuiltinRecorder:
             self._close_locked()
             raise CaptureError(f"ffmpeg не запускается: {exc}") from exc
         self._eyes = eyes
+        end_with_app(eyes)
         threading.Thread(target=self._read_frames, args=(eyes,), daemon=True).start()
         threading.Thread(target=self._read_errors, args=(eyes,), daemon=True).start()
         if cfg.audio:
