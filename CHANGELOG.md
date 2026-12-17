@@ -24,7 +24,7 @@
   (it once wrote the same traceback 487 times in a match).
 - The clips and recordings pages say the clipper does not answer when it is closed or
   restarting, instead of a fetch or JSON error.
-- The app's leftovers in its code are gone; tests for the game's sound capture.
+- Unused code removed; tests for the game's sound capture.
 
 ## 1.0.0 — 2026-12-16
 
