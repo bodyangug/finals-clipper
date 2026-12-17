@@ -37,7 +37,14 @@ import numpy as np
 
 from finals_clipper.media import MediaError, find_tool
 from finals_clipper.obs import ObsError
-from finals_clipper.process_audio import FFMPEG_FORMAT, RATE, AudioError, ProcessAudio, silence
+from finals_clipper.process_audio import (
+    FFMPEG_FORMAT,
+    RATE,
+    AudioError,
+    ProcessAudio,
+    QueuedSink,
+    silence,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -239,6 +246,7 @@ class BuiltinRecorder:
         self.recording = False
         self.started_at: float | None = None
         self._audio: ProcessAudio | _Silence | None = None
+        self._sink: QueuedSink | None = None
         self._small = (0, 0)
         self._frame: np.ndarray | None = None
         self._frame_at = 0.0  # when the last frame came (clock)
@@ -322,7 +330,8 @@ class BuiltinRecorder:
 
     def _start_audio(self, proc: subprocess.Popen[bytes], pid: int) -> ProcessAudio | _Silence:
         assert proc.stdin is not None
-        sink = proc.stdin.write
+        sink = QueuedSink(proc.stdin.write)  # ffmpeg reads it in bursts: never wait on it
+        self._sink = sink
         audio = ProcessAudio(pid, sink)
         try:
             audio.start()
@@ -370,6 +379,9 @@ class BuiltinRecorder:
         if self._audio is not None:
             self._audio.stop()
             self._audio = None
+        if self._sink is not None:
+            self._sink.close()
+            self._sink = None
         proc, self.process = self.process, None
         self.recording = False
         if proc is None:

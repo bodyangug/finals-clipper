@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import queue
 import sys
 import threading
 import time
@@ -61,6 +62,52 @@ class GapFiller:
         behind = int((now - self.start) * self.rate) - self.written
         # Leave a packet's worth behind: the next packet may be on its way.
         return behind - self.rate // 50 if behind > self.gap else 0
+
+
+class QueuedSink:
+    """Hands chunks to a sink that may block (ffmpeg reads its stdin when it wants to: up
+    to a second and more at a time) on its own thread, so the capture never waits.
+
+    Windows keeps only ~200 ms of a capture that is not read: a capture loop held up by a
+    blocking write lost the sound, and the clock filled the holes with silence (0.1 s of
+    sound, 0.4 s of nothing). Up to `limit_s` of sound waits here; past that the oldest goes.
+    """
+
+    def __init__(self, sink: Callable[[bytes], object], *, limit_s: float = 20.0) -> None:
+        self._sink = sink
+        self._queue: queue.Queue[bytes | None] = queue.Queue()
+        self._limit = int(limit_s * RATE * BLOCK)
+        self._held = 0
+        self._lock = threading.Lock()
+        self.failed = False
+        self._thread = threading.Thread(target=self._run, name="audio-writer", daemon=True)
+        self._thread.start()
+
+    def __call__(self, chunk: bytes) -> None:
+        if self.failed:
+            raise OSError("the sound's reader is gone")
+        with self._lock:
+            self._held += len(chunk)
+            while self._held > self._limit:  # the reader stopped reading: drop the oldest
+                try:
+                    old = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                self._held -= len(old or b"")
+        self._queue.put(chunk)
+
+    def close(self) -> None:
+        self._queue.put(None)
+
+    def _run(self) -> None:
+        while (chunk := self._queue.get()) is not None:
+            with self._lock:
+                self._held -= len(chunk)
+            try:
+                self._sink(chunk)
+            except (OSError, ValueError):
+                self.failed = True
+                return
 
 
 class ProcessAudio:

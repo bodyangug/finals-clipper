@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import time
 from pathlib import Path
 from typing import Any
 
@@ -272,3 +273,27 @@ def test_the_capture_follows_the_game_from_its_splash_to_its_window(
     assert rec.frame(64) is None or len(calls) == 3
     assert len(calls) == 3 and rec.recording  # started again, still in the match
     rec.close()
+
+
+def test_a_slow_sound_reader_never_holds_the_capture_up() -> None:
+    import threading
+
+    from finals_clipper.process_audio import QueuedSink
+
+    gate = threading.Event()
+    got: list[bytes] = []
+
+    def slow(chunk: bytes) -> None:
+        gate.wait(5)  # ffmpeg not reading for a while
+        got.append(chunk)
+
+    sink = QueuedSink(slow, limit_s=0.001)  # room for 48 frames: 384 bytes
+    start = time.perf_counter()
+    for n in range(10):
+        sink(bytes([n]) * 100)
+    assert time.perf_counter() - start < 0.5  # nothing waited
+    gate.set()
+    sink.close()
+    sink._thread.join(5)
+    assert got and got[-1] == bytes([9]) * 100  # the newest kept, the oldest dropped
+    assert len(got) < 10
