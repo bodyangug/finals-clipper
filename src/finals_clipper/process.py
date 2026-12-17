@@ -504,14 +504,6 @@ def same_path(path: Path) -> str:
     return os.path.normcase(path.resolve())
 
 
-def existing_clips(output_dir: Path, video: Path) -> dict[float, Path]:
-    """Clips an earlier run cut from this recording, by planned start (0.1 s)."""
-    return {
-        round(sidecar.planned_start_s, 1): path.with_name(sidecar.clip)
-        for path, sidecar in clips_from(output_dir, video)
-    }
-
-
 GB = 1024**3
 
 

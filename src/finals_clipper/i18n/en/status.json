@@ -406,5 +406,6 @@
   "встроенный буфер; клип сохраняется ~15 с после последнего события": "built-in buffer; a clip is saved ~15 s after the last event",
   "встроенный буфер; клип сохраняется ~15 с после последнего события — пробный: только журнал, без клипов": "built-in buffer; a clip is saved ~15 s after the last event — dry run: log only, no clips",
   "Запись": "Recording",
-  "Что пишет запись": "What the recording sees"
+  "Что пишет запись": "What the recording sees",
+  "запускаю захват…": "starting the capture…"
 }

@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 FORMAT_VERSION = 1
 SESSION_FILE = "review.json"
 SCORES_FILE = "scores.npy"
-SEGMENTS_DIR = "segments"
 
 
 class Verdict(StrEnum):

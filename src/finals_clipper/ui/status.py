@@ -390,6 +390,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         summary = f"сжимает клипы, {round(100 * busy['share'])}%"
     elif busy:
         summary = f"режет клипы из {busy['recording']}"
+    elif phase == "starting" and s.recorder == "builtin":
+        summary = "запускаю захват…"
     else:
         summary = PHASES.get(phase, phase)
     return Check("session", title, Level.OK, summary, details)
