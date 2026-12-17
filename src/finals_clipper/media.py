@@ -48,6 +48,10 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 TOOL_TIMEOUT_S = 1800.0
 
 
+# Below the game: a run started during a match yields the CPU and the disk to it.
+BELOW_NORMAL = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
+
+
 def run_tool(
     args: Sequence[str],
     *,
@@ -55,9 +59,15 @@ def run_tool(
     check: bool = False,
     timeout_s: float = TOOL_TIMEOUT_S,
     creationflags: int = NO_WINDOW,
+    gentle: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """subprocess.run for ffmpeg/ffprobe: no console window, and a run past `timeout_s` is
-    killed and fails like any failed run (CalledProcessError with `check`)."""
+    killed and fails like any failed run (CalledProcessError with `check`).
+
+    `gentle`: below normal CPU priority and low disk priority, for work during a match.
+    """
+    if gentle:
+        return _run_gentle(args, capture_output, check, timeout_s, creationflags | BELOW_NORMAL)
     try:
         return subprocess.run(
             args, capture_output=capture_output, check=check, timeout=timeout_s,
@@ -70,10 +80,42 @@ def run_tool(
         return subprocess.CompletedProcess(list(args), -1, b"", message)
 
 
+def _run_gentle(
+    args: Sequence[str], capture_output: bool, check: bool, timeout_s: float, flags: int
+) -> subprocess.CompletedProcess[bytes]:
+    pipe = subprocess.PIPE if capture_output else None
+    proc = subprocess.Popen(args, stdout=pipe, stderr=pipe, creationflags=flags)
+    try:
+        import psutil
+
+        psutil.Process(proc.pid).ionice(psutil.IOPRIO_LOW)
+    except Exception:  # gone already, or no I/O priorities here: the CPU's is set
+        pass
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        out, err = b"", f"{Path(args[0]).name} timed out after {timeout_s:.0f} s".encode()
+        code = -1
+    else:
+        code = proc.returncode
+    if check and code != 0:
+        raise subprocess.CalledProcessError(code, list(args), out, err)
+    return subprocess.CompletedProcess(list(args), code, out or b"", err or b"")
+
+
 def _run(
     args: Sequence[str], *, capture_output: bool, check: bool
 ) -> subprocess.CompletedProcess[bytes]:
     return run_tool(args, capture_output=capture_output, check=check)
+
+
+def run_gentle(
+    args: Sequence[str], *, capture_output: bool, check: bool
+) -> subprocess.CompletedProcess[bytes]:
+    """A `Runner` for work during a match: below the game for the CPU and the disk."""
+    return run_tool(args, capture_output=capture_output, check=check, gentle=True)
 
 
 def find_tool(name: str) -> str:
@@ -410,14 +452,20 @@ def remux(
             raise MediaError(f"ffmpeg could not remux {src}: {lines[-1] if lines else code}")
 
 
-def copy_cut_args(ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float) -> list[str]:
-    """Lossless cut (stream copy). Starts at the keyframe at or before `start_s`."""
+def copy_cut_args(
+    ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float, *, faststart: bool = True
+) -> list[str]:
+    """Lossless cut (stream copy). Starts at the keyframe at or before `start_s`.
+
+    `faststart` moves the index to the front (it plays before it is all loaded) by writing
+    the file a second time; a clip to be re-encoded gets it then.
+    """
     _check_span(start_s, end_s)
     return [
         ffmpeg, "-v", "error", "-nostdin", "-n",
         "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{end_s - start_s:.3f}",
-        "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
-        "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(dest),
+        "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero",
+        *(["-movflags", "+faststart"] if faststart else []), str(dest),
     ]  # fmt: skip
 
 
@@ -430,6 +478,7 @@ def cut_copy(
     ffmpeg: str | None = None,
     ffprobe: str | None = None,
     run: Runner = _run,
+    faststart: bool = True,
 ) -> float:
     """Cut `[start_s, end_s]` without re-encoding. Returns where the clip really starts.
 
@@ -439,7 +488,8 @@ def cut_copy(
     """
     exe = ffmpeg or find_tool("ffmpeg")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    result = run(copy_cut_args(exe, src, dest, start_s, end_s), capture_output=True, check=False)
+    args = copy_cut_args(exe, src, dest, start_s, end_s, faststart=faststart)
+    result = run(args, capture_output=True, check=False)
     if result.returncode != 0:
         dest.unlink(missing_ok=True)
         raise MediaError(f"could not cut {dest.name}: {_stderr(result)}")

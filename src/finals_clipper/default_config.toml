@@ -183,6 +183,7 @@ match_only = true
 # only logs the clips it would save.
 mode = "live"
 dry_run = false
+cut_after_match = true        # live mode: in a match only save the buffer; cut clips when it ends
 notify = true                 # Windows notifications: a match's clips, a clip saved with the hotkey
 match_start_s = 2
 match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)

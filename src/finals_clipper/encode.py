@@ -62,8 +62,7 @@ def _run_low(
     args: Sequence[str], *, capture_output: bool = False, check: bool = False
 ) -> subprocess.CompletedProcess[bytes]:
     """ffmpeg below normal priority: whatever else runs comes first."""
-    flags = (subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0) | NO_WINDOW
-    return run_tool(args, capture_output=capture_output, check=check, creationflags=flags)
+    return run_tool(args, capture_output=capture_output, check=check, gentle=True)
 
 
 def quality(enc: ClipEncode) -> int:

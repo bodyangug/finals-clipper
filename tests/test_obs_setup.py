@@ -64,7 +64,7 @@ def test_a_fresh_obs_gets_everything(setup: dict[str, object]) -> None:
     assert basic.get("Video", "OutputCX") == "2560" and basic.get("Video", "AutoRemux") == "false"
     assert obs_setup.hotkey_keys(basic) == ["OBS_KEY_F8"]  # the format OBS 33 reads
     encoder = json.loads((root / "basic/profiles/FinalsClipper/recordEncoder.json").read_text())
-    assert encoder["keyint_sec"] == 1 and encoder["rate_control"] == "CQP"
+    assert encoder["keyint_sec"] == 2 and encoder["rate_control"] == "CQP"
 
     scenes = json.loads((root / "basic/scenes/FinalsClipper.json").read_text(encoding="utf-8"))
     [capture] = [s for s in scenes["sources"] if s["id"] == "game_capture"]
@@ -116,7 +116,7 @@ def test_an_existing_setup_is_adjusted_not_replaced(setup: dict[str, object]) ->
     saves = json.loads(basic.get("Hotkeys", "ReplayBuffer"))["ReplayBuffer.Save"]
     assert saves == [{"key": "OBS_KEY_F8", "shift": True}, {"key": "OBS_KEY_F8"}]  # theirs kept
     encoder = json.loads((profile / "recordEncoder.json").read_text())
-    assert encoder == {"rate_control": "CRF", "keyint_sec": 1}  # only the keyframes
+    assert encoder == {"rate_control": "CRF", "keyint_sec": 2}  # only the keyframes
     data = json.loads((scenes / "FinalsClipper.json").read_text(encoding="utf-8"))
     assert data["sources"][0]["settings"] == {
         "capture_mode": "window",
@@ -170,7 +170,7 @@ def test_a_password_the_clipper_does_not_know(setup: dict[str, object]) -> None:
 )
 def test_the_encoder_follows_the_gpu(gpu: str, version: tuple[int, ...], encoder: str) -> None:
     name, settings = record_encoder(Machine(1920, 1080, gpu, version))
-    assert name == encoder and settings["keyint_sec"] == 1
+    assert name == encoder and settings["keyint_sec"] == 2
 
 
 def test_the_status_page_points_to_the_set_up(tmp_path: Path) -> None:

@@ -8,7 +8,9 @@ inside) that clips The Finals matches by itself.
 **Clipping**
 - Live mode (the default): during a match OBS keeps a 90 s replay buffer; the app watches the
   screen, and each own elimination, assist or revive (chained when they follow within 15 s)
-  is saved as a clip cut out of the buffer without re-encoding.
+  is saved as a clip cut out of the buffer without re-encoding. During the match only the
+  buffer is saved; the clips are cut once it is over, below the game's CPU and disk priority,
+  so a save mid-fight costs the game as little as it can.
 - Only matches: the loadout HUD starts a match, the HUD and the death bar keep it going.
 - Events seen while dead (killcam, spectating) are not yours unless their own score row
   shows; kills made just before dying count.

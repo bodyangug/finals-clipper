@@ -45,7 +45,7 @@ uv run finals-clipper ui         # the same with its page opened
 From the project folder a `config.toml` there is used; otherwise the one in the user's
 folder. OBS is set up from the wizard (`/welcome`) or Settings → OBS: the app writes its
 own `FinalsClipper` profile and scene collection (game capture by exe, replay buffer 90 s,
-a keyframe every second so clips cut cleanly, NVENC/AMF/QSV by the GPU), turns the
+a keyframe every 2 s so clips cut cleanly, NVENC/AMF/QSV by the GPU), turns the
 WebSocket server on with a generated password and keeps that password only in the user
 environment variable `OBS_WS_PASSWORD`. OBS must be closed while it does that; the files it
 changes are backed up first.
@@ -133,7 +133,7 @@ windows overlap are merged too, so no video ends up in two files. Each clip is
 cut without re-encoding into `clip.output_dir/<date>/`, named by `clip.filename`
 (`16-20-10_elim-x2_s30.mp4`), with a `.json` next to it: score, events and their times in
 the clip and in the recording. A stream copy starts on a keyframe, so a clip may begin a
-little before its planned start (at most the OBS keyframe interval, 1 s). Running the
+little before its planned start (at most the OBS keyframe interval, 2 s). Running the
 command again skips the clips already cut.
 
 Popups that appear while you are dead are not yours: on the death screen (killcam,

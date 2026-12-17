@@ -420,3 +420,31 @@ def test_a_save_from_before_the_app_started_is_not_taken_for_a_press(tmp_path: P
     now.advance(2)
     clipper.tick()
     assert cuts == [] and clipper.history == []
+
+
+def test_in_a_match_only_the_buffer_is_saved_the_clips_are_cut_after_it(
+    tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    left = tmp_path / "logs" / "left-buffers.txt"
+    clipper, now, saver, cuts = make(tmp_path, left_list=left, cut_after_match=True)
+    clipper.arm()
+    clipper.on_event(event(ELIM, now.wall))
+    now.advance(20)
+    clipper.tick()  # saved now (the buffer moves on), not cut
+    [replay] = saver.saved
+    assert cuts == [] and replay.exists()
+    assert left.read_text(encoding="utf-8") == f"{replay}\n"  # a crash keeps it
+    snap = clipper.snapshot()
+    assert snap["to_cut"] == 1 and snap["saved"][-1]["deferred"] is True
+    pressed = saver.hotkey("Replay pressed.mkv")  # F8: saved, and also cut after the match
+    now.advance(1)
+    clipper.tick()
+    assert cuts == [] and pressed.exists()
+    assert shown == [("Клип сохранён", "по F8: последние 30 с")]
+    clipper.disarm()  # the match is over: both are cut, the files deleted
+    assert len(cuts) == 2 and not replay.exists() and not pressed.exists()
+    assert not left.exists()
+    snap = clipper.snapshot()
+    assert snap["to_cut"] == 0 and snap["clips"] == 2
+    assert not any(s["deferred"] for s in snap["saved"])
+    assert shown[-1][0] == "Матч закончился"

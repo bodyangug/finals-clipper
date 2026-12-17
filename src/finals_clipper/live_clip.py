@@ -16,6 +16,11 @@ cut into a clip of a `manual` event. OBS can be asked only while the buffer runs
 made in the match's last seconds is found in OBS's folder once the buffer has stopped. When
 the match ends, a notification sums up its clips.
 
+During the match only the buffer is saved (OBS writes it): the clips are cut out of the
+saved files once the match is over ([session] cut_after_match), so the game does not share
+the disk with ffmpeg mid-fight. A saved file waiting for that is noted as left, so a crash
+before then keeps it (whole) rather than losing it.
+
 A saved buffer that cannot be cut is kept whole among the clips; one that cannot even be
 moved there (a full disk) is noted and moved at the end of a later match, so the 1-2 GB
 files do not pile up in OBS's folder.
@@ -26,6 +31,7 @@ the save was asked for, so it starts `duration` before that; event times inside 
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 import time
@@ -38,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from finals_clipper import notify
 from finals_clipper.clips import ClipPolicy, ClipScheduler, move_clip
 from finals_clipper.events import EventType, GameEvent, Timestamp
-from finals_clipper.media import MediaError, cut_copy, probe
+from finals_clipper.media import MediaError, cut_copy, probe, run_gentle
 from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
 from finals_clipper.process import cut_clip, plan
 from finals_clipper.storage import VIDEO_SUFFIXES
@@ -59,6 +65,10 @@ TICK_S = 0.25
 # game's popups (another HUD scale, resolution or language): the player is told.
 QUIET_MATCH_S = 300.0
 HOTKEY_POLL_S = 1.0  # how often OBS is asked whether the player saved the buffer
+# During the match: ffprobe and ffmpeg below the game for the CPU and the disk, and the clip
+# written once (its index goes to the front when it is re-encoded after the game).
+GENTLE_PROBE = functools.partial(probe, run=run_gentle)
+GENTLE_CUT = functools.partial(cut_copy, run=run_gentle, faststart=False)
 REPLAY_PREFIX = "Replay"  # OBS names its replay buffer saves "Replay <date> <time>.mkv"
 WRITTEN_SETTLE_S = 0.5  # a file this long the same size is written
 WRITTEN_TIMEOUT_S = 20.0
@@ -105,6 +115,17 @@ class SavedClip:
     events: int
     clips: list[str] = field(default_factory=list)
     error: str | None = None
+    deferred: bool = False  # saved; cut when the match is over
+
+
+@dataclass(slots=True)
+class _Waiting:
+    """A buffer saved during the match, to be cut when it is over."""
+
+    replay: Path
+    ends: datetime
+    make: Callable[[VideoInfo], list[PlannedClip]]
+    entry: SavedClip
 
 
 def post_roll(config: AppConfig) -> float:
@@ -125,12 +146,13 @@ class LiveClipper:
         dry_run: bool = False,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = datetime.now,
-        prober: Callable[[Path], VideoInfo] = probe,
-        cutter: Callable[[Path, Path, float, float], float] = cut_copy,
+        prober: Callable[[Path], VideoInfo] = GENTLE_PROBE,
+        cutter: Callable[[Path, Path, float, float], float] = GENTLE_CUT,
         background: bool = True,
         inputs: InputRecorder | None = None,
         left_list: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        cut_after_match: bool = False,
     ) -> None:
         self.config = config
         self._inputs = inputs  # the keys held, for the overlay ([clip] keys)
@@ -140,6 +162,8 @@ class LiveClipper:
         self._clock, self._now = clock, now
         self._prober, self._cutter = prober, cutter
         self._left_list = left_list  # saved buffers a failure left in OBS's folder
+        self._cut_after_match = cut_after_match
+        self._waiting: list[_Waiting] = []  # saved this match, cut when it is over
         self._sleep = sleep
         self._policy = ClipPolicy(
             post_roll(config), config.clip.live_chain_s, config.clip.merge_gap_s
@@ -216,6 +240,7 @@ class LiveClipper:
             self.check_hotkey()  # a save just before the match ended
         elif waiting:
             log.warning("buffer gone: %d clips not saved", len(waiting))
+        self._cut_waiting()  # the files are saved: cut them whether or not the buffer runs
         if self._inputs is not None:
             self._inputs.stop()
         with self._lock:
@@ -323,17 +348,17 @@ class LiveClipper:
                 log.warning("a late save of ours (%s): kept whole", last.name)
                 entry.clips = [self._keep_whole(last, self._now())]
             else:
-                entry.clips = self._cut_hotkey(last)
+                entry.clips = self._cut_hotkey(last, entry)
         except Exception as exc:
             log.exception("could not cut the clip saved with the hotkey")
             entry.error = str(exc)
         with self._lock:
             self.history = [*self.history[-49:], entry]
-        if entry.clips and not late and self.config.session.notify:
+        if (entry.clips or entry.deferred) and not late and self.config.session.notify:
             key = self.config.obs.save_key or "клавише"
             notify.notify("Клип сохранён", f"по {key}: последние {self.config.clip.hotkey_s:.0f} с")
 
-    def _cut_hotkey(self, replay: Path) -> list[str]:
+    def _cut_hotkey(self, replay: Path, entry: SavedClip) -> list[str]:
         """The last `hotkey_s` of a buffer the player saved, as a clip of a `manual` event."""
         saved = self._saved_at(replay)
 
@@ -348,7 +373,7 @@ class LiveClipper:
                 bounds=(0.0, info.duration_s),
             )
 
-        return self._cut_planned(replay, saved, last_seconds)
+        return self._cut_or_wait(replay, saved, last_seconds, entry)
 
     def _run(self) -> None:
         while not self._stop.wait(TICK_S):
@@ -364,14 +389,14 @@ class LiveClipper:
                 if self.dry_run:
                     log.info("dry run: would save a clip of %s", _describe(request.events))
                 else:
-                    entry.clips = self._cut(request)
+                    entry.clips = self._cut(request, entry)
             except Exception as exc:  # reported on the page; the next clip may work
                 log.exception("could not save a live clip")
                 entry.error = str(exc)
             with self._lock:
                 self.history = [*self.history[-49:], entry]
 
-    def _cut(self, request: ClipRequest) -> list[str]:
+    def _cut(self, request: ClipRequest, entry: SavedClip) -> list[str]:
         # A save of the player's not seen yet would pass for ours' "before" and be lost.
         self._hotkey_locked()
         asked, asked_mono = self._now(), self._clock()
@@ -401,7 +426,39 @@ class LiveClipper:
                 )
             return plan(events, self.config, info.duration_s)
 
-        return self._cut_planned(replay, asked, clips)
+        return self._cut_or_wait(replay, asked, clips, entry)
+
+    def _cut_or_wait(
+        self,
+        replay: Path,
+        ends: datetime,
+        make: Callable[[VideoInfo], list[PlannedClip]],
+        entry: SavedClip,
+    ) -> list[str]:
+        """Cut now, or (during a match, with cut_after_match) once it is over."""
+        if not (self._cut_after_match and self._armed):
+            return self._cut_planned(replay, ends, make)
+        self._note_left(replay)  # a crash before the match's end keeps it whole, not lost
+        entry.deferred = True
+        self._waiting.append(_Waiting(replay, ends, make, entry))
+        log.info("saved %s: cut after the match", replay.name)
+        return []
+
+    def _cut_waiting(self) -> None:
+        """The match is over: cut the buffers saved during it (below the game's priority)."""
+        with self._saving:
+            waiting, self._waiting = self._waiting, []
+            for w in waiting:
+                try:
+                    made = self._cut_planned(w.replay, w.ends, w.make)
+                except Exception as exc:  # kept noted: moved whole after a later match
+                    log.exception("could not cut a saved buffer after the match")
+                    with self._lock:
+                        w.entry.error, w.entry.deferred = str(exc), False
+                    continue
+                self._forget_left(w.replay)
+                with self._lock:
+                    w.entry.clips, w.entry.deferred = made, False
 
     def _saved_at(self, replay: Path) -> datetime:
         """When the player pressed the save key: OBS creates the file then, and reports it
@@ -528,6 +585,20 @@ class LiveClipper:
         except OSError as exc:
             log.warning("could not note %s as left: %s", replay, exc)
 
+    def _forget_left(self, replay: Path) -> None:
+        """A noted buffer was dealt with (cut, or kept whole among the clips)."""
+        try:
+            left = self._left_files()
+            if replay not in left or self._left_list is None:
+                return
+            rest = [p for p in left if p != replay]
+            if rest:
+                self._left_list.write_text("".join(f"{p}\n" for p in rest), encoding="utf-8")
+            else:
+                self._left_list.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not update %s: %s", self._left_list, exc)
+
     def _left_files(self) -> list[Path]:
         if self._left_list is None or not self._left_list.is_file():
             return []
@@ -584,10 +655,17 @@ class LiveClipper:
                 "dry_run": self.dry_run,
                 "waiting": self._scheduler.pending_count if self._armed else 0,
                 "saved": [
-                    {"at": s.at, "events": s.events, "clips": s.clips, "error": s.error}
+                    {
+                        "at": s.at,
+                        "events": s.events,
+                        "clips": s.clips,
+                        "error": s.error,
+                        "deferred": s.deferred,
+                    }
                     for s in self.history[-10:]
                 ],
                 "clips": sum(len(s.clips) for s in self.history),
+                "to_cut": len(self._waiting),
                 "quiet_matches": self.quiet_matches,
             }
 

@@ -54,7 +54,12 @@ WINDOW_PRIORITY_EXE = 2
 CAPTURE_NAME = "Захват игры"
 SCENE_NAME = "Сцена"
 BUFFER_S = 90  # pre_roll + live_chain + post_roll must fit (see [clip] live_chain_s)
-KEYFRAME_S = 1
+# A keyframe every 2 s: clips start on one (a stream copy), so up to 2 s earlier than asked;
+# every 1 s made the buffer ~30 % bigger, and each save of it heavier on the disk mid-game.
+KEYFRAME_S = 2
+# The buffer's quality: clips are re-encoded after the game (AV1 cq 34), so 23 is plenty, and
+# half the size of 20 (a save of 90 s at 1440p60: ~0.7 GB instead of ~1.5 GB).
+RECORD_CQP = 23
 NO_WINDOW = 0x08000000
 
 
@@ -290,34 +295,34 @@ def find_obs_exe(configured: Path) -> Path | None:
 
 
 def record_encoder(machine: Machine) -> tuple[str, dict[str, Any]]:
-    """The recording encoder for this GPU: its OBS id and settings (CQP, 1 s keyframes)."""
+    """The recording encoder for this GPU: its OBS id and settings (CQP, 2 s keyframes)."""
     vendor = machine.vendor
     if vendor == "nvidia":
         new_nvenc = machine.obs_version >= (30, 2) or not machine.obs_version
         encoder = "obs_nvenc_h264_tex" if new_nvenc else "jim_nvenc"
         return encoder, {
-            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S,
+            "rate_control": "CQP", "cqp": RECORD_CQP, "keyint_sec": KEYFRAME_S,
             "preset2": "p5", "profile": "high",
         }  # fmt: skip
     if vendor == "amd":
         return "h264_texture_amf", {
-            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S,
+            "rate_control": "CQP", "cqp": RECORD_CQP, "keyint_sec": KEYFRAME_S,
             "preset": "quality", "profile": "high",
         }  # fmt: skip
     if vendor == "intel":
         return "obs_qsv11_v2", {
-            "rate_control": "CQP", "cqp": 20, "keyint_sec": KEYFRAME_S, "profile": "high",
+            "rate_control": "CQP", "cqp": RECORD_CQP, "keyint_sec": KEYFRAME_S, "profile": "high",
         }  # fmt: skip
     return "obs_x264", {
         "rate_control": "CRF",
-        "crf": 18,
+        "crf": 20,
         "keyint_sec": KEYFRAME_S,
         "preset": "veryfast",
     }
 
 
 def buffer_mb(machine: Machine) -> int:
-    """Replay buffer memory cap: 90 s of CQP 20 is ~1.2 GB at 1440p60, ~2.5 GB at 4K."""
+    """Replay buffer memory cap, a ceiling over 90 s of CQP 23 (~0.7 GB at 1440p60)."""
     pixels = machine.width * machine.height
     return 1500 if pixels <= 2560 * 1440 else 3000
 

@@ -316,6 +316,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             details.append(("ждут сохранения", str(live["waiting"])))
         for saved in reversed(live["saved"]):
             text = saved["error"] and f"ошибка: {saved['error']}"
+            if not text and saved.get("deferred"):
+                text = "сохранён, нарежется после матча"
             text = text or (", ".join(saved["clips"]) or "пробный: не сохранён")
             details.append((f"{saved['at']} событий {saved['events']}", text))
     if snapshot.get("view"):
@@ -371,6 +373,8 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
         summary = "OBS уже писал до игры: эту запись клиппер не трогает"
     elif phase == "recording" and live is not None:
         summary = f"матч идёт, буфер включён; клипов: {live['clips']}"
+        if live.get("to_cut"):
+            summary += f", нарежется после матча: {live['to_cut']}"
     elif phase == "recording" and snapshot["recording_s"] is not None:
         what = "матч" if snapshot.get("match_only") else "сессию"
         summary = f"пишет {what} {_clock(snapshot['recording_s'])}"

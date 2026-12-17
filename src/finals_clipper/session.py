@@ -672,6 +672,7 @@ class SessionRunner:
                     output_dir=output_dir,
                     dry_run=s.dry_run,
                     left_list=s.log_file.with_name("left-buffers.txt"),
+                    cut_after_match=s.cut_after_match,
                     inputs=(
                         InputRecorder.for_game(config.game.process_names)
                         if config.clip.keys

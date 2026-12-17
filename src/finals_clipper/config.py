@@ -342,6 +342,9 @@ class SessionConfig(_Model):
     # moments after its events; no recording (needs match_only and the replay buffer on).
     mode: Literal["record", "live"] = "record"
     dry_run: bool = False  # live mode: log the clips it would save, save none
+    # Live mode: during a match only save the buffer; cut the clips out of the saved files
+    # once it is over (the game keeps the disk to itself mid-fight).
+    cut_after_match: bool = True
     # A Windows notification when a match ends (its clips) and when the hotkey saved a clip.
     notify: bool = True
     match_start_s: Seconds = 2.0
