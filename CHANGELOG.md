@@ -16,6 +16,15 @@
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is
   tried again for a few seconds instead of waiting for the next pass.
+- The built-in recording deletes its buffer's pieces (~200 MB) when the game exits, once
+  what the match needed is saved, instead of leaving them until the next game.
+- When the built-in recording stops, the page says which ffmpeg ended, its exit code and
+  its real reason, not a note on the sound's channel layout.
+- A session error that repeats every step is logged with its traceback once, then briefly
+  (it once wrote the same traceback 487 times in a match).
+- The clips and recordings pages say the clipper does not answer when it is closed or
+  restarting, instead of a fetch or JSON error.
+- The app's leftovers in its code are gone; tests for the game's sound capture.
 
 ## 1.0.0 — 2026-12-16
 
