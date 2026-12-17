@@ -35,7 +35,7 @@ from typing import IO, TYPE_CHECKING
 
 import numpy as np
 
-from finals_clipper.media import MediaError, find_tool
+from finals_clipper.media import MediaError, find_tool, run_tool
 from finals_clipper.obs import ObsError
 from finals_clipper.process_audio import (
     FFMPEG_FORMAT,
@@ -159,15 +159,15 @@ def capture_args(
     cq: int,
     fps: int,
     keep: int,
-    small: tuple[int, int],
     audio: bool,
 ) -> list[str]:
-    """ffmpeg: the window's picture (and the sound from stdin) to a rolling set of pieces,
-    and small frames (BGR24, `small` px) to stdout."""
-    graph = (
-        f"gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=0,split[e][s];"
-        f"[s]fps={SMALL_FPS},hwdownload,format=bgra,scale={small[0]}:{small[1]}[small]"
-    )
+    """ffmpeg: the window's picture (and the sound from stdin) to a rolling set of pieces.
+
+    The picture stays on the GPU from the capture to the encoder: a copy to the CPU in the
+    same ffmpeg (for the detector's frames) held the whole graph up twice a second, and the
+    clips froze for 0.1-0.2 s every half second. The detector has its own ffmpeg (`eyes_args`).
+    """
+    graph = f"gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=0[e]"
     sound = [*FFMPEG_FORMAT, "-i", "pipe:0"] if audio else []
     return [
         ffmpeg, "-hide_banner", "-v", "warning", *([] if audio else ["-nostdin"]),
@@ -180,8 +180,36 @@ def capture_args(
         "-segment_wrap", str(keep + 20), "-segment_list", str(folder / "list.csv"),
         "-segment_list_type", "csv", "-segment_list_size", str(keep + 5),
         str(folder / "piece%04d.ts"),
-        "-map", "[small]", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
     ]  # fmt: skip
+
+
+def eyes_args(ffmpeg: str, hwnd: int, small: tuple[int, int]) -> list[str]:
+    """ffmpeg: the window's picture, SMALL_FPS frames a second, `small` px BGR24 to stdout:
+    the match HUD detector's frames, in a capture of their own (see `capture_args`)."""
+    graph = (
+        f"gfxcapture=hwnd={hwnd}:max_framerate={SMALL_FPS}:capture_cursor=0,"
+        f"hwdownload,format=bgra,scale={small[0]}:{small[1]}"
+    )
+    return [
+        ffmpeg, "-hide_banner", "-v", "warning", "-nostdin", "-filter_complex", graph,
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]  # fmt: skip
+
+
+def remux_to_mp4(src: Path, dest: Path) -> None:
+    """The joined pieces as MP4, as they are (MediaError if ffmpeg cannot)."""
+    result = run_tool(
+        [
+            capture_ffmpeg(), "-v", "error", "-nostdin", "-y", "-i", str(src),
+            "-map", "0", "-c", "copy", "-f", "mp4", str(dest),
+        ],
+        capture_output=True,
+        check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        dest.unlink(missing_ok=True)
+        error = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise MediaError("remux: " + (error[-1] if error else f"exit {result.returncode}"))
 
 
 class _Launcher:
@@ -231,8 +259,10 @@ class BuiltinRecorder:
         now: Callable[[], datetime] = datetime.now,
         key_down: Callable[[int], bool] | None = None,
         in_front: Callable[[], bool] | None = None,
+        remux: Callable[[Path, Path], None] | None = None,
     ) -> None:
         self.config = config
+        self._remux = remux or remux_to_mp4
         self.folder = folder  # the rolling pieces
         self.record_dir: Path | None = folder / "saved"  # saves, as OBS's folder
         self._find_window = find_window or self._game_window
@@ -252,6 +282,7 @@ class BuiltinRecorder:
         self._frame_at = 0.0  # when the last frame came (clock)
         self._hwnd = 0  # the window captured
         self._window_checked = 0.0
+        self._eyes: subprocess.Popen[bytes] | None = None  # the detector's frames
         self._errors: list[str] = []
         self._failure: str | None = None  # why the capture did not start, for the page
         self._last: Path | None = None
@@ -262,7 +293,7 @@ class BuiltinRecorder:
     # --- the capture --------------------------------------------------------------------
 
     def alive(self) -> bool:
-        return self.process is not None and self.process.poll() is None
+        return all(p is not None and p.poll() is None for p in (self.process, self._eyes))
 
     def problem(self) -> str | None:
         """What ffmpeg said last, when it stopped or did not start."""
@@ -294,10 +325,10 @@ class BuiltinRecorder:
         self._small = small_size(window.size, cfg.detector_width)
         self._hwnd = window.hwnd
         self._frame_at = self._window_checked = self._clock()
+        ffmpeg = capture_ffmpeg()
         args = capture_args(
-            capture_ffmpeg(), window.hwnd, self.folder,
-            codec=cfg.codec, cq=cfg.cq, fps=cfg.fps, keep=keep, small=self._small,
-            audio=cfg.audio,
+            ffmpeg, window.hwnd, self.folder,
+            codec=cfg.codec, cq=cfg.cq, fps=cfg.fps, keep=keep, audio=cfg.audio,
         )  # fmt: skip
         self._errors = []
         self._frame = None
@@ -305,16 +336,27 @@ class BuiltinRecorder:
             proc = self._popen(
                 args,
                 stdin=subprocess.PIPE if cfg.audio else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                creationflags=NO_WINDOW | BELOW_NORMAL,
+            )
+            self.process = proc
+            threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
+            eyes = self._popen(
+                eyes_args(ffmpeg, window.hwnd, self._small),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0,
                 creationflags=NO_WINDOW | BELOW_NORMAL,
             )
         except OSError as exc:
+            self._close_locked()
             raise CaptureError(f"ffmpeg не запускается: {exc}") from exc
-        self.process = proc
-        threading.Thread(target=self._read_frames, args=(proc,), daemon=True).start()
-        threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
+        self._eyes = eyes
+        threading.Thread(target=self._read_frames, args=(eyes,), daemon=True).start()
+        threading.Thread(target=self._read_errors, args=(eyes,), daemon=True).start()
         if cfg.audio:
             self._audio = self._start_audio(proc, window.pid)
         if not self._wait_for_frame(proc, 8.0):
@@ -345,7 +387,7 @@ class BuiltinRecorder:
     def _wait_for_frame(self, proc: subprocess.Popen[bytes], timeout_s: float) -> bool:
         deadline = self._clock() + timeout_s
         while self._frame is None:
-            if proc.poll() is not None or self._clock() >= deadline:
+            if not self.alive() or proc.poll() is not None or self._clock() >= deadline:
                 return False
             self._sleep(0.05)
         return True
@@ -383,17 +425,20 @@ class BuiltinRecorder:
             self._sink.close()
             self._sink = None
         proc, self.process = self.process, None
+        eyes, self._eyes = self._eyes, None
         self.recording = False
-        if proc is None:
-            return False
-        ran = proc.poll() is None
-        if ran:
-            proc.terminate()
+        ran = False
+        for p in (proc, eyes):
+            if p is None or p.poll() is not None:
+                continue
+            ran = ran or p is proc
+            p.terminate()
             try:
-                proc.wait(timeout=5)
+                p.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                p.kill()
+                p.wait()
+        if ran:
             log.info("built-in capture stopped")
         return ran
 
@@ -492,21 +537,34 @@ class BuiltinRecorder:
         assert self.record_dir is not None
         self.record_dir.mkdir(parents=True, exist_ok=True)
         stamp = self._now().strftime("%Y-%m-%d %H-%M-%S")
-        path = self.record_dir / f"{REPLAY_PREFIX} {stamp}.ts"
+        path = self.record_dir / f"{REPLAY_PREFIX} {stamp}.mp4"
         n = 1
         while path.exists():
             n += 1
-            path = self.record_dir / f"{REPLAY_PREFIX} {stamp} ({n}).ts"
+            path = self.record_dir / f"{REPLAY_PREFIX} {stamp} ({n}).mp4"
+        joined = self.folder / "saving.ts"  # out of the folder the live clipper looks in
         part = path.with_name(path.name + ".part")
         try:
-            with part.open("wb") as out:
+            with joined.open("wb") as out:
                 for seg in chosen:  # MPEG-TS pieces join by simply following each other
                     with (self.folder / seg.name).open("rb") as src:
                         shutil.copyfileobj(src, out, 4 << 20)
-            part.replace(path)
+            # Cut from MPEG-TS, a clip's picture starts at the keyframe after the cut, up to a
+            # second after its sound (a still picture at the start): MP4 has the keyframes
+            # indexed, and the cut starts both at the one before.
+            try:
+                self._remux(joined, part)
+                part.replace(path)
+            except (OSError, MediaError) as exc:
+                log.warning("buffer kept as MPEG-TS, not remuxed: %s", exc)
+                part.unlink(missing_ok=True)
+                path = path.with_suffix(".ts")
+                joined.replace(path)
         except OSError as exc:
             part.unlink(missing_ok=True)
             raise CaptureError(f"буфер не сохранён: {exc}") from exc
+        finally:
+            joined.unlink(missing_ok=True)
         log.info("buffer saved: %s (%.0f s)", path.name, sum(s.length for s in chosen))
         return path
 

@@ -15,6 +15,7 @@ from finals_clipper.builtin_capture import (
     CaptureError,
     Segment,
     capture_args,
+    eyes_args,
     last_seconds,
     read_segments,
     small_size,
@@ -50,21 +51,22 @@ def test_the_detector_frame_keeps_the_window_shape() -> None:
 def test_capture_args() -> None:
     folder = Path("D:/clips/.buffer")
     args = capture_args(
-        "ffmpeg", 4242, folder, codec="hevc_nvenc", cq=23, fps=60, keep=90,
-        small=(1280, 720), audio=True,
+        "ffmpeg", 4242, folder, codec="hevc_nvenc", cq=23, fps=60, keep=90, audio=True,
     )  # fmt: skip
     line = " ".join(args)
-    assert "gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=0" in line
-    assert "scale=1280:720[small]" in line
+    assert "gfxcapture=hwnd=4242:max_framerate=60:capture_cursor=0[e]" in line
+    assert "hwdownload" not in line  # a copy to the CPU here froze the clips
     assert "-f f32le -ar 48000 -ac 2 -i pipe:0" in line and "-map 0:a" in line
     assert "-c:v hevc_nvenc" in line and "-cq 23" in line and "-g 60" in line
     assert "-segment_wrap 110" in line and "-segment_list_size 95" in line
-    assert args[-1] == "pipe:1" and "-nostdin" not in args
+    assert args[-1].endswith("piece%04d.ts") and "-nostdin" not in args
     quiet = capture_args(
-        "ffmpeg", 1, folder, codec="h264_nvenc", cq=20, fps=30, keep=90,
-        small=(640, 360), audio=False,
+        "ffmpeg", 1, folder, codec="h264_nvenc", cq=20, fps=30, keep=90, audio=False,
     )  # fmt: skip
     assert "-nostdin" in quiet and "0:a" not in quiet and "pipe:0" not in quiet
+    eyes = " ".join(eyes_args("ffmpeg", 4242, (1280, 720)))
+    assert "gfxcapture=hwnd=4242:max_framerate=2:" in eyes
+    assert "hwdownload,format=bgra,scale=1280:720" in eyes and eyes.endswith("pipe:1")
 
 
 def test_save_keys_have_key_codes() -> None:
@@ -135,6 +137,10 @@ def make(
         procs.append(FakeProc(frame * 2))
         return procs[-1]
 
+    def remux(src: Path, dest: Path) -> None:  # the bytes as they are
+        dest.write_bytes(src.read_bytes())
+
+    kw.setdefault("remux", remux)
     rec = BuiltinRecorder(
         config,
         folder=tmp_path / "buffer",
@@ -157,16 +163,17 @@ def test_the_capture_starts_with_the_game_window_and_gives_frames(
 ) -> None:
     rec, calls, procs = make(tmp_path, config)
     rec.prepare()
-    assert len(calls) == 1 and "gfxcapture=hwnd=4242" in " ".join(calls[0])
+    assert len(calls) == 2  # the recording, and the detector's frames
+    assert all("gfxcapture=hwnd=4242" in " ".join(c) for c in calls)
     assert rec.alive() and rec.launcher.running() and rec.launcher.owns()
     frame = rec.frame(64)
     assert frame is not None and frame.shape == (36, 64, 3)
     rec.prepare()  # runs already
-    assert len(calls) == 1
+    assert len(calls) == 2
     rec.start()
     assert rec.recording and rec.is_recording() and rec.started_at is not None
     assert rec.stop() is None and rec.is_recording() is False
-    assert rec.launcher.close() and procs[0].terminated and not rec.alive()
+    assert rec.launcher.close() and all(p.terminated for p in procs) and not rec.alive()
     with pytest.raises(CaptureError):
         rec.frame(64)  # stopped: the session treats it as OBS gone
 
@@ -207,7 +214,8 @@ def test_a_save_joins_the_newest_pieces_once_the_current_one_is_done(
     rec.start()
     saved = rec.save_replay()
     assert saved.parent == tmp_path / "buffer" / "saved" and saved.name.startswith("Replay ")
-    assert saved.suffix == ".ts" and rec.last_replay() == saved
+    assert saved.suffix == ".mp4" and rec.last_replay() == saved
+    assert not (folder / "saving.ts").exists()
     data = saved.read_bytes()
     assert len(data) == 3 * int(buffer_s)  # the last buffer_s pieces, the new one included
     assert data[-1] == pieces % 256 and data[0] == (pieces + 1 - int(buffer_s)) % 256
@@ -264,14 +272,14 @@ def test_the_capture_follows_the_game_from_its_splash_to_its_window(
     assert "hwnd=1:" in " ".join(calls[-1])
     current[0] = window(hwnd=2)  # the game's own window
     clock[0] += 1
-    assert rec.frame(64) is not None and len(calls) == 1  # looked up every few seconds
+    assert rec.frame(64) is not None and len(calls) == 2  # looked up every few seconds
     clock[0] += 3
     rec.frame(64)
-    assert len(calls) == 2 and "hwnd=2:" in " ".join(calls[-1]) and procs[0].terminated
+    assert len(calls) == 4 and "hwnd=2:" in " ".join(calls[-1]) and procs[0].terminated
     rec.start()
     clock[0] += 10  # no frame since: a window gone
-    assert rec.frame(64) is None or len(calls) == 3
-    assert len(calls) == 3 and rec.recording  # started again, still in the match
+    assert rec.frame(64) is None or len(calls) == 6
+    assert len(calls) == 6 and rec.recording  # started again, still in the match
     rec.close()
 
 
