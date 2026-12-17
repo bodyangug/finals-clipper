@@ -10,7 +10,9 @@ The clip keeps its name and timeline; its sidecar records the encoding (`encoded
 size it had, so a clip is never encoded twice. A clip with the keys held during it ([clip]
 keys, live mode) gets the key overlay laid on in the same encode ([clip] keys_on_clip), so
 the file itself shows them; its sidecar notes `keys_burned`. A clip that would not get
-smaller is kept as it was, and marked all the same. A clip ffmpeg fails on is tried again
+smaller is kept as it was, and marked all the same. The built-in recording's clips are
+compact as cut (`COMPACT_MBIT_S`): they are re-encoded only to lay their keys on, after the
+game's exit, not between matches. A clip ffmpeg fails on is tried again
 on the next pass, and left as cut after `MAX_FAILURES` failures with the same encoding.
 
 `codec = "auto"` takes the first encoder this machine's GPU and ffmpeg can run (NVIDIA, then
@@ -302,20 +304,42 @@ class EncodePass:
         self.after += other.after
 
 
+# A clip at no more than this bitrate as cut is compact already: the built-in recording's
+# HEVC is ~16 Mbit/s, and AV1 at cq 34 comes out about the same (71 clips of an evening:
+# 3627 MB as cut, 3612 MB encoded). OBS's buffer is ~150 Mbit/s.
+COMPACT_MBIT_S = 40.0
+
+
+def compact(clip: Path, sidecar: ClipSidecar) -> bool:
+    """Re-encoding this clip would save next to nothing."""
+    length = sidecar.source_end_s - sidecar.source_start_s
+    return length > 0 and clip.stat().st_size * 8 / length / 1e6 <= COMPACT_MBIT_S
+
+
 def pending_clips(
-    output_dir: Path, enc: ClipEncode | None = None
+    output_dir: Path,
+    enc: ClipEncode | None = None,
+    *,
+    skip_compact: bool = False,
+    keys: bool = False,
 ) -> list[tuple[Path, ClipSidecar]]:
     """Sidecars of clips not re-encoded yet whose clip is there, oldest folder first.
 
-    With `enc`, not the clips that failed with it MAX_FAILURES times already.
+    With `enc`, not the clips that failed with it MAX_FAILURES times already. With
+    `skip_compact`, a `compact` clip only to lay its keys on (`keys`: they go on clips).
     """
-    return [
-        (path, sidecar)
-        for path, sidecar in read_sidecars(output_dir)
-        if sidecar.encoded is None
-        and (enc is None or not gave_up(sidecar, enc))
-        and (path.parent / sidecar.clip).is_file()
-    ]
+    found = []
+    for path, sidecar in read_sidecars(output_dir):
+        clip = path.parent / sidecar.clip
+        if sidecar.encoded is not None or (enc is not None and gave_up(sidecar, enc)):
+            continue
+        if not clip.is_file():
+            continue
+        to_key = keys and bool(sidecar.inputs) and not sidecar.keys_burned
+        if skip_compact and not to_key and compact(clip, sidecar):
+            continue  # as cut it stays: small already, and no keys to put on it
+        found.append((path, sidecar))
+    return found
 
 
 _ONE_PASS = threading.Lock()  # one pass at a time in this process...
@@ -334,10 +358,12 @@ def encode_pending(
     progress: Callable[[int, int], None] | None = None,
     encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded] = encode_clip,
     keys_position: str | None = None,
+    skip_compact: bool = False,
 ) -> EncodePass | None:
     """Re-encode every clip not re-encoded yet; None if another pass is running.
 
-    With `keys_position`, the key overlay goes on the clips that have their keys."""
+    With `keys_position`, the key overlay goes on the clips that have their keys. With
+    `skip_compact` (the built-in recording), a compact clip is re-encoded only for that."""
     if keys_position is not None and encode is encode_clip:
         encode = functools.partial(encode_clip, keys_position=keys_position)
     done = EncodePass()
@@ -356,20 +382,24 @@ def encode_pending(
         return None
     try:
         with folder_lock(output_dir) as mine:
-            return _encode_all(output_dir, enc, stop, progress, encode) if mine else None
+            if not mine:
+                return None
+            todo = pending_clips(
+                output_dir, enc, skip_compact=skip_compact, keys=keys_position is not None
+            )
+            return _encode_all(todo, enc, stop, progress, encode)
     finally:
         _ONE_PASS.release()
 
 
 def _encode_all(
-    output_dir: Path,
+    todo: list[tuple[Path, ClipSidecar]],
     enc: ClipEncode,
     stop: Callable[[], bool],
     progress: Callable[[int, int], None] | None,
     encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded],
 ) -> EncodePass:
     done = EncodePass()
-    todo = pending_clips(output_dir, enc)
     for i, (sidecar_path, sidecar) in enumerate(todo):
         if stop():
             done.stopped = True
@@ -392,7 +422,7 @@ def _encode_all(
             done.encoded += 1
     if todo:
         log.info(
-            "clips encoded with %s: %d, kept as cut: %d, failed: %d; %.1f GB freed",
-            enc.label, done.encoded, done.kept, done.failed, done.saved_bytes / 1024**3,
+            "clips encoded with %s: %d, kept as cut: %d, failed: %d; %.2f GB freed",
+            enc.label, done.encoded, done.kept, done.failed, max(0, done.saved_bytes) / 1024**3,
         )  # fmt: skip
     return done

@@ -958,3 +958,11 @@ def test_a_step_failing_the_same_way_logs_its_traceback_once(
         "session step failed again (10): ValueError: too many values",
     ]
     assert any("works again (failed 24 times more)" in r.getMessage() for r in caplog.records)
+
+
+def test_the_built_in_recording_waits_for_the_game_exit_to_encode(tmp_path: Path) -> None:
+    from finals_clipper.session import encode_between_matches
+
+    obs = config_with(tmp_path, recorder="obs")
+    assert encode_between_matches(obs) is obs.clip.encode.between_matches
+    assert encode_between_matches(config_with(tmp_path, recorder="builtin", mode="live")) is False

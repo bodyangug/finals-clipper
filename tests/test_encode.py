@@ -298,3 +298,25 @@ def test_a_clip_held_open_for_a_moment_is_still_replaced(
     part.write_bytes(b"newer")
     with pytest.raises(PermissionError):
         encode_module._replace(part, clip, tries=3, wait_s=0)
+
+
+def test_a_compact_clip_is_re_encoded_only_to_lay_its_keys_on(tmp_path: Path) -> None:
+    day = tmp_path / "2026-12-17"
+    make_clip(day, "small.mp4")  # 1000 bytes in 5 s: compact, as the built-in recording's
+    keyed = make_clip(day, "small-keys.mp4")
+    sidecar = ClipSidecar.model_validate_json(keyed.with_suffix(".json").read_bytes())
+    sidecar.inputs = [(0.5, "W", True)]
+    sidecar.save(keyed.with_suffix(".json"))
+    big = make_clip(day, "obs.mp4")
+    with big.open("r+b") as f:
+        f.truncate(30_000_000)  # 48 Mbit/s: OBS's buffer, worth re-encoding
+
+    def names(**kw: bool) -> list[str]:
+        return sorted(s.clip for _, s in pending_clips(tmp_path, AV1, **kw))
+
+    assert names() == ["obs.mp4", "small-keys.mp4", "small.mp4"]  # OBS: every clip
+    assert names(skip_compact=True, keys=True) == ["obs.mp4", "small-keys.mp4"]
+    assert names(skip_compact=True) == ["obs.mp4"]  # keys are not put on clips
+    sidecar.keys_burned = True
+    sidecar.save(keyed.with_suffix(".json"))
+    assert names(skip_compact=True, keys=True) == ["obs.mp4"]

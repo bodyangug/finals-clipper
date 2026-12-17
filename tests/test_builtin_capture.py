@@ -397,3 +397,17 @@ def test_the_pieces_go_when_the_game_exits_and_the_saves_stay(
     assert not list(folder.glob("piece*.ts")) and not (folder / "list.csv").exists()
     assert saved.exists() and (folder / "mine.txt").exists()
     rec.close()  # again, or with the folder gone: nothing to do
+
+
+def test_the_game_closing_its_window_is_no_failure(tmp_path: Path, config: AppConfig) -> None:
+    shown: list[Window | None] = [window()]
+    rec, _, procs = make(tmp_path, config, find_window=lambda: shown[0])
+    rec.prepare()
+    rec.start()
+    for p in procs:
+        p.code = 0  # the window went: ffmpeg ended on its own
+    with pytest.raises(CaptureError):
+        rec.frame(64)  # the window is still there: the capture failed
+    shown[0] = None  # the game closed its window; its process goes a few seconds later
+    assert rec.frame(64) is None
+    assert rec.is_recording() is True  # the match ends with the game's exit, saves and all

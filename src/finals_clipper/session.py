@@ -101,6 +101,12 @@ class GameWatcher:
         self.running, self._since = False, None
 
 
+def encode_between_matches(config: AppConfig) -> bool:
+    """Clips re-encoded in the game's menus. Not with the built-in recording: its clips are
+    compact as cut and re-encoded only to lay their keys on, which waits for the game's exit."""
+    return config.clip.encode.between_matches and config.session.recorder != "builtin"
+
+
 def game_probe(names: tuple[str, ...]) -> Callable[[], bool]:
     return lambda: bool(find_processes(names))
 
@@ -492,6 +498,7 @@ class SessionProcessor:
                 stop=self._game,
                 progress=lambda i, n: self._report("сжатие", i, n),
                 keys_position=config.clip.keys_burn_position(),
+                skip_compact=config.session.recorder == "builtin",
             )
             if result is not None:
                 with self._lock:
@@ -703,7 +710,7 @@ class SessionRunner:
                 else None
             ),
         )
-        if s.match_only and config.clip.encode.between_matches:
+        if s.match_only and encode_between_matches(config):
             game = processor._game
             processor.encode_while(lambda: game() and runner.in_match())
         return runner
@@ -868,7 +875,7 @@ class SessionRunner:
             finally:
                 with self._lock:
                     self._state.phase = "waiting"
-                if self.config.clip.encode.between_matches:
+                if encode_between_matches(self.config):
                     self.processor.submit_encode()  # in the menus, till the next match
         elif self.recorder.recording and self._clock() - self._state.checked_at >= HEALTH_S:
             self._check_health()

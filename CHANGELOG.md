@@ -16,6 +16,11 @@
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is
   tried again for a few seconds instead of waiting for the next pass.
+- With the built-in recording, clips are re-encoded only to lay their keys on, and only
+  after the game's exit: its clips are compact as cut (an evening's 71 clips: 3627 MB as
+  cut, 3612 MB re-encoded), so re-encoding them between matches only took the GPU's time.
+  OBS's clips (~150 Mbit/s) are re-encoded as before.
+- The game closing its window at exit is not reported as the capture failing.
 - The built-in recording deletes its buffer's pieces (~200 MB) when the game exits, once
   what the match needed is saved, instead of leaving them until the next game.
 - When the built-in recording stops, the page says which ffmpeg ended, its exit code and

@@ -308,6 +308,11 @@ class BuiltinRecorder:
         lines = [line for line in self._errors if not NOTE.search(line)]
         return "; ".join(lines[-last:])
 
+    def _window_gone(self) -> bool:
+        """The capture ended because the game closed its window: the game is on its way out
+        (its process outlives the window by a few seconds), which is no failure."""
+        return not self.alive() and self._find_window() is None
+
     def _stopped(self) -> CaptureError:
         """Which ffmpeg ended, with its exit code and what it said."""
         parts = [
@@ -489,7 +494,11 @@ class BuiltinRecorder:
     # --- what the session asks ----------------------------------------------------------
 
     def frame(self, width: int) -> np.ndarray | None:
-        """The game's latest small frame (BGR); CaptureError if the capture stopped."""
+        """The game's latest small frame (BGR); CaptureError if the capture stopped.
+
+        None once the game closed its window: no picture, and nothing to restart."""
+        if self._window_gone():
+            return None
         if not self.alive():
             raise self._stopped()
         self._follow_window()
@@ -548,6 +557,8 @@ class BuiltinRecorder:
                 log.info("replay buffer started (built-in)")
 
     def is_recording(self) -> bool:
+        if self._window_gone():  # the game's exit ends the match: its saves are made then
+            return self.recording
         if not self.alive():
             raise self._stopped()
         return self.recording
