@@ -50,6 +50,10 @@ log = logging.getLogger(__name__)
 
 SEGMENT_S = 1  # one keyframe a second, one piece a second: a save is precise to it
 SMALL_FPS = 2  # frames a second for the match HUD detector
+# The game opens a small splash window first and its own window later: the window followed
+# is looked up this often, and a capture without a frame for STALE_S starts again.
+WINDOW_CHECK_S = 3.0
+STALE_S = 6.0
 REPLAY_PREFIX = "Replay"  # the name the live clipper looks for, as OBS's saves
 NO_WINDOW = 0x08000000
 BELOW_NORMAL = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
@@ -237,6 +241,9 @@ class BuiltinRecorder:
         self._audio: ProcessAudio | _Silence | None = None
         self._small = (0, 0)
         self._frame: np.ndarray | None = None
+        self._frame_at = 0.0  # when the last frame came (clock)
+        self._hwnd = 0  # the window captured
+        self._window_checked = 0.0
         self._errors: list[str] = []
         self._failure: str | None = None  # why the capture did not start, for the page
         self._last: Path | None = None
@@ -277,6 +284,8 @@ class BuiltinRecorder:
         self.record_dir.mkdir(parents=True, exist_ok=True)
         keep = int(cfg.buffer_s / SEGMENT_S)
         self._small = small_size(window.size, cfg.detector_width)
+        self._hwnd = window.hwnd
+        self._frame_at = self._window_checked = self._clock()
         args = capture_args(
             capture_ffmpeg(), window.hwnd, self.folder,
             codec=cfg.codec, cq=cfg.cq, fps=cfg.fps, keep=keep, small=self._small,
@@ -341,6 +350,7 @@ class BuiltinRecorder:
             if data is None:
                 return
             self._frame = np.frombuffer(data, np.uint8).reshape(h, w, 3)
+            self._frame_at = self._clock()
 
     def _read_errors(self, proc: subprocess.Popen[bytes]) -> None:
         assert proc.stderr is not None
@@ -381,12 +391,40 @@ class BuiltinRecorder:
         """The game's latest small frame (BGR); CaptureError if the capture stopped."""
         if not self.alive():
             raise CaptureError("захват остановился: " + ("; ".join(self._errors[-2:]) or "—"))
+        self._follow_window()
         frame = self._frame
+        if self._clock() - self._frame_at > STALE_S:
+            return None  # an old picture is not the game now
         if frame is None or frame.shape[1] == width:
             return frame
         import cv2
 
         return cv2.resize(frame, (width, round(frame.shape[0] * width / frame.shape[1])))
+
+    def _follow_window(self) -> None:
+        """Start again on the game's window when it is another one now (the splash window
+        gave way to the game's), or when no frame came for a while (a window gone)."""
+        now = self._clock()
+        if now - self._window_checked < WINDOW_CHECK_S:
+            return
+        self._window_checked = now
+        window = self._find_window()
+        if window is None or window.minimized or min(window.size) <= 0:
+            return  # no picture to take now: nothing to start again on
+        moved = window.hwnd != self._hwnd
+        if not moved and now - self._frame_at <= STALE_S:
+            return
+        log.info(
+            "capture starts again: %s",
+            f"the game's window is another one now ({window.size[0]}x{window.size[1]})"
+            if moved
+            else f"no frame for {now - self._frame_at:.0f} s",
+        )
+        with self._lock:
+            was = self.recording
+            self._close_locked()
+            self._launch()
+            self.recording = was
 
     def start(self) -> None:
         """A match: the buffer is kept for it (the capture starts if it does not run)."""

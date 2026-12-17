@@ -357,7 +357,10 @@ def check_session(config: AppConfig | None, snapshot: dict[str, Any] | None) -> 
             if done.get("old_recordings"):
                 text += f", удалено старых записей: {done['old_recordings']}"
         details.append((f"{when} {done['recording']}", text))
-    if snapshot["closing_in_s"] is not None:
+    builtin = config.session.recorder == "builtin"
+    if builtin:
+        pass  # the capture has its own card, and stops with the game
+    elif snapshot["closing_in_s"] is not None:
         details.append(("OBS", f"закроется через {_clock(snapshot['closing_in_s'])}"))
     elif snapshot["obs_ours"]:
         details.append(("OBS", "запущен клиппером, закроется после игры"))

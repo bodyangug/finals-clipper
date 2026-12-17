@@ -249,3 +249,26 @@ def test_builtin_needs_live_mode() -> None:
     with pytest.raises(ValueError, match="builtin"):
         SessionConfig(recorder="builtin", mode="record")
     assert SessionConfig(recorder="builtin", mode="live").recorder == "builtin"
+
+
+def test_the_capture_follows_the_game_from_its_splash_to_its_window(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    clock = [0.0]
+    current = [window(hwnd=1, client=(0, 0, 1200, 675))]  # the splash first
+    rec, calls, procs = make(
+        tmp_path, config, find_window=lambda: current[0], clock=lambda: clock[0]
+    )
+    rec.prepare()
+    assert "hwnd=1:" in " ".join(calls[-1])
+    current[0] = window(hwnd=2)  # the game's own window
+    clock[0] += 1
+    assert rec.frame(64) is not None and len(calls) == 1  # looked up every few seconds
+    clock[0] += 3
+    rec.frame(64)
+    assert len(calls) == 2 and "hwnd=2:" in " ".join(calls[-1]) and procs[0].terminated
+    rec.start()
+    clock[0] += 10  # no frame since: a window gone
+    assert rec.frame(64) is None or len(calls) == 3
+    assert len(calls) == 3 and rec.recording  # started again, still in the match
+    rec.close()
