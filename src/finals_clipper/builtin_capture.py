@@ -63,8 +63,9 @@ SMALL_FPS = 2  # frames a second for the match HUD detector
 # is looked up this often, and a capture without a frame for STALE_S starts again.
 WINDOW_CHECK_S = 3.0
 STALE_S = 6.0
-# ffmpeg's notes that are no reason for anything (the raw sound's layout, a repeat count).
-NOTE = re.compile(r"Guessed Channel Layout|Last message repeated")
+# ffmpeg's notes that are no reason for anything: the raw sound's layout, a repeat count,
+# and frames repeated while the window showed nothing new (a menu, a loading screen).
+NOTE = re.compile(r"Guessed Channel Layout|Last message repeated|frames duplicated")
 REPLAY_PREFIX = "Replay"  # the name the live clipper looks for, as OBS's saves
 NO_WINDOW = 0x08000000
 BELOW_NORMAL = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0

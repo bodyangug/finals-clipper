@@ -382,11 +382,14 @@ def test_a_stopped_capture_says_which_ffmpeg_ended_and_why(
     rec._errors = [
         "[in#0/gfxcapture] Window closed",
         "[aist#0:0/pcm_f32le @ 0000011deff49440] Guessed Channel Layout: stereo",
+        "[fc#0 @ 00000196a1449580] [vo0->#0:0 @ 00000196a1375780] More than 10000 frames "
+        "duplicated",
     ]
     procs[0].code = 3
     with pytest.raises(CaptureError) as stopped:
         rec.is_recording()
-    # Not the note on the sound's layout: the line that tells, and the exit code.
+    # Not the notes on the sound's layout or repeated frames: the line that tells, and the
+    # exit code.
     assert str(stopped.value) == (
         "захват остановился: запись ffmpeg, код 3; [in#0/gfxcapture] Window closed"
     )
