@@ -305,5 +305,6 @@
   "Удалено: {n} клип.": "Deleted {n} clip.|Deleted {n} clips.",
   "Удалено: {n} клипа.": "Deleted {n} clip.|Deleted {n} clips.",
   "Удалено: {n} клипов.": "Deleted {n} clip.|Deleted {n} clips.",
-  "не получилось": "it did not work"
+  "не получилось": "it did not work",
+  "клиппер не отвечает: он закрыт или перезапускается": "the clipper does not answer: it is closed or restarting"
 }

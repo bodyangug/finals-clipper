@@ -528,9 +528,10 @@ $("full").onclick = toggleFull;
 $("video").addEventListener("dblclick", (ev) => { ev.preventDefault(); toggleFull(); });
 async function api(method, url, body) {
   const res = await fetch(url, {
-    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+    .catch(() => { throw new Error("клиппер не отвечает: он закрыт или перезапускается"); });  // the app closed or restarts
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
 }
 // The server cannot rename or delete a file it is still streaming to a <video>: stop them.
@@ -713,9 +714,10 @@ $("b-delete").onclick = () => {
 let listed = ""; // what the list held last time: a refresh redraws only when it changed
 async function load(quiet = false) {
   try {
-    const res = await fetch("/api/cliplist", { cache: "no-store" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    const res = await fetch("/api/cliplist", { cache: "no-store" })
+      .catch(() => { throw new Error("клиппер не отвечает: он закрыт или перезапускается"); });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
     const sig = JSON.stringify(data.clips.map((c) => [c.file, c.title, c.size, c.score, c.keys]));
     if (quiet && sig === listed) return;
     listed = sig;

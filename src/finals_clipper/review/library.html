@@ -141,9 +141,9 @@ async function api(method, url, body) {
   const res = await fetch(url, {
     method, headers: method === "GET" ? {} : { "Content-Type": "application/json" },
     body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  }).catch(() => { throw new Error("клиппер не отвечает: он закрыт или перезапускается"); });  // the app closed or restarts
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
 }
 
