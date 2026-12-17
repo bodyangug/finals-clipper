@@ -16,6 +16,11 @@
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is
   tried again for a few seconds instead of waiting for the next pass.
+- The built-in recording's sound no longer falls behind the picture. When Windows handed
+  the game's sound over late, its time had already been filled with silence, and the late
+  sound was kept as well: each time the sound slipped further behind, for the rest of the
+  evening. Such sound is now dropped, and the log says how much (`process audio: … ms
+  came late`).
 - With the built-in recording, clips are re-encoded only to lay their keys on, and only
   after the game's exit: its clips are compact as cut (an evening's 71 clips: 3627 MB as
   cut, 3612 MB re-encoded), so re-encoding them between matches only took the GPU's time.

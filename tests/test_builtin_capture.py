@@ -85,6 +85,17 @@ def test_silence_is_filled_in_by_the_clock() -> None:
     assert gaps.due(0.5) == 0
 
 
+def test_sound_that_comes_after_its_silence_is_dropped() -> None:
+    gaps = GapFiller(0.0, rate=1000, gap_s=0.1, ahead_s=0.03)
+    gaps.add(gaps.due(1.0))  # a quiet second (as it seemed): filled with silence
+    assert gaps.excess(1.0, 10) == 0  # packets in time are kept
+    gaps.add(10)
+    # Then Windows hands over 300 ms it held back: kept, it would leave the sound 300 ms
+    # behind the picture for good. What fits under the clock (and its slack) stays.
+    assert gaps.excess(1.0, 300) == 300 - (1000 - 990 + 30)
+    assert gaps.excess(5.0, 300) == 0  # long after: nothing is ahead
+
+
 # --- the recorder, with a stand-in ffmpeg --------------------------------------------------
 
 

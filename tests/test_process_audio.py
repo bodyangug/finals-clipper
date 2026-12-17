@@ -129,3 +129,39 @@ def test_the_capture_ends_when_its_reader_is_gone(monkeypatch: pytest.MonkeyPatc
     audio._thread.join(2)
     assert not audio._thread.is_alive()  # ended by itself, no stop needed
     assert len(calls) == 2 and not client.running
+
+
+class LateCapture(FakeCapture):
+    """Quiet, then a burst of sound Windows held back: packets come only after `at`."""
+
+    def __init__(self, packets: int, at: float) -> None:
+        super().__init__(packets)
+        self.at = at
+
+    def GetNextPacketSize(self) -> int:  # noqa: N802
+        return super().GetNextPacketSize() if time.perf_counter() >= self.at else 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio (COM)")
+def test_sound_held_back_never_puts_the_stream_ahead_of_the_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = LateCapture(40, at=time.perf_counter() + 0.4)  # 0.4 s quiet, then 0.4 s at once
+    client = FakeClient()
+    monkeypatch.setattr(process_audio, "_open", lambda pid: (client, fake))
+    ahead: list[float] = []  # how far the stream ran ahead of the clock, at each write
+    written = 0
+    started = 0.0
+
+    def sink(chunk: bytes) -> None:
+        nonlocal written
+        written += len(chunk) // BLOCK
+        ahead.append(written / RATE - (time.perf_counter() - started))
+
+    audio = ProcessAudio(1234, sink)
+    started = time.perf_counter()
+    audio.start()
+    time.sleep(0.7)
+    audio.stop()
+    assert fake.released == 40 * 480  # all of it taken from Windows...
+    assert max(ahead) <= 0.05  # ...but never let run ahead of the picture

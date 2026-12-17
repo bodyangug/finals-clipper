@@ -34,6 +34,10 @@ POLL_S = 0.01
 # Silence is filled in once the sound is this far behind the clock (packets come every
 # ~10 ms while the game plays; a late one must not be taken for a quiet spell).
 GAP_S = 0.1
+# The stream is never let run ahead of the clock by more than this: what Windows hands over
+# late, after its time was filled with silence, is dropped instead of pushing the sound later.
+AHEAD_S = 0.03
+REPORT_S = 60.0  # how often the sound dropped to keep with the clock is logged
 
 
 class AudioError(OSError):
@@ -51,8 +55,11 @@ class GapFiller:
     does not fall behind the clock while the process is quiet.
     """
 
-    def __init__(self, start: float, *, rate: int = RATE, gap_s: float = GAP_S) -> None:
+    def __init__(
+        self, start: float, *, rate: int = RATE, gap_s: float = GAP_S, ahead_s: float = AHEAD_S
+    ) -> None:
         self.start, self.rate, self.gap = start, rate, int(gap_s * rate)
+        self.ahead = int(ahead_s * rate)
         self.written = 0
 
     def add(self, frames: int) -> None:
@@ -62,6 +69,14 @@ class GapFiller:
         behind = int((now - self.start) * self.rate) - self.written
         # Leave a packet's worth behind: the next packet may be on its way.
         return behind - self.rate // 50 if behind > self.gap else 0
+
+    def excess(self, now: float, frames: int) -> int:
+        """How many of the `frames` about to be written would put the stream ahead of the
+        clock: sound that came after its time was filled with silence. The picture goes by
+        the clock and the sound by its length, so each such late packet kept would leave the
+        sound that much behind the picture for the rest of the capture (hours)."""
+        over = self.written + frames - int((now - self.start) * self.rate) - self.ahead
+        return min(frames, max(0, over))
 
 
 class QueuedSink:
@@ -165,6 +180,7 @@ class ProcessAudio:
             return
         self._ready.set()
         gaps = GapFiller(self._clock())
+        dropped, reported = 0, self._clock()
         try:
             while not self._stop.is_set():
                 while (frames := capture.GetNextPacketSize()) > 0:
@@ -175,7 +191,17 @@ class ProcessAudio:
                         else ctypes.string_at(data, frames * BLOCK)
                     )
                     capture.ReleaseBuffer(frames)
-                    self._write(chunk, gaps, frames)
+                    if over := gaps.excess(self._clock(), frames):
+                        dropped += over
+                        chunk, frames = chunk[over * BLOCK :], frames - over
+                    if frames:
+                        self._write(chunk, gaps, frames)
+                if dropped and self._clock() - reported >= REPORT_S:
+                    log.info(
+                        "process audio: %d ms came late and was dropped to keep with the picture",
+                        dropped * 1000 // RATE,
+                    )
+                    dropped, reported = 0, self._clock()
                 if missing := gaps.due(self._clock()):
                     self._write(silence(missing), gaps, missing)
                 time.sleep(POLL_S)
