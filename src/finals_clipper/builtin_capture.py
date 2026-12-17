@@ -318,8 +318,8 @@ class BuiltinRecorder:
         window = self._find_window()
         if window is None or window.minimized or min(window.size) <= 0:
             raise CaptureError("окно игры не найдено (или свёрнуто)")
-        shutil.rmtree(self.folder, ignore_errors=True)  # an old list would pass for this one
-        self.folder.mkdir(parents=True, exist_ok=True)
+        with self._saving:  # a save copying the old pieces finishes first
+            self._clear_pieces()  # an old list would pass for this one
         assert self.record_dir is not None
         self.record_dir.mkdir(parents=True, exist_ok=True)
         keep = int(cfg.buffer_s / SEGMENT_S)
@@ -368,12 +368,24 @@ class BuiltinRecorder:
             problem = "; ".join(self._errors[-3:]) or "нет кадров"
             self._close_locked()
             raise CaptureError(f"захват окна не начался: {problem}")
-        self._stop_keys.clear()
-        threading.Thread(target=self._watch_key, daemon=True).start()
+        self._stop_keys = threading.Event()  # its own: an old watcher never wakes up again
+        threading.Thread(target=self._watch_key, args=(self._stop_keys,), daemon=True).start()
         log.info(
             "built-in capture started: window %dx%d, %s cq %d, buffer %.0f s in %s",
             *window.size, cfg.codec, cfg.cq, cfg.buffer_s, self.folder,
         )  # fmt: skip
+
+    def _clear_pieces(self) -> None:
+        """The last capture's pieces and list go; saves waiting to be cut stay (in `saved`),
+        and so does anything else in the folder (it may be one the user picked)."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for path in [
+            *self.folder.glob("piece*.ts"),
+            self.folder / "list.csv",
+            self.folder / "saving.ts",
+        ]:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
 
     def _start_audio(self, proc: subprocess.Popen[bytes], pid: int) -> ProcessAudio | _Silence:
         assert proc.stdin is not None
@@ -403,7 +415,7 @@ class BuiltinRecorder:
         size = w * h * 3
         while True:
             data = _read_exact(proc.stdout, size)
-            if data is None:
+            if data is None or proc is not self._eyes:  # ended, or a capture before this one
                 return
             self._frame = np.frombuffer(data, np.uint8).reshape(h, w, 3)
             self._frame_at = self._clock()
@@ -412,6 +424,8 @@ class BuiltinRecorder:
         assert proc.stderr is not None
         for raw in proc.stderr:
             line = raw.decode("utf-8", "replace").strip()
+            if proc is not self.process and proc is not self._eyes:
+                return  # a capture before this one
             if line:
                 self._errors = [*self._errors[-19:], line]
                 log.debug("ffmpeg: %s", line)
@@ -485,7 +499,12 @@ class BuiltinRecorder:
         with self._lock:
             was = self.recording
             self._close_locked()
-            self._launch()
+            try:
+                self._launch()
+            except CaptureError as exc:
+                self._failure = str(exc)
+                raise
+            self._failure = None
             self.recording = was
 
     def latest_frame(self) -> np.ndarray | None:
@@ -526,24 +545,27 @@ class BuiltinRecorder:
     def save_replay(self, timeout_s: float = 20.0) -> Path:
         """Write the last `buffer_s` to a file and return it. CaptureError if it cannot."""
         with self._saving:
-            path = self._save(timeout_s)
-        self._last = path
-        return path
+            return self._save(timeout_s)
 
     def _save(self, timeout_s: float) -> Path:
-        if not self.alive():
-            raise CaptureError("захват не идёт")
         before = self._segments()
-        done = before[-1].end if before else 0.0
-        deadline = self._clock() + timeout_s
-        # The piece being written when the save was asked must be in: wait till it is done.
-        while True:
-            pieces = self._segments()
-            if pieces and pieces[-1].end > done:
-                break
-            if not self.alive() or self._clock() >= deadline:
-                raise CaptureError("буфер не дописался")
-            self._sleep(0.1)
+        if not self.alive():  # the window went (a resolution change, the game quit)
+            if not before:
+                raise CaptureError("захват не идёт")
+            pieces = before  # what is on disk is still the last seconds: they are kept
+        else:
+            done = before[-1].end if before else 0.0
+            deadline = self._clock() + timeout_s
+            # The piece being written when the save was asked must be in: wait till it is done.
+            while True:
+                pieces = self._segments()
+                if pieces and pieces[-1].end > done:
+                    break
+                if not self.alive() and pieces:
+                    break  # stopped meanwhile: what it wrote is all there is
+                if self._clock() >= deadline:
+                    raise CaptureError("буфер не дописался")
+                self._sleep(0.1)
         chosen = last_seconds(pieces, self.config.builtin.buffer_s)
         assert self.record_dir is not None
         self.record_dir.mkdir(parents=True, exist_ok=True)
@@ -569,8 +591,11 @@ class BuiltinRecorder:
             except (OSError, MediaError) as exc:
                 log.warning("buffer kept as MPEG-TS, not remuxed: %s", exc)
                 part.unlink(missing_ok=True)
-                path = path.with_suffix(".ts")
-                joined.replace(path)
+                ts = path.with_suffix(".ts")
+                while ts.exists():
+                    ts = ts.with_name(ts.stem + "_.ts")
+                joined.replace(ts)
+                path = ts
         except OSError as exc:
             part.unlink(missing_ok=True)
             raise CaptureError(f"буфер не сохранён: {exc}") from exc
@@ -580,18 +605,25 @@ class BuiltinRecorder:
         return path
 
     def _segments(self) -> list[Segment]:
-        try:
-            return read_segments((self.folder / "list.csv").read_text(encoding="utf-8"))
-        except OSError:
-            return []
+        """The pieces in the list. ffmpeg writes the list anew after each piece: an empty
+        read is likely one in the middle of that, and is tried again."""
+        for _ in range(3):
+            try:
+                pieces = read_segments((self.folder / "list.csv").read_text(encoding="utf-8"))
+            except OSError:
+                pieces = []
+            if pieces:
+                return pieces
+            self._sleep(0.02)
+        return []
 
     def last_replay(self) -> Path | None:
-        """The file the buffer was saved to last (by the clipper or the save key)."""
+        """The file the save key saved the buffer to last."""
         return self._last
 
     # --- the save key -------------------------------------------------------------------
 
-    def _watch_key(self) -> None:
+    def _watch_key(self, stop: threading.Event) -> None:
         """The save key ([obs] save_hotkey) saves the buffer, as OBS's hotkey does; the
         live clipper then cuts the last seconds of it. Only while the game is in front."""
         key = self.config.obs.save_key
@@ -599,7 +631,7 @@ class BuiltinRecorder:
         if vk is None:
             return
         held = False
-        while not self._stop_keys.wait(0.05):
+        while not stop.wait(0.05):
             down = self._key_down(vk) and (self._in_front is None or self._in_front())
             if down and not held and self.recording:
                 threading.Thread(target=self._save_by_key, daemon=True).start()
@@ -607,7 +639,9 @@ class BuiltinRecorder:
 
     def _save_by_key(self) -> None:
         try:
-            self.save_replay()
+            # Only these: the clipper knows its own saves, and one of them must not hide a key
+            # save it has not seen yet.
+            self._last = self.save_replay()
         except ObsError as exc:
             log.warning("save key: %s", exc)
 

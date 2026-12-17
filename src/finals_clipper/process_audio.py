@@ -70,10 +70,11 @@ class QueuedSink:
 
     Windows keeps only ~200 ms of a capture that is not read: a capture loop held up by a
     blocking write lost the sound, and the clock filled the holes with silence (0.1 s of
-    sound, 0.4 s of nothing). Up to `limit_s` of sound waits here; past that the oldest goes.
+    sound, 0.4 s of nothing). Up to `limit_s` of sound waits here; past that the reader is
+    taken for gone (the raw sound has no timestamps: dropping some would put it out of step).
     """
 
-    def __init__(self, sink: Callable[[bytes], object], *, limit_s: float = 20.0) -> None:
+    def __init__(self, sink: Callable[[bytes], object], *, limit_s: float = 60.0) -> None:
         self._sink = sink
         self._queue: queue.Queue[bytes | None] = queue.Queue()
         self._limit = int(limit_s * RATE * BLOCK)
@@ -84,16 +85,12 @@ class QueuedSink:
         self._thread.start()
 
     def __call__(self, chunk: bytes) -> None:
-        if self.failed:
-            raise OSError("the sound's reader is gone")
         with self._lock:
+            if self._held + len(chunk) > self._limit:  # nobody reads it any more
+                self.failed = True
+            if self.failed:
+                raise OSError("the sound's reader is gone")
             self._held += len(chunk)
-            while self._held > self._limit:  # the reader stopped reading: drop the oldest
-                try:
-                    old = self._queue.get_nowait()
-                except queue.Empty:
-                    break
-                self._held -= len(old or b"")
         self._queue.put(chunk)
 
     def close(self) -> None:
@@ -130,7 +127,6 @@ class ProcessAudio:
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self.error: str | None = None
-        self.frames = 0
 
     def start(self, timeout_s: float = 5.0) -> None:
         """Start capturing; AudioError if Windows will not hand the sound over."""
@@ -146,10 +142,6 @@ class ProcessAudio:
         self._stop.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
-
-    @property
-    def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
 
     def _run(self) -> None:
         try:
@@ -187,18 +179,35 @@ class ProcessAudio:
                 if missing := gaps.due(self._clock()):
                     self._write(silence(missing), gaps, missing)
                 time.sleep(POLL_S)
-        except (OSError, ValueError) as exc:  # the sink is gone: the capture ends
-            log.info("process audio stopped: %s", exc)
-        except Exception:
-            log.exception("process audio failed")
+        except _SinkGoneError as exc:  # ffmpeg is gone: the capture ends
+            log.info("process audio stopped: %s", exc.__cause__)
+            return
+        except Exception:  # Windows took the sound away (a device change): silence from here
+            log.exception("process audio failed: silence instead")
         finally:
             with contextlib.suppress(Exception):
                 client.Stop()
+        self._silence(gaps)
+
+    def _silence(self, gaps: GapFiller) -> None:
+        """Silence at the clock's pace till `stop`: the picture goes on, so must the sound."""
+        try:
+            while not self._stop.wait(POLL_S * 5):
+                if missing := gaps.due(self._clock()):
+                    self._write(silence(missing), gaps, missing)
+        except _SinkGoneError:
+            pass
 
     def _write(self, chunk: bytes, gaps: GapFiller, frames: int) -> None:
-        self._sink(chunk)
+        try:
+            self._sink(chunk)
+        except (OSError, ValueError) as exc:
+            raise _SinkGoneError from exc
         gaps.add(frames)
-        self.frames += frames
+
+
+class _SinkGoneError(Exception):
+    """The sink refused a chunk: whoever read the sound is gone."""
 
 
 # --- Windows audio COM -----------------------------------------------------------------------

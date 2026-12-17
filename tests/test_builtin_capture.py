@@ -214,7 +214,8 @@ def test_a_save_joins_the_newest_pieces_once_the_current_one_is_done(
     rec.start()
     saved = rec.save_replay()
     assert saved.parent == tmp_path / "buffer" / "saved" and saved.name.startswith("Replay ")
-    assert saved.suffix == ".mp4" and rec.last_replay() == saved
+    assert saved.suffix == ".mp4"
+    assert rec.last_replay() is None  # the clipper's own save: it knows it already
     assert not (folder / "saving.ts").exists()
     data = saved.read_bytes()
     assert len(data) == 3 * int(buffer_s)  # the last buffer_s pieces, the new one included
@@ -297,17 +298,66 @@ def test_a_slow_sound_reader_never_holds_the_capture_up() -> None:
 
     sink = QueuedSink(slow, limit_s=0.001)  # room for 48 frames: 384 bytes
     start = time.perf_counter()
-    for n in range(10):
+    for n in range(3):
         sink(bytes([n]) * 100)
     assert time.perf_counter() - start < 0.5  # nothing waited
+    with pytest.raises(OSError):  # past the room: the reader is taken for gone
+        sink(b"\x09" * 100)
+    assert sink.failed
     gate.set()
     sink.close()
     sink._thread.join(5)
-    assert got and got[-1] == bytes([9]) * 100  # the newest kept, the oldest dropped
-    assert len(got) < 10
+    assert got == [bytes([n]) * 100 for n in range(3)]  # nothing dropped from the middle
 
 
 def test_a_stand_in_process_is_left_out_of_the_app_job() -> None:
     from finals_clipper.child_jobs import end_with_app
 
     assert end_with_app(object()) is False  # no Windows process handle
+
+
+def pieces_in(folder: Path, n: int) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = [f"piece{i:04d}.ts,{i}.0,{i + 1}.0" for i in range(n)]
+    (folder / "list.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    for i in range(n):
+        (folder / f"piece{i:04d}.ts").write_bytes(bytes([i]) * 3)
+
+
+def test_a_new_capture_clears_the_pieces_but_keeps_the_saves(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    folder = tmp_path / "buffer"
+    pieces_in(folder, 5)
+    waiting = folder / "saved" / "Replay 2026-12-17 14-00-00.mp4"  # to be cut after the match
+    waiting.parent.mkdir()
+    waiting.write_bytes(b"x")
+    (folder / "mine.txt").write_text("the user's", encoding="utf-8")
+    rec, _, _ = make(tmp_path, config)
+    rec.prepare()
+    assert waiting.exists() and (folder / "mine.txt").exists()
+    assert not list(folder.glob("piece*.ts")) and not (folder / "list.csv").exists()
+    rec.close()
+
+
+def test_a_stopped_capture_still_saves_what_it_wrote(tmp_path: Path, config: AppConfig) -> None:
+    rec, _, procs = make(tmp_path, config)
+    rec.prepare()
+    pieces_in(tmp_path / "buffer", 5)
+    for p in procs:
+        p.code = 1  # the window went: ffmpeg ended
+    saved = rec.save_replay()
+    assert saved.read_bytes() == b"".join(bytes([i]) * 3 for i in range(5))
+
+
+def test_only_a_key_save_is_the_last_replay(tmp_path: Path, config: AppConfig) -> None:
+    rec, _, _ = make(tmp_path, config)
+    rec.prepare()
+    pieces_in(tmp_path / "buffer", 5)
+    for p in rec.process, rec._eyes:
+        p.code = 1  # type: ignore[union-attr]  # saves what is there, at once
+    rec._save_by_key()
+    key = rec.last_replay()
+    assert key is not None
+    rec.save_replay()  # the clipper's, right after
+    assert rec.last_replay() == key
