@@ -744,12 +744,31 @@ class SessionRunner:
 
     def run(self, interval_s: float = 2.0) -> None:
         log.info("session mode on: waiting for the game")
+        failing: str | None = None  # the step's error while it keeps failing the same way
+        repeats = 0
         while not self._stop.is_set():
             try:
                 self.step()
-            except Exception:  # a bug must not end the session loop
-                log.exception("session step failed")
+            except Exception as exc:  # a bug must not end the session loop
+                failing, repeats = self._log_failure(exc, failing, repeats)
+            else:
+                if repeats:
+                    log.info("session step works again (failed %d times more)", repeats)
+                failing, repeats = None, 0
             self._stop.wait(interval_s)
+
+    @staticmethod
+    def _log_failure(exc: Exception, failing: str | None, repeats: int) -> tuple[str, int]:
+        """The traceback once; the same error again (every step, for an hour of a match) is
+        one short line now and then, so the log does not fill up with copies of it."""
+        what = f"{type(exc).__name__}: {exc}"
+        if what != failing:
+            log.exception("session step failed")
+            return what, 0
+        repeats += 1
+        if repeats in (1, 10) or repeats % 100 == 0:
+            log.error("session step failed again (%d): %s", repeats, what)
+        return what, repeats
 
     # --- one step -----------------------------------------------------------------------
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -929,3 +931,30 @@ def test_from_config_uses_the_builtin_recorder_when_asked(tmp_path: Path) -> Non
     assert runner.recorder.folder == tmp_path / "clips" / ".buffer"
     assert runner.clipper is not None and runner.clipper._saver is runner.recorder
     assert runner._who == "Захват"
+
+
+def test_a_step_failing_the_same_way_logs_its_traceback_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runner = SessionRunner.__new__(SessionRunner)  # only its loop: no game, no recorder
+    runner._stop = threading.Event()
+    errors = [ValueError("too many values")] * 25 + [None, KeyError("x"), None]
+
+    def step() -> None:
+        error = errors.pop(0)
+        if not errors:
+            runner._stop.set()
+        if error is not None:
+            raise error
+
+    runner.step = step  # type: ignore[method-assign]
+    with caplog.at_level(logging.INFO, logger="finals_clipper.session"):
+        runner.run(interval_s=0)
+    tracebacks = [r for r in caplog.records if r.exc_info]
+    assert [r.getMessage() for r in tracebacks] == ["session step failed"] * 2  # one each
+    again = [r.getMessage() for r in caplog.records if "failed again" in r.getMessage()]
+    assert again == [
+        "session step failed again (1): ValueError: too many values",
+        "session step failed again (10): ValueError: too many values",
+    ]
+    assert any("works again (failed 24 times more)" in r.getMessage() for r in caplog.records)
