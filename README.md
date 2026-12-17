@@ -3,7 +3,7 @@
 Passive auto-clipper for The Finals. During a match OBS keeps a replay buffer; the app
 watches the screen for your eliminations, assists and revives and saves each one (chained
 with the ones right after it) as a short clip. Clips are scored, named after what is in
-them, re-encoded smaller once the game is closed, and shown in a local page where they can
+them, re-encoded smaller between matches and after the game, and shown in a local page where they can
 be watched, renamed and shared to Discord.
 
 It never touches the game process: screen capture only, the same way OBS works. Nothing is

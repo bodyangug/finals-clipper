@@ -18,7 +18,8 @@ inside) that clips The Finals matches by itself.
 - Record mode: whole matches recorded, clips cut after the game; recordings can be reviewed
   moment by moment and cut by the answers (developer mode).
 - Clips are scored (multi-kills first), named after their events, and re-encoded on the GPU
-  (AV1 / HEVC / H.264 by what the card can do) once the game is closed, ~6x smaller.
+  (AV1 / HEVC / H.264 by what the card can do) between matches, in the game's menus, and
+  once it is closed, ~6x smaller.
 - Other screen sizes: templates are scaled to the HUD (tuned at 1440p, checked on 1080p
   recordings; native 1080p, ultrawide and other HUD scales not checked yet).
 

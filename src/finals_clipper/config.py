@@ -123,7 +123,7 @@ class ClipWindow(_Model):
 
 
 class ClipEncode(_Model):
-    """Re-encoding cut clips (once the game is closed): a stream copy keeps OBS's bitrate."""
+    """Re-encoding cut clips (out of matches): a stream copy keeps OBS's bitrate."""
 
     # "copy": clips stay as cut. "auto": the best encoder this machine's GPU has (encode.py).
     # Else that encoder: NVIDIA (nvenc), AMD (amf) or Intel (qsv).
@@ -136,6 +136,9 @@ class ClipEncode(_Model):
     cq: int = Field(34, ge=1, le=51)
     preset: Literal["p1", "p2", "p3", "p4", "p5", "p6", "p7"] = "p6"  # p7: slowest, best
     keyframe_s: Seconds = 2.0  # keyframe interval: seeking in a player
+    # Re-encode between matches too (in the game's menus; a match start stops it after the
+    # clip at hand), not only once the game is closed. Needs the match HUD (match_only).
+    between_matches: bool = True
 
     @property
     def label(self) -> str:

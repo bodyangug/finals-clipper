@@ -107,7 +107,6 @@
   "Имя файла клипа": "Clip file name",
   "Подстановки: {date} {time} {event} {count} {events} {score}.": "Placeholders: {date} {time} {event} {count} {events} {score}.",
   "Сжатие клипов": "Clip compression",
-  "Когда игра закрыта, клипы пережимаются на видеокарте. «Авто» берёт лучший кодек, который есть у видеокарты: AV1 на NVIDIA RTX 40, иначе HEVC или H.264 (NVIDIA, AMD, Intel).": "Once the game is closed, clips are re-encoded on the GPU. “Auto” picks the best codec your GPU supports: AV1 on NVIDIA RTX 40, otherwise HEVC or H.264 (NVIDIA, AMD, Intel).",
   "Авто, по видеокарте": "Auto, by GPU",
   "AV1 (меньше всего)": "AV1 (smallest)",
   "не сжимать": "Don't compress",
@@ -232,7 +231,6 @@
   "Управляет OBS": "Controls OBS",
   "через его официальный WebSocket: включает буфер\n          повтора на время матча и просит сохранить его, когда случилось событие.": "through its official WebSocket: turns on the replay buffer for the match and asks OBS to save it when an event happens.",
   "Режет и сжимает клипы": "Cuts and compresses clips",
-  "программой ffmpeg, когда игра уже\n          закрыта.": "with ffmpeg, once the game is closed.",
   "Запускает и закрывает OBS": "Starts and closes OBS",
   "вместе с игрой, свёрнутым в трей.": "along with the game, minimized to the tray.",
   "Чего не делает": "What it doesn't do",
@@ -274,5 +272,9 @@
   "Пароль OBS WebSocket — в переменной Windows вашей учётной записи и в настройках самого OBS; в файлах клиппера его нет.": "The OBS WebSocket password is in a Windows variable of your account and in OBS's own settings; the clipper's files do not hold it.",
   "Живой режим: во время матча, пока игра на переднем плане, запоминать нажатия игровых клавиш и кнопок мыши (без перехвата, только для клипов). Схема видна поверх клипа в плеере и на копии «Для Discord». Включается после перезапуска.": "Live mode: during a match, while the game is in front, note which game keys and mouse buttons are held (nothing is hooked; only for clips). The overlay shows over the clip in the player and on the “For Discord” copy. Takes effect after a restart.",
   "Схема в самом файле клипа": "Overlay in the clip file itself",
-  "Когда клипы сжимаются после игры, накладывать схему клавиш прямо в видео: она будет видна в любом плеере и при отправке файла. Без сжатия (нет видеокарты или «не сжимать») схема в файл не попадает.": "When clips are compressed after the game, lay the key overlay into the video itself: it then shows in any player and when the file is sent. Without compression (no GPU encoder, or “do not compress”) the overlay does not go into the file."
+  "Когда клипы сжимаются после игры, накладывать схему клавиш прямо в видео: она будет видна в любом плеере и при отправке файла. Без сжатия (нет видеокарты или «не сжимать») схема в файл не попадает.": "When clips are compressed after the game, lay the key overlay into the video itself: it then shows in any player and when the file is sent. Without compression (no GPU encoder, or “do not compress”) the overlay does not go into the file.",
+  "Между матчами и после игры клипы пережимаются на видеокарте. «Авто» берёт лучший кодек, который есть у видеокарты: AV1 на NVIDIA RTX 40, иначе HEVC или H.264 (NVIDIA, AMD, Intel).": "Between matches and after the game, clips are re-encoded on the GPU. “Auto” picks the best codec your GPU supports: AV1 on NVIDIA RTX 40, otherwise HEVC or H.264 (NVIDIA, AMD, Intel).",
+  "Сжимать между матчами": "Compress between matches",
+  "Пока вы в меню игры, клипы прошедшего матча пережимаются сразу. Начался матч: сжатие останавливается после текущего клипа. Выключено: только после выхода из игры.": "While you are in the game's menus, the last match's clips are re-encoded right away. When a match starts, it stops after the clip at hand. Off: only once the game is closed.",
+  "программой ffmpeg: режет после матча, сжимает\n          между матчами и после игры.": "with ffmpeg: cuts after the match, compresses between matches and after the game."
 }

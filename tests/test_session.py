@@ -851,3 +851,71 @@ def test_obs_not_answering_once_does_not_lose_the_recording(tmp_path: Path) -> N
         clock.t += 11
         runner.step()
     assert obs.calls.count("StopRecord") == 1 and not obs.on()
+
+
+def test_clips_are_encoded_between_matches(tmp_path: Path) -> None:
+    clipper = StubClipper()
+    runner, clock, game, _, _, _ = make_runner(
+        tmp_path, hud=True, clipper=clipper, mode="live", match_start_s=2, match_end_s=30
+    )
+    encodes: list[bool] = []  # in a match when the pass was queued
+    runner.processor.submit_encode = lambda: encodes.append(runner.in_match())  # type: ignore[method-assign]
+    screen: list[Any] = ["menu"]
+    runner.recorder.frame = lambda width: screen[0]  # type: ignore[method-assign]
+    game[0] = True
+    runner.step()
+    screen[0] = "match"
+    runner.step()
+    clock.t += 2
+    runner.step()
+    assert runner.in_match() and encodes == []
+    screen[0] = "menu"
+    runner.step()
+    clock.t += 30
+    runner.step()  # the match is over: its clips are cut, then encoded in the menus
+    assert encodes == [False] and not runner.in_match()
+    screen[0] = "match"
+    runner.step()
+    clock.t += 2
+    runner.step()
+    assert runner.in_match()  # a pass running now stops after the clip at hand
+
+
+def test_between_matches_off_waits_for_the_game_to_close(tmp_path: Path) -> None:
+    clipper = StubClipper()
+    runner, clock, game, _, _, _ = make_runner(
+        tmp_path, hud=True, clipper=clipper, mode="live", match_start_s=2, match_end_s=30
+    )
+    clip = runner.config.clip
+    encode = clip.encode.model_copy(update={"between_matches": False})
+    runner.config = runner.config.model_copy(
+        update={"clip": clip.model_copy(update={"encode": encode})}
+    )
+    encodes: list[int] = []
+    runner.processor.submit_encode = lambda: encodes.append(1)  # type: ignore[method-assign]
+    screen: list[Any] = ["match"]
+    runner.recorder.frame = lambda width: screen[0]  # type: ignore[method-assign]
+    game[0] = True
+    runner.step()
+    clock.t += 2
+    runner.step()
+    screen[0] = "menu"
+    runner.step()
+    clock.t += 30
+    runner.step()
+    assert encodes == []
+    game[0] = False
+    runner.step()
+    clock.t += 10
+    runner.step()
+    assert encodes == [1]
+
+
+def test_from_config_encodes_only_out_of_matches(tmp_path: Path) -> None:
+    runner = SessionRunner.from_config(config_with(tmp_path, mode="live"))
+    proc = runner.processor
+    runner.watcher.running = True
+    runner._state.phase = "waiting"
+    assert not proc._game()  # the menus
+    runner._state.phase = "recording"
+    assert proc._game()

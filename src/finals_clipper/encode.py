@@ -1,9 +1,10 @@
-"""Smaller clips: re-encode cut clips once the game is closed.
+"""Smaller clips: re-encode cut clips between matches and once the game is closed.
 
 A clip is cut without re-encoding, so it keeps OBS's bitrate: ~150 Mbit/s at 1440p60, about
 250 MB for 15 s. Re-encoding it with the GPU's encoder (NVENC) at constant quality makes it
 ~6x smaller (AV1, cq 34: VMAF 94 against the cut clip) in ~6 s per clip. Decoding runs on
-the CPU, so this waits until the game is closed and stops between clips when it starts.
+the CPU, so this waits for the game's menus or its exit and stops between clips when a
+match starts ([clip.encode] between_matches).
 
 The clip keeps its name and timeline; its sidecar records the encoding (`encoded`) and the
 size it had, so a clip is never encoded twice. A clip with the keys held during it ([clip]

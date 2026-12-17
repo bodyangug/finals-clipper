@@ -374,7 +374,8 @@ class SessionProcessor:
         self._hold = hold
         self._hold_poll_s = hold_poll_s
         self._holding = False
-        # Re-encoding clips only while the game is closed (`game()` false), whatever `hold` says.
+        # Re-encoding clips only while `game()` is false (the game closed, or between matches),
+        # whatever `hold` says.
         self._game = game
         self._encode = encode
         self._encode_queued = False
@@ -400,6 +401,10 @@ class SessionProcessor:
             self._pending.append(path.name)
             self._ensure_thread()
         self._queue.put(path)
+
+    def encode_while(self, busy: Callable[[], bool]) -> None:
+        """What keeps clips from being re-encoded (instead of the `game` given)."""
+        self._game = busy
 
     def submit_encode(self) -> None:
         """Re-encode the clips not re-encoded yet, after what is queued; skipped in a game."""
@@ -477,7 +482,7 @@ class SessionProcessor:
         config = self._config()
         try:
             if self._game():
-                return  # the game's exit queues another pass
+                return  # a match's end or the game's exit queues another pass
             with self._lock:
                 self._busy = _Progress("клипы", "сжатие")
             result = self._encode(
@@ -652,17 +657,18 @@ class SessionRunner:
             start_after_s=s.start_after_s,
             stop_after_s=s.stop_after_s,
         )
-        return cls(
+        processor = SessionProcessor(
+            lambda: config,
+            output_dir=output_dir,
+            hold=(lambda: False) if s.process_during_game else (lambda: watcher.running),
+            # The process itself too: the watcher calls a game running only after a while.
+            game=lambda: watcher.running or probe(),
+        )
+        runner = cls(
             config,
             watcher=watcher,
             recorder=recorder,
-            processor=SessionProcessor(
-                lambda: config,
-                output_dir=output_dir,
-                hold=(lambda: False) if s.process_during_game else (lambda: watcher.running),
-                # The process itself too: the watcher calls a game running only after a while.
-                game=lambda: watcher.running or probe(),
-            ),
+            processor=processor,
             hud=MatchHud.from_file(s.match_template, s.match_threshold) if s.match_only else None,
             dead=DeathBar.from_config(config.player_state).is_dead,
             clipper=(
@@ -683,6 +689,18 @@ class SessionRunner:
                 else None
             ),
         )
+        if s.match_only and config.clip.encode.between_matches:
+            game = processor._game
+            processor.encode_while(lambda: game() and runner.in_match())
+        return runner
+
+    def in_match(self) -> bool:
+        """A match is on, or about to be (OBS starting, the buffer or a recording running).
+
+        Out of one, in the game's menus, clips may be re-encoded: the GPU is the game's
+        and OBS's again once a match starts.
+        """
+        return self._state.phase in ("starting", "recording")
 
     # --- thread -------------------------------------------------------------------------
 
@@ -810,9 +828,13 @@ class SessionRunner:
             self._record()
         elif change == "exited":
             self._note("матч закончился")
-            self._finish_recording()
-            with self._lock:
-                self._state.phase = "waiting"
+            try:
+                self._finish_recording()
+            finally:
+                with self._lock:
+                    self._state.phase = "waiting"
+                if self.config.clip.encode.between_matches:
+                    self.processor.submit_encode()  # in the menus, till the next match
         elif self.recorder.recording and self._clock() - self._state.checked_at >= HEALTH_S:
             self._check_health()
 

@@ -118,6 +118,7 @@ codec = "auto"              # the GPU's best: av1_nvenc, else HEVC / H.264 (NVID
 cq = 34                     # constant quality: higher is smaller and worse (30: ~55 MB, 38: ~33 MB)
 preset = "p6"
 keyframe_s = 2
+between_matches = true      # also between matches, in the game's menus; false: once the game is closed
 
 [clip.window.assist]
 pre_roll_s = 10
