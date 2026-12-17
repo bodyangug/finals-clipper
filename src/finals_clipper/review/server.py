@@ -273,9 +273,12 @@ class LibraryApp:
             "drawing": drawing(),
         }
 
-    def share_clip(self, file: str, action: str, *, keys: bool = False) -> dict[str, Any]:
+    def share_clip(
+        self, file: str, action: str, *, keys: bool = False, clipboard: bool = True
+    ) -> dict[str, Any]:
         """Show a clip in Explorer, put it on the clipboard, or make its Discord copy (which
-        then goes on the clipboard: Ctrl+V in Discord attaches it)."""
+        then goes on the clipboard: Ctrl+V in Discord attaches it; not with `clipboard` off,
+        when the page makes several and puts them there together)."""
         from finals_clipper import share
 
         clip = self.clip_in_folder(file)
@@ -294,9 +297,10 @@ class LibraryApp:
                 changes = self.library.clip_keys(clip) if keys else []
                 overlay = share.Keys(changes, self.library.keys_position()) if changes else None
                 made = share.for_discord(clip, folder, keys=overlay)
-                copied = True
+                copied = clipboard
                 try:
-                    share.copy_file(made, caption)
+                    if clipboard:
+                        share.copy_file(made, caption)
                 except (share.ShareError, OSError):
                     copied = False
                 return {"path": str(made), "copied": copied, "size": made.stat().st_size}
@@ -305,6 +309,30 @@ class LibraryApp:
         except OSError as exc:
             raise ApiError(HTTPStatus.CONFLICT, f"не получилось: {exc.strerror or exc}") from None
         raise ApiError(HTTPStatus.BAD_REQUEST, f"unknown action {action!r}")
+
+    def copy_clips(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Several clips on the clipboard together: `files` are clips of the folder (as the
+        list names them), `made` the Discord copies the page just made of them."""
+        from finals_clipper import share
+        from finals_clipper.i18n import tr
+        from finals_clipper.paths import within
+
+        files, made = body.get("files", []), body.get("made", [])
+        if not isinstance(files, list) or not isinstance(made, list):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "files and made are lists")
+        paths = [self.clip_in_folder(str(f)) for f in files]
+        for one in made:
+            target = within(self.library.clip_dir(), str(one))
+            if target is None or not target.is_file():
+                raise ApiError(HTTPStatus.NOT_FOUND, "no such file")
+            paths.append(target)
+        if not paths:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "nothing to copy")
+        try:
+            share.copy_files(paths, tr(self.library.share_caption()))
+        except share.ShareError as exc:
+            raise ApiError(HTTPStatus.CONFLICT, str(exc)) from None
+        return {"copied": len(paths), "size": sum(p.stat().st_size for p in paths)}
 
     def reveal_file(self, path: str) -> dict[str, Any]:
         """Explorer at a file this app made for sharing (a Discord copy)."""

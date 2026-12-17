@@ -75,6 +75,7 @@
   .card { display: flex; flex-direction: column; gap: 10px; padding: 8px; border-radius: 16px; cursor: pointer;
           min-width: 0; color: var(--text); }
   .card:hover { background: #171B22; }
+  .card { user-select: none; }  /* Shift+click picks a run of clips, not the text between */
   .card.sel { background: var(--raised); }
   .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
   .thumb .acts { position: absolute; right: 6px; top: 6px; display: none; gap: 4px; }
@@ -90,6 +91,23 @@
   .meta .at { font-size: 12px; color: var(--mute); }
   #grid .empty { grid-column: 1 / -1; padding: 50px 20px; }
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 10; max-width: 90vw; }
+  body.picking #toast { bottom: 96px; }
+
+  /* picking several clips: a box on each card, a bar of what to do with them */
+  .pick { position: absolute; left: 8px; bottom: 8px; width: 26px; height: 26px; padding: 0; display: none;
+          place-items: center; border-radius: 8px; border: 1.5px solid rgba(255, 255, 255, .75);
+          background: rgba(11, 13, 17, .6); color: transparent; cursor: pointer; }
+  .pick:hover { border-color: var(--accent); }
+  .card:hover .pick, .card:focus-within .pick, body.picking .pick { display: grid; }
+  .card.picked .pick { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .card.picked .thumb::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent);
+                               border-radius: 12px; pointer-events: none; }
+  #bulk { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center;
+          gap: 8px; padding: 10px 12px 10px 18px; border-radius: 16px; background: var(--raised);
+          border: 1px solid var(--line-strong); box-shadow: 0 10px 32px rgba(0, 0, 0, .55); }
+  #bulk .count { font-weight: 600; }
+  #bulk .note { font-size: 13px; color: var(--mute); }
+  #bulk .spacer { flex: 1; }
 </style>
 </head>
 <body>
@@ -155,6 +173,18 @@
   </section>
 
   <div id="grid"><div class="empty">загрузка…</div></div>
+
+  <div id="bulk" hidden role="region" aria-label="Выбранные клипы">
+    <span class="count" id="b-count"></span>
+    <span class="note" id="b-note"></span>
+    <button class="btn small" id="b-all" title="Выбрать все клипы под фильтром (Ctrl+A)">Выбрать все</button>
+    <button class="btn small" id="b-none" title="Снять выделение (Esc)">Снять</button>
+    <span class="spacer"></span>
+    <button class="btn small primary" id="b-discord" title="Копия каждого до 10 МБ в папке Discord, все сразу в буфере обмена: Ctrl+V в Discord прикрепит их"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M3 12.5h10"/></svg>Для Discord</button>
+    <label class="keys-opt" title="Схема клавиш и мыши на копиях для Discord, у клипов, где она есть"><input type="checkbox" id="b-keys">клавиши</label>
+    <button class="btn small" id="b-copy" title="Файлы клипов в буфер обмена: Ctrl+V в чате или папке"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V3.5A1 1 0 0 1 4 2.5h6.5"/></svg>Копировать</button>
+    <button class="btn small danger" id="b-delete" title="Удалить файлы выбранных клипов насовсем"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>Удалить</button>
+  </div>
 </main>
 <div id="toast" class="notice error" hidden></div>
 
@@ -187,6 +217,7 @@ const SORTS = {
 };
 const ICON = {
   edit: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L5 14H2v-3z"/></svg>',
+  check: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>',
   trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>',
 };
 
@@ -232,6 +263,8 @@ const firstEvent = (c) => (c.events.length ? c.events[0].t : c.duration_s / 2);
 const haystack = (c) => [title(c), when(c.recorded_at), c.recorded_at, c.file, c.source].join(" ").toLowerCase();
 
 let all = [], shown = [], filter = "all", sort = "best", query = "", current = -1, first = true;
+const picked = new Set();  // the picked clips, by file: kept through filters and refreshes
+let anchor = null;         // the clip a Shift+click picks from
 const params = new URLSearchParams(location.search);
 if (params.get("filter") && FILTERS.some(([k]) => k === params.get("filter"))) filter = params.get("filter");
 if (params.get("sort") in SORTS) sort = params.get("sort");
@@ -281,12 +314,14 @@ function render() {
   if (!shown.length) {
     grid.innerHTML = `<div class="empty">${all.length ? "Нет клипов под этот фильтр." :
       "Клипов пока нет. Они появятся во время матча, сами, а клавиша сохранения момента (F8) сохранит последние секунды вручную."}</div>`;
+    showPicks();
     return;
   }
   grid.innerHTML = shown.map((c, i) => `
-    <div class="card ${c === keep ? "sel" : ""}" data-i="${i}" tabindex="0" title="${esc(c.name)}">
+    <div class="card ${c === keep ? "sel" : ""} ${picked.has(c.file) ? "picked" : ""}" data-i="${i}" tabindex="0" title="${esc(c.name)}">
       <div class="thumb"><video muted playsinline preload="none" data-src="${clipUrl(c)}#t=${firstEvent(c) + 0.6}"></video>
         <span class="score-badge ${badgeClass(c)}">${c.score}</span><span class="dur">${fmt(c.duration_s)}</span>
+        <button class="pick" data-act="pick" role="checkbox" aria-checked="${picked.has(c.file)}" title="Выбрать (Ctrl+щелчок, Shift+щелчок — подряд)" aria-label="Выбрать">${ICON.check}</button>
         <span class="acts"><button class="act" data-act="rename" title="Переименовать" aria-label="Переименовать">${ICON.edit}</button><button class="act bad" data-act="delete" title="Удалить" aria-label="Удалить">${ICON.trash}</button></span></div>
       <div class="meta"><span class="what">${esc(title(c))}</span>
         <span class="evs">${eventsLine(c) || "&nbsp;"}</span>
@@ -294,6 +329,7 @@ function render() {
     </div>`).join("");
   grid.querySelectorAll(".card").forEach((el) => seen.observe(el));
   current = keep ? all.indexOf(keep) : -1;
+  showPicks();
 }
 
 function open(i, play = true, scroll = true) {
@@ -352,13 +388,18 @@ $("grid").addEventListener("click", (ev) => {
   if (!card) return;
   const act = ev.target.closest("[data-act]");
   const c = shown[Number(card.dataset.i)];
-  if (act?.dataset.act === "rename") renameClip(c);
+  if (ev.shiftKey && !act) { document.getSelection()?.removeAllRanges(); pickRange(c); }
+  else if (act?.dataset.act === "pick") ev.shiftKey ? pickRange(c) : togglePick(c);
+  else if ((ev.ctrlKey || ev.metaKey) && !act) togglePick(c);
+  else if (act?.dataset.act === "rename") renameClip(c);
   else if (act?.dataset.act === "delete") deleteClip(c);
   else open(Number(card.dataset.i));
 });
 $("grid").addEventListener("keydown", (ev) => {
-  if (ev.key !== "Enter" || !ev.target.classList.contains("card")) return;
-  open(Number(ev.target.dataset.i)); ev.preventDefault();
+  if (!ev.target.classList.contains("card")) return;
+  const c = shown[Number(ev.target.dataset.i)];
+  if (ev.key === "Enter") { open(Number(ev.target.dataset.i)); ev.preventDefault(); }
+  else if (ev.code === "Space") { ev.shiftKey ? pickRange(c) : togglePick(c); ev.preventDefault(); ev.stopPropagation(); }
 });
 $("timeline").addEventListener("click", (ev) => {
   const c = all[current];
@@ -384,9 +425,10 @@ $("video").addEventListener("timeupdate", () => {
 const SVG_NS = "http://www.w3.org/2000/svg";
 const KEYS_PREF = "fc.clips.keys";
 const keysView = { file: null, changes: [], drawing: null, position: "middle-left", held: null, els: null };
-$("with-keys").checked = localStorage.getItem(KEYS_PREF) !== "0";
-$("with-keys").addEventListener("change", () => {
-  localStorage.setItem(KEYS_PREF, $("with-keys").checked ? "1" : "0");
+$("with-keys").checked = $("b-keys").checked = localStorage.getItem(KEYS_PREF) !== "0";
+for (const id of ["with-keys", "b-keys"]) $(id).addEventListener("change", (ev) => {
+  $("with-keys").checked = $("b-keys").checked = ev.target.checked;  // one choice, two boxes
+  localStorage.setItem(KEYS_PREF, ev.target.checked ? "1" : "0");
   drawKeys(true);
 });
 async function loadKeys(c) {
@@ -507,6 +549,7 @@ async function deleteClip(c) {
   catch (e) { toast(e.message); if (playing) open(i, false); return; }
   const keep = all[current];
   all.splice(all.indexOf(c), 1);
+  picked.delete(c.file);
   current = playing ? -1 : all.indexOf(keep);
   render();
   if (playing) {
@@ -523,6 +566,7 @@ async function renameClip(c) {
   const playing = await letGo(c);
   try {
     const done = await api("POST", `/api/clip/rename?c=${encodeURIComponent(c.file)}`, { name });
+    if (picked.delete(c.file)) picked.add(done.file);
     Object.assign(c, { file: done.file, name: done.name, title: done.title });
   } catch (e) { toast(e.message); }
   render();
@@ -552,7 +596,10 @@ $("prev").onclick = () => open(index() - 1);
 $("next").onclick = () => open(index() + 1);
 $("video").addEventListener("ended", () => { if (index() < shown.length - 1) open(index() + 1); });
 document.addEventListener("keydown", (ev) => {
-  if (ev.target.closest("input, select, textarea") || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (ev.target.closest("input, select, textarea")) return;
+  if ((ev.ctrlKey || ev.metaKey) && ev.code === "KeyA" && shown.length) { pickAll(); ev.preventDefault(); return; }
+  if (ev.key === "Escape" && picked.size) { clearPicks(); ev.preventDefault(); return; }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const v = $("video");
   if (ev.key === "ArrowRight") { open(Math.min(shown.length - 1, index() + 1)); ev.preventDefault(); }
   else if (ev.key === "ArrowLeft") { open(Math.max(0, index() - 1)); ev.preventDefault(); }
@@ -567,6 +614,102 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
+// --- several clips at once: pick them, then copy, make Discord copies or delete ---
+const CLIPS = ["клип", "клипа", "клипов"];
+const pickedClips = () => all.filter((c) => picked.has(c.file));
+function togglePick(c, on = !picked.has(c.file)) {
+  on ? picked.add(c.file) : picked.delete(c.file);
+  anchor = c;
+  showPicks();
+}
+function pickRange(c) {
+  // From the last picked (or the open) clip to this one, as the grid shows them.
+  const from = shown.indexOf(anchor ?? all[current]), to = shown.indexOf(c);
+  if (from < 0) { togglePick(c, true); return; }
+  for (let i = Math.min(from, to); i <= Math.max(from, to); i++) picked.add(shown[i].file);
+  anchor = c;
+  showPicks();
+}
+function pickAll() { for (const c of shown) picked.add(c.file); showPicks(); }
+function clearPicks() { picked.clear(); anchor = null; showPicks(); }
+function showPicks() {
+  const list = pickedClips();
+  document.body.classList.toggle("picking", list.length > 0);
+  $("grid").querySelectorAll(".card").forEach((el) => {
+    const on = picked.has(shown[Number(el.dataset.i)]?.file);
+    el.classList.toggle("picked", on);
+    el.querySelector(".pick")?.setAttribute("aria-checked", String(on));
+  });
+  $("bulk").hidden = !list.length;
+  if (!list.length) return;
+  const bytes = list.reduce((s, c) => s + c.size, 0);
+  $("b-count").textContent = `Выбрано: ${list.length} ${plural(list.length, CLIPS)}, ${size(bytes)}`;
+  const away = list.filter((c) => !shown.includes(c)).length;
+  $("b-note").textContent = away ? `из них не видно под фильтром: ${away}` : "";
+  $("b-all").hidden = shown.every((c) => picked.has(c.file));
+  $("b-keys").parentElement.hidden = !list.some((c) => c.keys);
+}
+const bulkButtons = ["b-all", "b-none", "b-discord", "b-copy", "b-delete"];
+async function bulk(id, work) {
+  // One batch at a time; its button says how far it got.
+  const btn = $(id), label = btn.innerHTML;
+  bulkButtons.forEach((b) => ($(b).disabled = true));
+  const step = (text) => { btn.lastChild.textContent = text; };
+  try { await work(step); }
+  catch (e) { toast(e.message); }
+  finally { bulkButtons.forEach((b) => ($(b).disabled = false)); btn.innerHTML = label; }
+}
+$("b-all").onclick = pickAll;
+$("b-none").onclick = clearPicks;
+$("b-copy").onclick = () => bulk("b-copy", async () => {
+  const list = pickedClips();
+  const done = await api("POST", "/api/clips/copy", { files: list.map((c) => c.file) });
+  toast(`В буфере обмена: ${done.copied} ${plural(done.copied, ["файл", "файла", "файлов"])}, ${mb(done.size)}. Ctrl+V в чате или папке.`, "ok");
+});
+$("b-discord").onclick = () => bulk("b-discord", async (step) => {
+  const list = pickedClips(), made = [], failed = [];
+  const keys = $("b-keys").checked;
+  for (const [k, c] of list.entries()) {
+    step(`Сжимаю ${k + 1} из ${list.length}…`);
+    const q = `c=${encodeURIComponent(c.file)}&do=discord&clip=0${keys && c.keys ? "&keys=1" : ""}`;
+    try { made.push((await api("POST", `/api/clip/share?${q}`)).path); }
+    catch (e) { failed.push(`${c.name}: ${e.message}`); }
+  }
+  if (!made.length) throw new Error(failed[0] || "не получилось");
+  const done = await api("POST", "/api/clips/copy", { made });
+  const parts = [`Готово: ${made.length} ${plural(made.length, ["копия", "копии", "копий"])}, ${mb(done.size)}, в буфере обмена: Ctrl+V в Discord.`];
+  if (made.length > 10) parts.push("Discord берёт до 10 файлов в одно сообщение.");
+  if (failed.length) parts.push(`Не вышло: ${failed.length} (${failed[0]})`);
+  toast(parts.map((s) => window.t(s)).join(" "), failed.length ? "error" : "ok");  // each part its own key
+});
+$("b-delete").onclick = () => {
+  const list = pickedClips();
+  if (!list.length) return;
+  const n = list.length, bytes = list.reduce((s, c) => s + c.size, 0);
+  if (!confirm(`Удалить ${n} ${plural(n, CLIPS)} (${size(bytes)})? Файлы удаляются насовсем.`)) return;
+  bulk("b-delete", async (step) => {
+    // The server cannot delete a file it still streams: stop the player and the cards' frames.
+    const was = all[current], closing = was && picked.has(was.file);
+    if (closing) { const v = $("video"); v.pause(); v.removeAttribute("src"); v.load(); $("player").hidden = true; }
+    $("grid").querySelectorAll(".card.picked video").forEach((v) => { v.removeAttribute("src"); v.load(); });
+    await new Promise((r) => setTimeout(r, 250));
+    const failed = [];
+    for (const [k, c] of list.entries()) {
+      step(`Удаляю ${k + 1} из ${n}…`);
+      try { await api("DELETE", `/api/clip?c=${encodeURIComponent(c.file)}`); }
+      catch (e) { failed.push(`${c.name}: ${e.message}`); continue; }
+      picked.delete(c.file);
+      all.splice(all.indexOf(c), 1);
+    }
+    current = closing ? -1 : all.indexOf(was);
+    render();
+    load();
+    const gone = n - failed.length;
+    if (failed.length) toast(`Удалено: ${gone}. Не удалось: ${failed.length} (${failed[0]})`);
+    else toast(`Удалено: ${gone} ${plural(gone, CLIPS)}.`, "ok");
+  });
+};
+
 let listed = ""; // what the list held last time: a refresh redraws only when it changed
 async function load(quiet = false) {
   try {
@@ -579,6 +722,8 @@ async function load(quiet = false) {
     if (data.error) toast(data.error);
     const keepFile = all[current]?.file; // the open clip, by its file: the list may have moved
     all = data.clips;
+    const present = new Set(all.map((c) => c.file));
+    for (const f of [...picked]) if (!present.has(f)) picked.delete(f);  // deleted elsewhere
     current = keepFile ? all.findIndex((c) => c.file === keepFile) : -1;
     $("summary").textContent = data.dir ? `${data.dir} · ${all.length} ${plural(all.length, ["клип", "клипа", "клипов"])} · ${size(data.total_size)}` : "";
     render();

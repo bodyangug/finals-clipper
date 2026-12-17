@@ -6,7 +6,8 @@ own origin, which a form on another site cannot send.
 
 Pages: `/` status (game, OBS, capture, live detector, clips), `/records` the recordings,
 `/rec?r=` one recording (with its clips: `/clip?r=&c=`, and cutting them: POST `/api/clips`),
-`/clips` every clip in the clip folder (`/api/cliplist`, `/clipfile?c=`).
+`/clips` every clip in the clip folder (`/api/cliplist`, `/clipfile?c=`; several together on
+the clipboard: POST `/api/clips/copy`).
 """
 
 from __future__ import annotations
@@ -275,8 +276,14 @@ def make_handler(
             elif path == "/api/clip/rename":
                 self._json(app.rename_clip(self._arg(q, "c"), body))
             elif path == "/api/clip/share":
-                keys = q.get("keys") == "1"
-                self._json(app.share_clip(self._arg(q, "c"), self._arg(q, "do"), keys=keys))
+                keys, clipboard = q.get("keys") == "1", q.get("clip") != "0"
+                self._json(
+                    app.share_clip(
+                        self._arg(q, "c"), self._arg(q, "do"), keys=keys, clipboard=clipboard
+                    )
+                )
+            elif path == "/api/clips/copy":
+                self._json(app.copy_clips(body))
             elif path == "/api/reveal":
                 self._json(app.reveal_file(str(body.get("path") or "")))
             elif path == "/api/rec/rename":

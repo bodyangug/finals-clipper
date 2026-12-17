@@ -9,6 +9,9 @@
   (Windows 11), the save key read by the app. A save is joined and remuxed to MP4; clips
   are cut from it as from OBS's buffer. Settings → "Built-in recording": codec, quality,
   fps, sound. With it, OBS's settings and set-up are out of the way.
+- Clips: pick several (the box on a card, Ctrl+click, Shift+click for a run, Ctrl+A) and
+  copy them to the clipboard together, make their Discord copies in one go (all of them
+  then on the clipboard), or delete them with one question.
 - Fixed: the key overlay was missing from a match's first clips. Since clips are cut after
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is

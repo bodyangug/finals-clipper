@@ -53,7 +53,9 @@ OBS» (или Настройки → Сессия → «Чем захватыв�
 Правый клик по значку в трее → «Открыть». Там:
 - «Обзор» — состояние: игра, OBS, детектор, последние клипы;
 - «Клипы» — просмотр, переименование, удаление; «Для Discord» делает копию меньше
-  10 МБ и кладёт её в буфер обмена (Ctrl+V в Discord);
+  10 МБ и кладёт её в буфер обмена (Ctrl+V в Discord). Несколько клипов выбираются
+  квадратиком на карточке (Ctrl+щелчок, Shift+щелчок — подряд, Ctrl+A — все): их можно
+  разом скопировать, сделать копии для Discord или удалить;
 - «Настройки» — папка клипов, длина клипов, язык, клавиша сохранения и прочее;
 - «О программе» — что программа делает и чего не делает.
 
@@ -160,7 +162,9 @@ The app's page
 Right-click the tray icon → Open:
 - Overview — the state of the game, OBS and the detector, the latest clips;
 - Clips — watch, rename, delete; "For Discord" makes a copy under 10 MB and puts it on
-  the clipboard (Ctrl+V in Discord);
+  the clipboard (Ctrl+V in Discord). Pick several clips with the box on a card
+  (Ctrl+click, Shift+click for a run, Ctrl+A for all) to copy them, make their Discord
+  copies or delete them at once;
 - Settings — clips folder, clip length, language, the save key and more;
 - About — what the program does and does not do.
 

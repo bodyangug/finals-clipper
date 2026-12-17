@@ -675,3 +675,45 @@ def test_the_discord_copy_takes_the_clip_keys_when_asked(
     names = {b["name"] for b in keys["drawing"]["boxes"]}
     assert {"W", "Shift", "LMB", "RMB"} <= names and keys["drawing"]["height_share"] == 0.18
     assert call(port, "GET", "/api/clip/keys?c=../x.mp4")[0] == 404
+
+
+def test_several_clips_go_on_the_clipboard_together(
+    server: tuple[int, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finals_clipper import share
+
+    port, review_dir = server
+    day = review_dir.parent.parent / "clips" / "2026-12-11"
+    day.mkdir(parents=True)
+    for name in ("18-00-14_elim-x1.mp4", "18-05-00_elim-x2.mp4"):
+        (day / name).write_bytes(b"clip bytes")
+        ClipSidecar(
+            clip=name, created_at=datetime(2026, 12, 11, 19),
+            recorded_at=datetime(2026, 12, 11, 18),
+            score=10, counts={ELIM: 1}, source="match.mkv",
+            source_start_s=6, source_end_s=18, planned_start_s=6, events=[],
+        ).save((day / name).with_suffix(".json"))  # fmt: skip
+    made = day.parent / share.DISCORD_FOLDER / "18-00-14_elim-x1.mp4"
+    made.parent.mkdir()
+    made.write_bytes(b"small")
+    copied: list[list[Path]] = []
+    monkeypatch.setattr(share, "copy_files", lambda paths, caption="": copied.append(list(paths)))
+    monkeypatch.setattr(share, "copy_file", lambda path, caption="": copied.append([path]))
+    monkeypatch.setattr(share, "for_discord", lambda src, folder, *, keys=None: made)
+
+    files = ["2026-12-11/18-00-14_elim-x1.mp4", "2026-12-11/18-05-00_elim-x2.mp4"]
+    done = call_json(port, "POST", "/api/clips/copy", {"files": files})
+    assert done == {"copied": 2, "size": 20}
+    assert [p.name for p in copied[-1]] == ["18-00-14_elim-x1.mp4", "18-05-00_elim-x2.mp4"]
+
+    # Discord copies made one by one stay off the clipboard, then go there together.
+    q = "/api/clip/share?c=2026-12-11/18-00-14_elim-x1.mp4&do=discord&clip=0"
+    one = call_json(port, "POST", q, {})
+    assert one["copied"] is False and len(copied) == 1
+    assert call_json(port, "POST", "/api/clips/copy", {"made": [one["path"]]})["copied"] == 1
+    assert copied[-1] == [made]
+
+    assert call(port, "POST", "/api/clips/copy", {"files": ["../x.mp4"]})[0] == 404
+    assert call(port, "POST", "/api/clips/copy", {"made": ["C:/Windows/notepad.exe"]})[0] == 404
+    assert call(port, "POST", "/api/clips/copy", {"files": "x"})[0] == 400
+    assert call(port, "POST", "/api/clips/copy", {})[0] == 400

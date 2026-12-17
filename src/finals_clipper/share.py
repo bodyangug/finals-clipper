@@ -254,7 +254,7 @@ _COPY_SCRIPT = """
 Add-Type -AssemblyName System.Windows.Forms
 $data = New-Object System.Windows.Forms.DataObject
 $files = New-Object System.Collections.Specialized.StringCollection
-[void]$files.Add($env:FC_SHARE_FILE)
+foreach ($one in $env:FC_SHARE_FILES -split "`n") { if ($one) { [void]$files.Add($one) } }
 $data.SetFileDropList($files)
 if ($env:FC_SHARE_TEXT) {
     $data.SetText($env:FC_SHARE_TEXT, [System.Windows.Forms.TextDataFormat]::UnicodeText)
@@ -266,9 +266,18 @@ if ($env:FC_SHARE_TEXT) {
 def copy_file(path: Path, caption: str = "") -> None:
     """The file on the clipboard, as Explorer's Copy does (Ctrl+V attaches it), with
     `caption` as its text."""
+    copy_files([path], caption)
+
+
+def copy_files(paths: Sequence[Path], caption: str = "") -> None:
+    """Several files on the clipboard at once, as Explorer's Copy of a selection does."""
     if sys.platform != "win32":
         raise ShareError("только в Windows")
-    env = dict(os.environ, FC_SHARE_FILE=str(path), FC_SHARE_TEXT=caption)
+    if not paths:
+        raise ShareError("нечего копировать")
+    # A file name cannot hold a line break: one path a line.
+    files = "\n".join(str(p) for p in paths)
+    env = dict(os.environ, FC_SHARE_FILES=files, FC_SHARE_TEXT=caption)
     done = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", _COPY_SCRIPT],
         capture_output=True, check=False, creationflags=NO_WINDOW, env=env,
