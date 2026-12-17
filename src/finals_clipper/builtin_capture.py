@@ -450,9 +450,15 @@ class BuiltinRecorder:
                 log.debug("ffmpeg: %s", line)
 
     def close(self) -> bool:
-        """Stop the capture (the game is gone); True if it ran."""
+        """Stop the capture (the game is gone); True if it ran. Its pieces go too, ~2 MB a
+        second of buffer: what the match needed is saved by now (the clipper saves what
+        waits when the game exits, before the session closes the capture)."""
         with self._lock:
-            return self._close_locked()
+            ran = self._close_locked()
+            if self.folder.is_dir():
+                with self._saving:  # a save still joining pieces finishes first
+                    self._clear_pieces()
+            return ran
 
     def _close_locked(self) -> bool:
         self._stop_keys.set()

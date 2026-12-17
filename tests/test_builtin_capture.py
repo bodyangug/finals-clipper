@@ -380,3 +380,20 @@ def test_a_stopped_capture_says_which_ffmpeg_ended_and_why(
         "захват остановился: запись ffmpeg, код 3; [in#0/gfxcapture] Window closed"
     )
     assert rec.problem() == "[in#0/gfxcapture] Window closed"
+
+
+def test_the_pieces_go_when_the_game_exits_and_the_saves_stay(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    rec, _, procs = make(tmp_path, config)
+    rec.prepare()
+    folder = tmp_path / "buffer"
+    pieces_in(folder, 5)
+    for p in procs:
+        p.code = 1  # the game quit: its window went, ffmpeg ended
+    saved = rec.save_replay()  # the clipper saves what waits, then the session closes
+    (folder / "mine.txt").write_text("the user's", encoding="utf-8")
+    rec.close()
+    assert not list(folder.glob("piece*.ts")) and not (folder / "list.csv").exists()
+    assert saved.exists() and (folder / "mine.txt").exists()
+    rec.close()  # again, or with the folder gone: nothing to do
