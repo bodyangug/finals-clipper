@@ -40,6 +40,14 @@ Finals Clipper
 F8 во время матча сохраняет последние 30 секунд как клип (клавишу можно поменять
 в настройках).
 
+Без OBS (пробно)
+----------------
+Если OBS ставить не хочется, на втором шаге мастера выберите «Встроенная запись, без
+OBS» (или Настройки → Сессия → «Чем захватывать игру»). Тогда клиппер сам снимает окно
+игры средствами Windows и пишет звук только игры. Нужна видеокарта NVIDIA; звук игры —
+с Windows 11. Это новая функция: если клипы дёргаются или без звука, вернитесь на OBS и
+пришлите отчёт о проблеме.
+
 Страница программы
 ------------------
 Правый клик по значку в трее → «Открыть». Там:
@@ -138,6 +146,14 @@ Getting started
 
 F8 during a match saves the last 30 seconds as a clip (the key can be changed in the
 settings).
+
+Without OBS (experimental)
+--------------------------
+If you would rather not install OBS, pick "Built-in recording, no OBS" on the wizard's
+second step (or Settings → Session → "What captures the game"). The clipper then captures
+the game's window itself, through Windows, with the game's sound only. Needs an NVIDIA
+graphics card; the game's sound needs Windows 11. It is new: if clips stutter or have no
+sound, go back to OBS and send a problem report.
 
 The app's page
 --------------

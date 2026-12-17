@@ -56,10 +56,27 @@ through Windows' own capture (Windows.Graphics.Capture: nothing goes into the ga
 encodes it on an NVIDIA GPU (`[builtin]`: HEVC cq 23, 60 fps) into a rolling buffer of
 one-second pieces on disk (`.buffer` in the clips folder), and the game's sound only through
 Windows' process loopback (not Discord, not the microphone). A save joins the last 90 s
-of pieces into one file, and the clips are cut out of it as out of OBS's. The buffer goes
-to the disk a little at a time instead of 1.5 GB at once on each save; the save key
-([obs] save_hotkey) is read by the app while the game is in front. Needs ffmpeg 8+
-(bundled) and Windows 10 2004+ for the sound.
+of pieces into one file (remuxed to MP4, so a clip's picture and sound start together), and
+the clips are cut out of it as out of OBS's. The buffer goes to the disk a little at a time
+instead of 1.5 GB at once on each save; the save key ([obs] save_hotkey) is read by the app
+while the game is in front. Needs ffmpeg 8+ (bundled) and an NVIDIA GPU; the game-only
+sound needs Windows 11 (process loopback), elsewhere the clips are silent. It can be picked
+in the first-start wizard; Settings → "Built-in recording" holds codec, quality, fps and
+sound.
+
+How it is put together (`builtin_capture.py`, `process_audio.py`):
+- Two ffmpeg processes on the same window: the recording (picture kept on the GPU from the
+  capture to NVENC, sound from the app on stdin) and the detector's frames (2 a second,
+  copied to the CPU and scaled). One process for both froze the recording twice a second:
+  the copy to the CPU held the whole filter graph up.
+- The sound is queued between Windows and ffmpeg: ffmpeg reads its stdin in bursts, and
+  Windows keeps only ~200 ms of a capture nobody reads. Gaps (the game quiet or gone) are
+  filled with silence by the clock, so sound and picture stay together.
+- The window is looked up every 3 s: the game's splash window gives way to its own, and a
+  capture with no frame for 6 s starts again (a running match goes on; its saves stay,
+  the pieces start over).
+- Both processes go into a Windows job object: they end with the app however it ends.
+- The recording runs at normal priority, the detector's below normal.
 
 The sections below are the developer's tools: they need developer mode (Settings →
 Developer mode) in the app, or the command line.

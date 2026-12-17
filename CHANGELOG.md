@@ -2,10 +2,17 @@
 
 ## Unreleased
 
-- Built-in capture, no OBS needed (`[session] recorder = "builtin"`, experimental): the
-  game's window captured by ffmpeg (Windows.Graphics.Capture) and encoded on the GPU into a
-  rolling buffer on disk, the game's own sound through Windows' process loopback, the save
-  key read by the app. Clips are cut from it as from OBS's buffer.
+- Built-in recording, no OBS needed (experimental; the first-start wizard offers it, or
+  Settings → Session → "What captures the game"): the game's window captured by ffmpeg
+  (Windows.Graphics.Capture) and encoded on an NVIDIA GPU into a rolling buffer of
+  one-second pieces on disk, the game's own sound through Windows' process loopback
+  (Windows 11), the save key read by the app. A save is joined and remuxed to MP4; clips
+  are cut from it as from OBS's buffer. Settings → "Built-in recording": codec, quality,
+  fps, sound. With it, OBS's settings and set-up are out of the way.
+- Fixed: the key overlay was missing from a match's first clips. Since clips are cut after
+  the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
+- A compressed clip that cannot replace the original because a player has it open is
+  tried again for a few seconds instead of waiting for the next pass.
 
 ## 1.0.0 — 2026-12-16
 
