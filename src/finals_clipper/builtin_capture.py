@@ -24,6 +24,7 @@ import contextlib
 import csv
 import io
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,8 @@ SMALL_FPS = 2  # frames a second for the match HUD detector
 # is looked up this often, and a capture without a frame for STALE_S starts again.
 WINDOW_CHECK_S = 3.0
 STALE_S = 6.0
+# ffmpeg's notes that are no reason for anything (the raw sound's layout, a repeat count).
+NOTE = re.compile(r"Guessed Channel Layout|Last message repeated")
 REPLAY_PREFIX = "Replay"  # the name the live clipper looks for, as OBS's saves
 NO_WINDOW = 0x08000000
 BELOW_NORMAL = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
@@ -298,7 +301,23 @@ class BuiltinRecorder:
 
     def problem(self) -> str | None:
         """What ffmpeg said last, when it stopped or did not start."""
-        return "; ".join(self._errors[-2:]) or self._failure
+        return self._said(2) or self._failure
+
+    def _said(self, last: int) -> str:
+        """ffmpeg's last lines that say something: not its notes on a stream's layout."""
+        lines = [line for line in self._errors if not NOTE.search(line)]
+        return "; ".join(lines[-last:])
+
+    def _stopped(self) -> CaptureError:
+        """Which ffmpeg ended, with its exit code and what it said."""
+        parts = [
+            f"{name} ffmpeg, код {code}"
+            for name, p in (("запись", self.process), ("кадры", self._eyes))
+            if p is not None and (code := p.poll()) is not None
+        ]
+        if said := self._said(2):
+            parts.append(said)
+        return CaptureError("захват остановился: " + ("; ".join(parts) or "—"))
 
     def prepare(self) -> None:
         """Make sure the capture runs; CaptureError if it cannot (no window yet, no GPU)."""
@@ -365,7 +384,7 @@ class BuiltinRecorder:
         if cfg.audio:
             self._audio = self._start_audio(proc, window.pid)
         if not self._wait_for_frame(proc, 8.0):
-            problem = "; ".join(self._errors[-3:]) or "нет кадров"
+            problem = self._said(3) or "нет кадров"
             self._close_locked()
             raise CaptureError(f"захват окна не начался: {problem}")
         self._stop_keys = threading.Event()  # its own: an old watcher never wakes up again
@@ -466,7 +485,7 @@ class BuiltinRecorder:
     def frame(self, width: int) -> np.ndarray | None:
         """The game's latest small frame (BGR); CaptureError if the capture stopped."""
         if not self.alive():
-            raise CaptureError("захват остановился: " + ("; ".join(self._errors[-2:]) or "—"))
+            raise self._stopped()
         self._follow_window()
         frame = self._frame
         if self._clock() - self._frame_at > STALE_S:
@@ -524,7 +543,7 @@ class BuiltinRecorder:
 
     def is_recording(self) -> bool:
         if not self.alive():
-            raise CaptureError("захват остановился: " + ("; ".join(self._errors[-2:]) or "—"))
+            raise self._stopped()
         return self.recording
 
     def stop(self) -> Path | None:

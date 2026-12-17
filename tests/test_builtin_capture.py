@@ -361,3 +361,22 @@ def test_only_a_key_save_is_the_last_replay(tmp_path: Path, config: AppConfig) -
     assert key is not None
     rec.save_replay()  # the clipper's, right after
     assert rec.last_replay() == key
+
+
+def test_a_stopped_capture_says_which_ffmpeg_ended_and_why(
+    tmp_path: Path, config: AppConfig
+) -> None:
+    rec, _, procs = make(tmp_path, config)
+    rec.prepare()
+    rec._errors = [
+        "[in#0/gfxcapture] Window closed",
+        "[aist#0:0/pcm_f32le @ 0000011deff49440] Guessed Channel Layout: stereo",
+    ]
+    procs[0].code = 3
+    with pytest.raises(CaptureError) as stopped:
+        rec.is_recording()
+    # Not the note on the sound's layout: the line that tells, and the exit code.
+    assert str(stopped.value) == (
+        "захват остановился: запись ffmpeg, код 3; [in#0/gfxcapture] Window closed"
+    )
+    assert rec.problem() == "[in#0/gfxcapture] Window closed"
