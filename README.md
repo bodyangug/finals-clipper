@@ -1,10 +1,11 @@
 # Finals Clipper
 
-Passive auto-clipper for The Finals. During a match OBS keeps a replay buffer; the app
-watches the screen for your eliminations, assists and revives and saves each one (chained
-with the ones right after it) as a short clip. Clips are scored, named after what is in
-them, re-encoded smaller between matches and after the game, and shown in a local page where they can
-be watched, renamed and shared to Discord.
+Passive auto-clipper for The Finals. During a match a replay buffer runs (OBS's, or the
+app's own built-in recording, no OBS needed); the app watches the screen for your
+eliminations, assists and revives and saves each one (chained with the ones right after it)
+as a short clip. Clips are scored, named after what is in them, re-encoded smaller between
+matches and after the game, and shown in a local page where they can be watched, renamed,
+shared to Discord, and copied or deleted several at a time.
 
 It never touches the game process: screen capture only, the same way OBS works. Nothing is
 sent anywhere. See [docs/plan.md](docs/plan.md) for the design and how the detector was
@@ -13,8 +14,9 @@ tuned, and [CHANGELOG.md](CHANGELOG.md) for what is in a release.
 ## For players
 
 Download `FinalsClipper-<version>.zip`, unzip it anywhere and run `FinalsClipper.exe`; a
-set-up wizard opens in the browser and sets OBS up. You need Windows 10/11 and OBS Studio 31
-or newer. The player's guide (Russian and English) is
+set-up wizard opens in the browser and sets the recording up. You need Windows 10/11 and
+either OBS Studio 31 or newer, or, for the built-in recording, an NVIDIA graphics card
+(the game's sound with it needs Windows 11). The player's guide (Russian and English) is
 [packaging/README.txt](packaging/README.txt); it ships next to the exe.
 
 ## Building the exe
