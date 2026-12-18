@@ -165,3 +165,19 @@ def test_sound_held_back_never_puts_the_stream_ahead_of_the_clock(
     audio.stop()
     assert fake.released == 40 * 480  # all of it taken from Windows...
     assert max(ahead) <= 0.05  # ...but never let run ahead of the picture
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio (COM)")
+def test_the_stream_starts_at_the_capture_launch_not_at_the_first_sound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeCapture(1)
+    _, sizes = capture(monkeypatch, fake)
+    launched = time.perf_counter() - 0.3  # the picture's time 0, 0.3 s before the sound
+    audio = ProcessAudio(1234, lambda chunk: sizes.append(len(chunk)), start=launched)
+    audio.start()
+    time.sleep(0.05)
+    audio.stop()
+    lead = sizes[0] // BLOCK / RATE
+    assert 0.29 <= lead <= 0.4  # silence for the time before the first packet...
+    assert sizes[1] == 480 * BLOCK  # ...then the packet

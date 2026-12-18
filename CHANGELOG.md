@@ -16,6 +16,11 @@
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is
   tried again for a few seconds instead of waiting for the next pass.
+- The built-in recording's sound is in step with the picture. It lagged ~0.2 s from the
+  capture's start (more under load): ffmpeg counted the picture's time from the window's
+  first frame and the sound's from its first sample. Both now count from the capture's
+  launch; measured on a window that flashes and beeps at once: 180 ms before, 10-17 ms
+  after (the window's own).
 - The built-in recording's sound no longer falls behind the picture. When Windows handed
   the game's sound over late, its time had already been filled with silence, and the late
   sound was kept as well: each time the sound slipped further behind, for the rest of the

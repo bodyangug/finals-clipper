@@ -70,6 +70,10 @@ class GapFiller:
         # Leave a packet's worth behind: the next packet may be on its way.
         return behind - self.rate // 50 if behind > self.gap else 0
 
+    def lead(self, at: float) -> int:
+        """Silent frames to put before a packet whose first sample is from `at`."""
+        return max(0, int((at - self.start) * self.rate) - self.written)
+
     def excess(self, now: float, frames: int) -> int:
         """How many of the `frames` about to be written would put the stream ahead of the
         clock: sound that came after its time was filled with silence. The picture goes by
@@ -136,8 +140,12 @@ class ProcessAudio:
         sink: Callable[[bytes], object],
         *,
         clock: Callable[[], float] = time.perf_counter,
+        start: float | None = None,
     ) -> None:
+        """`start`: the `clock` time of the stream's first sample (the picture's time 0);
+        the sound before the first packet is silence. None: the first packet's."""
         self.pid, self._sink, self._clock = pid, sink, clock
+        self._start = start
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -179,18 +187,24 @@ class ProcessAudio:
             self._ready.set()
             return
         self._ready.set()
-        gaps = GapFiller(self._clock())
+        gaps = GapFiller(self._clock() if self._start is None else self._start)
+        first = self._start is not None
         dropped, reported = 0, self._clock()
         try:
             while not self._stop.is_set():
                 while (frames := capture.GetNextPacketSize()) > 0:
-                    data, frames, flags, _, _ = capture.GetBuffer()
+                    data, frames, flags, _, qpc = capture.GetBuffer()
                     chunk = (
                         silence(frames)
                         if flags & _SILENT or not data
                         else ctypes.string_at(data, frames * BLOCK)
                     )
                     capture.ReleaseBuffer(frames)
+                    if first:  # silence from the start till this packet's first sample
+                        first = False
+                        at = qpc * 1e-7 if qpc and self._clock is time.perf_counter else None
+                        if lead := gaps.lead(self._clock() if at is None else at):
+                            self._write(silence(lead), gaps, lead)
                     if over := gaps.excess(self._clock(), frames):
                         dropped += over
                         chunk, frames = chunk[over * BLOCK :], frames - over

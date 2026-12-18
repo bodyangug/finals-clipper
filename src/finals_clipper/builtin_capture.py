@@ -155,6 +155,30 @@ def small_size(window: tuple[int, int], width: int) -> tuple[int, int]:
     return width, max(2, round(width * h / w / 2) * 2)
 
 
+# The picture's time is the capture's own (QPC) counted from its first frame, the sound's is
+# its length counted from its first sample: two different starts, ~0.2 s apart and more
+# under load, the sound that much behind the picture. Both are put on one clock instead:
+# time since `epoch` (the capture's launch). The picture gets there through the wall clock
+# when its frames reach the filter; the earliest of the first SYNC_FRAMES frames (the one
+# least held up) sets that, and those frames are left out.
+SYNC_FRAMES = 30
+# A frame reaches the filter about this long after the window showed it (measured: a window
+# flashing and beeping at once, its sound ~40 ms ahead of its picture without this).
+FRAME_DELAY_US = 35_000
+
+
+def video_clock(epoch_us: int) -> str:
+    """ffmpeg filters: the picture's time on the clock since `epoch_us` (wall, µs)."""
+    # When the capture's time 0 was, on the wall clock.
+    lag = f"RTCTIME-{FRAME_DELAY_US}-PTS*TB*1000000"
+    return (
+        f"setpts='if(lt(N,{SYNC_FRAMES}),"
+        f"st(0,if(eq(N,0),{lag},min(ld(0),{lag})))*0+PTS,"
+        f"PTS+(ld(0)-{epoch_us})/1000000/TB)',"
+        f"select='gte(n,{SYNC_FRAMES})'"
+    )
+
+
 def capture_args(
     ffmpeg: str,
     hwnd: int,
@@ -165,6 +189,7 @@ def capture_args(
     fps: int,
     keep: int,
     audio: bool,
+    epoch_us: int | None = None,
 ) -> list[str]:
     """ffmpeg: the window's picture (and the sound from stdin) to a rolling set of pieces.
 
@@ -172,7 +197,8 @@ def capture_args(
     same ffmpeg (for the detector's frames) held the whole graph up twice a second, and the
     clips froze for 0.1-0.2 s every half second. The detector has its own ffmpeg (`eyes_args`).
     """
-    graph = f"gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=0[e]"
+    clock = f",{video_clock(epoch_us)}" if epoch_us is not None else ""
+    graph = f"gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor=0{clock}[e]"
     sound = [*FFMPEG_FORMAT, "-i", "pipe:0"] if audio else []
     return [
         ffmpeg, "-hide_banner", "-v", "warning", *([] if audio else ["-nostdin"]),
@@ -352,9 +378,11 @@ class BuiltinRecorder:
         self._hwnd = window.hwnd
         self._frame_at = self._window_checked = self._clock()
         ffmpeg = capture_ffmpeg()
+        # The sound's first sample and the picture's time 0 are both this moment.
+        epoch, epoch_us = time.perf_counter(), time.time_ns() // 1000
         args = capture_args(
-            ffmpeg, window.hwnd, self.folder,
-            codec=cfg.codec, cq=cfg.cq, fps=cfg.fps, keep=keep, audio=cfg.audio,
+            ffmpeg, window.hwnd, self.folder, codec=cfg.codec, cq=cfg.cq, fps=cfg.fps,
+            keep=keep, audio=cfg.audio, epoch_us=epoch_us,
         )  # fmt: skip
         self._errors = []
         self._frame = None
@@ -388,7 +416,7 @@ class BuiltinRecorder:
         threading.Thread(target=self._read_frames, args=(eyes,), daemon=True).start()
         threading.Thread(target=self._read_errors, args=(eyes,), daemon=True).start()
         if cfg.audio:
-            self._audio = self._start_audio(proc, window.pid)
+            self._audio = self._start_audio(proc, window.pid, epoch)
         if not self._wait_for_frame(proc, 8.0):
             problem = self._said(3) or "нет кадров"
             self._close_locked()
@@ -412,17 +440,19 @@ class BuiltinRecorder:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
 
-    def _start_audio(self, proc: subprocess.Popen[bytes], pid: int) -> ProcessAudio | _Silence:
+    def _start_audio(
+        self, proc: subprocess.Popen[bytes], pid: int, epoch: float
+    ) -> ProcessAudio | _Silence:
         assert proc.stdin is not None
         sink = QueuedSink(proc.stdin.write)  # ffmpeg reads it in bursts: never wait on it
         self._sink = sink
-        audio = ProcessAudio(pid, sink)
+        audio = ProcessAudio(pid, sink, start=epoch)
         try:
             audio.start()
             return audio
         except AudioError as exc:  # the clips are made all the same, without the sound
             log.warning("no game sound (%s): silence instead", exc)
-            quiet = _Silence(sink)
+            quiet = _Silence(sink, epoch)
             quiet.start()
             return quiet
 
@@ -691,8 +721,8 @@ class BuiltinRecorder:
 class _Silence:
     """Silence at the sound's pace, when the game's sound cannot be had."""
 
-    def __init__(self, sink: Callable[[bytes], object]) -> None:
-        self._sink = sink
+    def __init__(self, sink: Callable[[bytes], object], start: float) -> None:
+        self._sink, self._start = sink, start  # start: time.perf_counter()
         self._stop = threading.Event()
 
     def start(self) -> None:
@@ -702,7 +732,7 @@ class _Silence:
         self._stop.set()
 
     def _run(self) -> None:
-        start, written = time.perf_counter(), 0
+        start, written = self._start, 0
         try:
             while not self._stop.wait(0.02):
                 if (n := int((time.perf_counter() - start) * RATE) - written) > 0:

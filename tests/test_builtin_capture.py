@@ -10,6 +10,7 @@ import pytest
 
 from finals_clipper import builtin_capture
 from finals_clipper.builtin_capture import (
+    SYNC_FRAMES,
     VK,
     BuiltinRecorder,
     CaptureError,
@@ -64,6 +65,15 @@ def test_capture_args() -> None:
         "ffmpeg", 1, folder, codec="h264_nvenc", cq=20, fps=30, keep=90, audio=False,
     )  # fmt: skip
     assert "-nostdin" in quiet and "0:a" not in quiet and "pipe:0" not in quiet
+    # The picture's time is put on the sound's clock: time since the launch (the epoch).
+    synced = " ".join(
+        capture_args(
+            "ffmpeg", 7, folder, codec="hevc_nvenc", cq=23, fps=60, keep=90, audio=True,
+            epoch_us=1_700_000_000_000_000,
+        )
+    )  # fmt: skip
+    assert "capture_cursor=0,setpts='" in synced and "(ld(0)-1700000000000000)" in synced
+    assert f"select='gte(n,{SYNC_FRAMES})'[e]" in synced
     eyes = " ".join(eyes_args("ffmpeg", 4242, (1280, 720)))
     assert "gfxcapture=hwnd=4242:max_framerate=2:" in eyes
     assert "hwdownload,format=bgra,scale=1280:720" in eyes and eyes.endswith("pipe:1")
@@ -94,6 +104,13 @@ def test_sound_that_comes_after_its_silence_is_dropped() -> None:
     # behind the picture for good. What fits under the clock (and its slack) stays.
     assert gaps.excess(1.0, 300) == 300 - (1000 - 990 + 30)
     assert gaps.excess(5.0, 300) == 0  # long after: nothing is ahead
+
+
+def test_the_sound_starts_with_the_picture() -> None:
+    gaps = GapFiller(10.0, rate=1000)  # the capture's launch: both clocks' time 0
+    assert gaps.lead(10.25) == 250  # the first sound came 0.25 s later: silence before it
+    gaps.add(250)
+    assert gaps.lead(10.25) == 0
 
 
 # --- the recorder, with a stand-in ffmpeg --------------------------------------------------
