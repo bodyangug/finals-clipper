@@ -80,7 +80,7 @@ def test_flicker_within_cooldown_is_swallowed_for_good() -> None:
 def test_none_and_missing_scores_count_as_misses() -> None:
     engine = make_engine()
     assert run(engine, [0.9, None, 0.9, None]) == []
-    engine.reset()
+    engine = make_engine()
     engine.feed(ts(0), {ELIM: 0.9})
     assert engine.feed(ts(FRAME), {}) == []
     assert engine.feed(ts(2 * FRAME), {ELIM: 0.9}) == []
@@ -95,7 +95,6 @@ def test_long_gap_between_frames_breaks_the_streak() -> None:
 
 def test_event_types_are_tracked_independently() -> None:
     engine = make_engine(death=EventRule(threshold=0.7, consecutive_frames=2, cooldown_s=1.0))
-    assert engine.event_types == {ELIM, DEATH}
     engine.feed(ts(0), {ELIM: 0.9, DEATH: 0.1})
     fired = engine.feed(ts(FRAME), {ELIM: 0.9, DEATH: 0.75})
     assert [e.kind for e in fired] == [ELIM]
@@ -106,13 +105,6 @@ def test_event_types_are_tracked_independently() -> None:
 def test_unknown_event_types_are_ignored() -> None:
     engine = make_engine()
     assert engine.feed(ts(0), {EventType.CASHOUT: 1.0}) == []
-
-
-def test_reset_clears_cooldown() -> None:
-    engine = make_engine(cooldown=10)
-    assert len(run(engine, [0.9, 0.9])) == 1
-    engine.reset()
-    assert len(run(engine, [0.9, 0.9], start=1.0)) == 1
 
 
 def test_frames_must_be_in_time_order() -> None:

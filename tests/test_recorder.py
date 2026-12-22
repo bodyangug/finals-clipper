@@ -8,12 +8,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from finals_clipper import builtin_capture
-from finals_clipper.builtin_capture import (
+from finals_clipper import recorder
+from finals_clipper.config import SAVE_HOTKEYS, AppConfig, load_config
+from finals_clipper.game import Window
+from finals_clipper.process_audio import GapFiller
+from finals_clipper.recorder import (
     SYNC_FRAMES,
-    VK,
-    BuiltinRecorder,
     CaptureError,
+    GameRecorder,
     Segment,
     capture_args,
     eyes_args,
@@ -21,9 +23,6 @@ from finals_clipper.builtin_capture import (
     read_segments,
     small_size,
 )
-from finals_clipper.config import AppConfig, SessionConfig, load_config
-from finals_clipper.game import Window
-from finals_clipper.process_audio import GapFiller
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,10 +79,7 @@ def test_capture_args() -> None:
 
 
 def test_save_keys_have_key_codes() -> None:
-    from finals_clipper.config import SAVE_HOTKEYS
-
-    assert set(VK) == set(SAVE_HOTKEYS)
-    assert VK["F8"] == 0x77
+    assert SAVE_HOTKEYS["F8"] == 0x77 and SAVE_HOTKEYS["F12"] == 0x7B
 
 
 def test_silence_is_filled_in_by_the_clock() -> None:
@@ -149,13 +145,13 @@ def window(**kw: Any) -> Window:
 @pytest.fixture
 def config(tmp_path: Path) -> AppConfig:
     config = load_config(ROOT / "src" / "finals_clipper" / "default_config.toml")
-    builtin = config.builtin.model_copy(update={"audio": False, "detector_width": 64})
-    return config.model_copy(update={"builtin": builtin})
+    recording = config.recording.model_copy(update={"audio": False, "detector_width": 64})
+    return config.model_copy(update={"recording": recording})
 
 
 def make(
     tmp_path: Path, config: AppConfig, **kw: Any
-) -> tuple[BuiltinRecorder, list[list[str]], list[FakeProc]]:
+) -> tuple[GameRecorder, list[list[str]], list[FakeProc]]:
     calls: list[list[str]] = []
     procs: list[FakeProc] = []
     frame = np.full((36, 64, 3), 7, np.uint8).tobytes()
@@ -169,7 +165,7 @@ def make(
         dest.write_bytes(src.read_bytes())
 
     kw.setdefault("remux", remux)
-    rec = BuiltinRecorder(
+    rec = GameRecorder(
         config,
         folder=tmp_path / "buffer",
         find_window=kw.pop("find_window", lambda: window()),
@@ -183,7 +179,7 @@ def make(
 
 @pytest.fixture(autouse=True)
 def ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(builtin_capture, "capture_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(recorder, "capture_ffmpeg", lambda: "ffmpeg")
 
 
 def test_the_capture_starts_with_the_game_window_and_gives_frames(
@@ -193,17 +189,18 @@ def test_the_capture_starts_with_the_game_window_and_gives_frames(
     rec.prepare()
     assert len(calls) == 2  # the recording, and the detector's frames
     assert all("gfxcapture=hwnd=4242" in " ".join(c) for c in calls)
-    assert rec.alive() and rec.launcher.running() and rec.launcher.owns()
+    assert rec.alive()
     frame = rec.frame(64)
     assert frame is not None and frame.shape == (36, 64, 3)
     rec.prepare()  # runs already
     assert len(calls) == 2
     rec.start()
     assert rec.recording and rec.is_recording() and rec.started_at is not None
-    assert rec.stop() is None and rec.is_recording() is False
-    assert rec.launcher.close() and all(p.terminated for p in procs) and not rec.alive()
+    rec.stop()
+    assert rec.is_recording() is False
+    assert rec.close() and all(p.terminated for p in procs) and not rec.alive()
     with pytest.raises(CaptureError):
-        rec.frame(64)  # stopped: the session treats it as OBS gone
+        rec.frame(64)  # stopped: the session starts it again
 
 
 def test_no_window_no_capture(tmp_path: Path, config: AppConfig) -> None:
@@ -219,7 +216,7 @@ def test_no_window_no_capture(tmp_path: Path, config: AppConfig) -> None:
 def test_a_save_joins_the_newest_pieces_once_the_current_one_is_done(
     tmp_path: Path, config: AppConfig
 ) -> None:
-    buffer_s = config.builtin.buffer_s
+    buffer_s = config.recording.buffer_s
     folder = tmp_path / "buffer"
     pieces = int(buffer_s) + 5
 
@@ -264,7 +261,7 @@ def test_a_save_fails_when_the_buffer_does_not_move(tmp_path: Path, config: AppC
 
 def test_the_save_key_saves_the_buffer_in_a_match(tmp_path: Path, config: AppConfig) -> None:
     pressed = [False]
-    rec, _, _ = make(tmp_path, config, key_down=lambda vk: vk == VK["F8"] and pressed[0])
+    rec, _, _ = make(tmp_path, config, key_down=lambda vk: vk == SAVE_HOTKEYS["F8"] and pressed[0])
     saves: list[int] = []
     rec._save_by_key = lambda: saves.append(1)  # type: ignore[method-assign]
     rec.prepare()
@@ -281,12 +278,6 @@ def test_the_save_key_saves_the_buffer_in_a_match(tmp_path: Path, config: AppCon
     time.sleep(0.3)  # held: one save
     rec.close()
     assert saves == [1]
-
-
-def test_builtin_needs_live_mode() -> None:
-    with pytest.raises(ValueError, match="builtin"):
-        SessionConfig(recorder="builtin", mode="record")
-    assert SessionConfig(recorder="builtin", mode="live").recorder == "builtin"
 
 
 def test_the_capture_follows_the_game_from_its_splash_to_its_window(

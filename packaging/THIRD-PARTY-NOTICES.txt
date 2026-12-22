@@ -21,7 +21,6 @@ pystray 0.19.5
   https://github.com/moses-palmer/pystray
 
 OpenCV (opencv-python 5.1.0.95)        Apache 2.0    https://github.com/opencv/opencv-python
-websocket-client 1.9.2                 Apache 2.0    https://github.com/websocket-client/websocket-client
 NumPy 2.5.5                            BSD-3-Clause (and bundled parts under 0BSD, MIT,
                                        Zlib, CC0-1.0)  https://numpy.org
 psutil 7.2.2                           BSD-3-Clause  https://github.com/giampaolo/psutil
@@ -43,5 +42,4 @@ The program is packaged with PyInstaller (GPL v2 with the bootloader exception, 
 allows distributing the built program under any licence). https://pyinstaller.org
 
 The Finals is a trademark of Embark Studios. Finals Clipper is not made, endorsed or
-supported by Embark Studios. OBS Studio is installed separately by the user and is not
-part of this package.
+supported by Embark Studios.

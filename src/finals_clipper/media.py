@@ -1,18 +1,15 @@
-"""Thin wrappers around ffmpeg / ffprobe: probing, reading ROI frames, cutting segments.
+"""Thin wrappers around ffmpeg / ffprobe: probing and cutting without re-encoding.
 
-ffmpeg does the heavy lifting (decoding, cropping, colour conversion, cutting), so Python
-only ever sees the small ROI in grayscale. All commands are built as argument lists
-(never through a shell), so paths with spaces or quotes are safe.
+All commands are built as argument lists (never through a shell), so paths with spaces or
+quotes are safe.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -22,10 +19,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Sequence
 
 GrayFrame = NDArray[np.uint8]
-BgrImage = NDArray[np.uint8]
 
 
 class MediaError(Exception):
@@ -44,7 +40,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
 # ffmpeg/ffprobe that runs longer than this hangs (a network drive, a GPU driver): it is
-# stopped and fails, so one stuck run does not hold up every recording and clip after it.
+# stopped and fails, so one stuck run does not hold up every clip after it.
 TOOL_TIMEOUT_S = 1800.0
 
 
@@ -147,9 +143,6 @@ class VideoInfo:
     duration_s: float
     fps: float
     codec: str
-    # No duration in the header: the recording was cut off mid-write (OBS killed). Players
-    # cannot seek in such a file until it is remuxed.
-    cut_off: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,26 +166,9 @@ class PixelRegion:
         if self.left < 0 or self.top < 0 or self.width <= 0 or self.height <= 0:
             raise ValueError(f"invalid pixel region {self}")
 
-    def even(self) -> PixelRegion:
-        """The smallest region with even edges that contains this one.
 
-        ffmpeg's crop filter silently rounds sizes (and, depending on how the decoder was
-        set up, offsets) down to the chroma grid of 4:2:0 video. A crop that is already on
-        that grid comes out exactly as asked.
-        """
-        return PixelRegion(
-            self.left & ~1, self.top & ~1, (self.right + 1) & ~1, (self.bottom + 1) & ~1
-        )
-
-
-def probe(
-    path: Path, *, ffprobe: str | None = None, run: Runner = _run, measure_cut_off: bool = True
-) -> VideoInfo:
-    """Size, length, frame rate and codec of the first video stream.
-
-    A cut-off recording has no length in its header; with `measure_cut_off` it is read
-    from the last frame (~10 s per 10 GB), otherwise it is reported as 0.
-    """
+def probe(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> VideoInfo:
+    """Size, length, frame rate and codec of the first video stream."""
     exe = ffprobe or find_tool("ffprobe")
     args = [
         exe, "-v", "error", "-select_streams", "v:0",
@@ -209,247 +185,10 @@ def probe(
         width, height = int(stream["width"]), int(stream["height"])
         fps = float(rate) if rate > 0 else 0.0
         codec = str(stream["codec_name"])
+        duration = float(data["format"]["duration"])
     except (KeyError, IndexError, ValueError, ZeroDivisionError) as exc:
         raise MediaError(f"{path} has no readable video stream") from exc
-    duration = data.get("format", {}).get("duration")
-    if duration not in (None, "N/A"):
-        return VideoInfo(width, height, float(duration), fps, codec)
-    # A recording cut off mid-write (OBS killed or crashed) has no duration in its header;
-    # mkv keeps everything up to that moment readable.
-    measured = last_frame_time(path, ffprobe=exe, run=run) if measure_cut_off else 0.0
-    return VideoInfo(width, height, measured, fps, codec, cut_off=True)
-
-
-def last_frame_time(path: Path, *, ffprobe: str | None = None, run: Runner = _run) -> float:
-    """Time of the last video packet, read packet by packet (no decoding: ~10 s per 10 GB)."""
-    exe = ffprobe or find_tool("ffprobe")
-    args = [
-        exe, "-v", "quiet", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path),
-    ]  # fmt: skip
-    result = run(args, capture_output=True, check=False)
-    times = []
-    for line in result.stdout.decode("ascii", "replace").split():
-        with contextlib.suppress(ValueError):
-            times.append(float(line.strip(",")))
-    if not times:
-        raise MediaError(f"{path} has no readable video frames: {_stderr(result)}")
-    return max(times)
-
-
-# NVIDIA's own decoders by codec. `-hwaccel cuda` refuses OBS's 1440p H.264 recordings
-# (cuvidCreateDecoder: invalid argument) and ffmpeg then quietly decodes on the CPU;
-# h264_cuvid decodes them, and crops on the GPU, so only the ROI is copied back.
-CUVID_DECODERS = {
-    "h264": "h264_cuvid",
-    "hevc": "hevc_cuvid",
-    "av1": "av1_cuvid",
-    "vp9": "vp9_cuvid",
-}
-_gpu_checked: dict[tuple[str, str], bool] = {}
-
-
-def gpu_decoder(
-    path: Path, info: VideoInfo | None, *, ffmpeg: str, run: Runner = _run
-) -> str | None:
-    """The NVIDIA decoder for this recording, if one decodes its first frame."""
-    decoder = CUVID_DECODERS.get(info.codec) if info is not None else None
-    if decoder is None:
-        return None
-    key = (ffmpeg, str(path))
-    if key not in _gpu_checked:
-        args = [ffmpeg, "-v", "error", "-nostdin", "-c:v", decoder, "-i", str(path)]
-        args += ["-an", "-frames:v", "1", "-f", "null", "-"]
-        try:
-            _gpu_checked[key] = run(args, capture_output=True, check=False).returncode == 0
-        except OSError:
-            _gpu_checked[key] = False
-    return decoder if _gpu_checked[key] else None
-
-
-def read_roi_frames(
-    path: Path,
-    region: PixelRegion,
-    *,
-    fps: float = 30.0,
-    hwaccel: str | None = None,
-    info: VideoInfo | None = None,
-    ffmpeg: str | None = None,
-    run: Runner = _run,
-) -> Iterator[tuple[float, GrayFrame]]:
-    """Yield `(seconds, gray ROI frame)` at a constant `fps`.
-
-    ffmpeg decodes, crops to the region, resamples to `fps` and converts to 8-bit gray, so
-    only `width * height` bytes per frame cross the pipe. With `hwaccel="cuda"` and the
-    video's `info`, NVIDIA's decoder for the codec decodes and crops on the GPU when it can
-    (else `-hwaccel cuda` is passed as given). Closing the generator early stops ffmpeg.
-    """
-    if fps <= 0:
-        raise ValueError("fps must be positive")
-    exe = ffmpeg or find_tool("ffmpeg")
-    # Crop on the chroma grid and cut the requested region out in numpy: an odd crop gets
-    # rounded by ffmpeg, and a frame size that differs from what we read shears every frame.
-    outer = region.even()
-    dx, dy = region.left - outer.left, region.top - outer.top
-    crop = f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1,"
-    args = [exe, "-v", "error", "-nostdin"]
-    fits = info is not None and outer.right <= info.width and outer.bottom <= info.height
-    decoder = gpu_decoder(path, info, ffmpeg=exe, run=run) if hwaccel == "cuda" and fits else None
-    if decoder is not None and info is not None:
-        below, right = info.height - outer.bottom, info.width - outer.right
-        args += ["-c:v", decoder, "-crop", f"{outer.top}x{below}x{outer.left}x{right}"]
-        crop = ""
-    elif hwaccel and hwaccel != "cuda":
-        # "cuda" with no NVIDIA decoder for this file (another GPU, no GPU): the CPU decodes;
-        # passing -hwaccel cuda there would fail where no CUDA device exists.
-        args += ["-hwaccel", hwaccel]
-    args += [
-        "-i", str(path), "-an", "-sn", "-dn",
-        "-vf", f"{crop}fps={fps},format=gray",
-        "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
-    ]  # fmt: skip
-
-    frame_bytes = outer.width * outer.height
-    # stderr goes to a temp file, not a pipe: a damaged recording can make ffmpeg print an
-    # error per frame, and a full stderr pipe would block it while we wait on stdout.
-    with tempfile.TemporaryFile() as err_file:
-        proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=err_file, creationflags=NO_WINDOW
-        )
-        assert proc.stdout is not None
-        finished = False
-        leftover = 0
-        try:
-            index = 0
-            while True:
-                chunk = proc.stdout.read(frame_bytes)
-                if len(chunk) < frame_bytes:
-                    leftover = len(chunk)
-                    break
-                full = np.frombuffer(chunk, dtype=np.uint8).reshape(outer.height, outer.width)
-                yield index / fps, full[dy : dy + region.height, dx : dx + region.width]
-                index += 1
-            finished = True
-        finally:
-            if not finished:
-                proc.kill()
-            proc.stdout.close()
-            code = proc.wait()
-        if code != 0:
-            err_file.seek(0)
-            lines = err_file.read().decode("utf-8", "replace").strip().splitlines()
-            detail = lines[-1] if lines else f"exit code {code}"
-            raise MediaError(f"ffmpeg failed reading {path}: {detail}")
-        if leftover:
-            raise MediaError(
-                f"ffmpeg output for {path} does not split into {outer.width}x{outer.height} "
-                f"frames ({leftover} bytes left over): frame size mismatch"
-            )
-
-
-def extract_frame(
-    path: Path, at_s: float, *, ffmpeg: str | None = None, run: Runner = _run
-) -> BgrImage:
-    """Decode one full-resolution frame at `at_s` seconds as a BGR image."""
-    import cv2  # local import: only calibration needs it here
-
-    exe = ffmpeg or find_tool("ffmpeg")
-    args = [
-        exe, "-v", "error", "-nostdin", "-ss", f"{at_s:.3f}", "-i", str(path),
-        "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
-    ]  # fmt: skip
-    result = run(args, capture_output=True, check=False)
-    if result.returncode != 0 or not result.stdout:
-        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
-    image = cv2.imdecode(np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if image is None:
-        raise MediaError(f"ffmpeg returned an unreadable frame from {path}")
-    return np.asarray(image, dtype=np.uint8)
-
-
-def read_region_at(
-    path: Path,
-    at_s: float,
-    region: PixelRegion,
-    *,
-    ffmpeg: str | None = None,
-    run: Runner = _run,
-) -> BgrImage:
-    """One frame at `at_s` seconds, cropped to `region`, as BGR.
-
-    Cheaper than `extract_frame` when only a small part is needed: no PNG round trip.
-    """
-    exe = ffmpeg or find_tool("ffmpeg")
-    outer = region.even()
-    dx, dy = region.left - outer.left, region.top - outer.top
-    args = [
-        exe, "-v", "error", "-nostdin", "-ss", f"{max(0.0, at_s):.3f}", "-i", str(path),
-        "-an", "-sn", "-dn", "-frames:v", "1",
-        "-vf", f"crop={outer.width}:{outer.height}:{outer.left}:{outer.top}:exact=1",
-        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
-    ]  # fmt: skip
-    result = run(args, capture_output=True, check=False)
-    size = outer.width * outer.height * 3
-    if result.returncode != 0 or len(result.stdout) < size:
-        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
-    full = np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(outer.height, outer.width, 3)
-    return np.ascontiguousarray(full[dy : dy + region.height, dx : dx + region.width])
-
-
-def render_thumbnail(
-    path: Path,
-    at_s: float,
-    dest: Path,
-    *,
-    width: int = 480,
-    ffmpeg: str | None = None,
-    run: Runner = _run,
-) -> None:
-    """A small JPEG of the frame at `at_s` seconds."""
-    exe = ffmpeg or find_tool("ffmpeg")
-    args = [
-        exe, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, at_s):.3f}", "-i", str(path),
-        "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(dest),
-    ]  # fmt: skip
-    result = run(args, capture_output=True, check=False)
-    if result.returncode != 0 or not dest.is_file():
-        dest.unlink(missing_ok=True)
-        raise MediaError(f"could not read a frame at {at_s:.1f} s from {path}: {_stderr(result)}")
-
-
-def remux(
-    src: Path,
-    dest: Path,
-    *,
-    duration_s: float = 0.0,
-    progress: Callable[[float], None] | None = None,
-    ffmpeg: str | None = None,
-) -> None:
-    """Copy every stream into a new file without re-encoding (writes a fresh index).
-
-    `progress` gets the seconds written so far (with `duration_s` known, the caller can
-    show a share). Raises MediaError and removes `dest` if ffmpeg fails.
-    """
-    exe = ffmpeg or find_tool("ffmpeg")
-    args = [
-        exe, "-v", "error", "-nostdin", "-y", "-i", str(src),
-        "-map", "0", "-c", "copy", "-progress", "pipe:1", "-nostats", str(dest),
-    ]  # fmt: skip
-    with tempfile.TemporaryFile() as err_file:
-        proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=err_file, creationflags=NO_WINDOW
-        )
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            key, _, value = raw.decode("ascii", "replace").strip().partition("=")
-            if key == "out_time_us" and progress is not None and value.isdigit():
-                progress(min(int(value) / 1e6, duration_s or float("inf")))
-        code = proc.wait()
-        if code != 0:
-            err_file.seek(0)
-            lines = err_file.read().decode("utf-8", "replace").strip().splitlines()
-            dest.unlink(missing_ok=True)
-            raise MediaError(f"ffmpeg could not remux {src}: {lines[-1] if lines else code}")
+    return VideoInfo(width, height, duration, fps, codec)
 
 
 def copy_cut_args(
@@ -536,51 +275,6 @@ def keyframe_before(
         if lo == 0.0:
             break
     return None
-
-
-def preview_args(
-    ffmpeg: str, src: Path, dest: Path, start_s: float, end_s: float, encoder: str
-) -> list[str]:
-    """Frame-accurate, browser-friendly re-encode (H.264 + AAC, at most 720p).
-
-    Used for review segments: time 0 of the segment is exactly `start_s`, which the review
-    page relies on to turn a playback position back into a time in the source video.
-    """
-    _check_span(start_s, end_s)
-    quality = ["-cq", "28", "-preset", "p4"] if encoder == "h264_nvenc" else ["-crf", "26"]
-    return [
-        ffmpeg, "-v", "error", "-nostdin", "-y",
-        "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{end_s - start_s:.3f}",
-        "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", "scale=-2:'min(720,ih)',format=yuv420p",
-        "-c:v", encoder, *quality, "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart", str(dest),
-    ]  # fmt: skip
-
-
-def render_preview(
-    src: Path,
-    dest: Path,
-    start_s: float,
-    end_s: float,
-    *,
-    ffmpeg: str | None = None,
-    encoders: Sequence[str] = ("h264_nvenc", "libx264"),
-    run: Runner = _run,
-) -> str:
-    """Render a review segment, trying GPU encoding first. Returns the encoder used."""
-    exe = ffmpeg or find_tool("ffmpeg")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    errors: list[str] = []
-    for encoder in encoders:
-        result = run(
-            preview_args(exe, src, dest, start_s, end_s, encoder), capture_output=True, check=False
-        )
-        if result.returncode == 0:
-            return encoder
-        errors.append(f"{encoder}: {_stderr(result)}")
-        dest.unlink(missing_ok=True)
-    raise MediaError(f"could not render {dest.name}: " + "; ".join(errors))
 
 
 def _check_span(start_s: float, end_s: float) -> None:

@@ -16,6 +16,8 @@
   const NUMBER = "(-?\\d+(?:[.,]\\d+)?)";  // what {n} matches: "{n} клипов" means a count
   const PATH = /[A-Za-z]:[\\/]|\\/;  // a path inside a message stays as it is
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // A text the page's HTML wraps over lines is one line in the dictionary.
+  const oneLine = (s) => s.replace(/\s*\n\s*/g, " ");
   const exact = new Map();
   const patterns = [];
   for (const [key, value] of Object.entries(dict)) {
@@ -44,7 +46,8 @@
   function tr(text, depth = 0) {
     if (typeof text !== "string" || depth > 3 || !CYR.test(text)) return text;
     const s = text.trim();
-    if (exact.has(s)) return text.replace(s, exact.get(s));
+    const known = exact.get(s) ?? exact.get(oneLine(s));
+    if (known !== undefined) return text.replace(s, () => known);
     for (const p of patterns) {
       const m = p.re.exec(s);
       if (m) {

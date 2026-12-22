@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from html.parser import HTMLParser
 from importlib import resources
 from typing import TYPE_CHECKING
 
@@ -75,3 +76,39 @@ def test_the_dictionaries_are_sound() -> None:
             assert seen.get(key, value) == value, f"{key!r}: two translations"
             seen[key] = value
     assert seen
+
+
+class PageTexts(HTMLParser):
+    """The Russian texts and tooltips written in a page's HTML, each on one line."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: set[str] = set()
+        self._code = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._code = tag in ("script", "style")
+        for name, value in attrs:
+            if name in ("title", "placeholder", "aria-label", "data-menu"):
+                self.handle_data(value or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        self._code = False
+
+    def handle_data(self, data: str) -> None:
+        if not self._code and i18n.CYRILLIC.search(data):
+            self.found.add(re.sub(r"\s*\n\s*", " ", data.strip()))
+
+
+def test_every_text_of_the_pages_is_translated() -> None:
+    known = i18n.catalog("en")
+    pages = [p for p in resources.files("finals_clipper.ui").iterdir() if p.name.endswith(".html")]
+    assert len(pages) == 5
+    missing = {}
+    for page in pages:
+        texts = PageTexts()
+        texts.feed(page.read_text(encoding="utf-8"))
+        assert texts.found, page.name
+        if gone := texts.found - known.keys():
+            missing[page.name] = sorted(gone)
+    assert missing == {}

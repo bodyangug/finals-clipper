@@ -37,7 +37,7 @@ class MatchHud:
             raise ValueError("the match HUD template has no edges")
         self.edges = edges
         self.threshold = threshold
-        self.frame_width = frame_width  # how wide a frame to ask OBS for
+        self.frame_width = frame_width  # how wide a frame to ask the recorder for
 
     @classmethod
     def from_file(cls, path: Path, threshold: float) -> MatchHud:

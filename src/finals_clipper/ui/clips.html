@@ -157,7 +157,6 @@
         <button class="btn icon" id="prev" title="Предыдущий клип" aria-label="Предыдущий клип"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg></button>
         <button class="btn icon" id="next" title="Следующий клип" aria-label="Следующий клип"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
         <span class="spacer"></span>
-        <a class="btn small outline" id="p-source" title="Открыть запись, из которой нарезан клип">В записи</a>
       </div>
       <div class="buttons" style="margin-top:0">
         <button class="btn small primary" id="discord" title="Копия до 10 МБ в папке Discord, сразу в буфере обмена: Ctrl+V в Discord прикрепит её"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M3 12.5h10"/></svg>Для Discord</button>
@@ -260,7 +259,7 @@ function toast(msg, kind = "error") {
 }
 const clipUrl = (c) => `/clipfile?c=${encodeURIComponent(c.file)}`;
 const firstEvent = (c) => (c.events.length ? c.events[0].t : c.duration_s / 2);
-const haystack = (c) => [title(c), when(c.recorded_at), c.recorded_at, c.file, c.source].join(" ").toLowerCase();
+const haystack = (c) => [title(c), when(c.recorded_at), c.recorded_at, c.file].join(" ").toLowerCase();
 
 let all = [], shown = [], filter = "all", sort = "best", query = "", current = -1, first = true;
 const picked = new Set();  // the picked clips, by file: kept through filters and refreshes
@@ -349,7 +348,6 @@ function open(i, play = true, scroll = true) {
   $("p-tags").innerHTML = ORDER.filter((x) => c.counts[x])
     .map((x) => `<span class="tag ${x}">${countText(c, x)}</span>`).join("");
   $("p-rows").innerHTML = `
-    <dt>Запись</dt><dd class="mono">${esc(c.source)}, с ${fmt(c.source_start_s)}</dd>
     <dt>Файл</dt><dd class="mono">${esc(c.file)}</dd>
     <dt>Размер</dt><dd class="mono">${size(c.size)}</dd>`;
   // Event times are from the clip's start: a mark at each, along the clip's length.
@@ -364,11 +362,6 @@ function open(i, play = true, scroll = true) {
   $("p-fill").style.width = "0";
   $("keys-opt").hidden = !c.keys;  // the clip has its keys: shown over it, put on the copy
   loadKeys(c);
-  const src = $("p-source");
-  if (c.source_key) {
-    src.href = `/rec?r=${encodeURIComponent(c.source_key)}&t=${(c.source_start_s + firstEvent(c)).toFixed(1)}`;
-    src.hidden = false;
-  } else src.hidden = true;
   $("prev").disabled = i === 0;
   $("next").disabled = i === shown.length - 1;
   document.querySelectorAll(".card.sel").forEach((el) => el.classList.remove("sel"));

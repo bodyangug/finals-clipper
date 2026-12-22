@@ -23,7 +23,7 @@ class EventType(StrEnum):
     DEATH = "death"
     ROUND_WIN = "round_win"
     CASHOUT = "cashout"
-    MANUAL = "manual"  # the player saved the moment with the hotkey (OBS's "save replay")
+    MANUAL = "manual"  # the player saved the moment with the hotkey
 
     @property
     def label(self) -> str:

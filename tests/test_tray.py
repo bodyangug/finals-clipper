@@ -30,8 +30,7 @@ def payload(session: tuple[str, str], game: tuple[str, str] = ("off", "не за
         (("ok", "ждёт игру"), ("off", "не запущена"), "idle"),
         (("ok", "ждёт матч"), ("ok", "запущена, 2560×1440"), "game"),
         (("ok", "матч идёт, буфер включён; клипов: 2"), ("ok", "запущена"), "clipping"),
-        (("ok", "пишет матч 12:01"), ("ok", "запущена"), "clipping"),
-        (("warn", "OBS не готов"), ("ok", "запущена"), "attention"),
+        (("warn", "захват не готов"), ("ok", "запущена"), "attention"),
     ],
 )
 def test_the_icon_follows_the_session(
@@ -82,8 +81,8 @@ def test_a_second_app_opens_the_first_ones_page(tmp_path: Path, monkeypatch: Any
     first.write("http://127.0.0.1:5000")
     opened: list[str] = []
     monkeypatch.setattr("webbrowser.open", opened.append)
-    assert cli.run_app(tmp_path / "config.toml", config, dirs=[], open_path="/records") == 1
-    assert opened == ["http://127.0.0.1:5000/records"]
+    assert cli.run_app(tmp_path / "config.toml", config, open_path="/clips") == 1
+    assert opened == ["http://127.0.0.1:5000/clips"]
     first.release()
 
 

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import tomllib
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -34,6 +33,17 @@ FILENAME_FIELDS: dict[str, str] = {
     "score": "45",
 }
 
+# Keys the save hotkey may be, and their Windows virtual-key codes.
+SAVE_HOTKEYS: dict[str, int] = {
+    **{f"F{n}": 0x6F + n for n in range(5, 13)},
+    "Insert": 0x2D,
+    "Home": 0x24,
+    "PageUp": 0x21,
+    "Pause": 0x13,
+    "Num*": 0x6A,
+    "Num+": 0x6B,
+}
+
 _EPS = 1e-9
 
 
@@ -51,7 +61,6 @@ class GameConfig(_Model):
     process_names: tuple[str, ...] = Field(
         default=("Discovery-d.exe", "Discovery.exe"), min_length=1
     )
-    require_foreground: bool = True
 
 
 class Roi(_Model):
@@ -82,8 +91,8 @@ class Roi(_Model):
 class CaptureConfig(_Model):
     fps: Annotated[int, Field(ge=1, le=240)] = 30
     roi: dict[EventType, Roi] = Field(default_factory=dict)
-    # Screen size the templates were cut at. Templates are in pixels: on another frame size
-    # (a 1080p recording of a 1440p game) they are scaled by the height ratio.
+    # Screen size the templates were cut at. Templates are in pixels: on another screen size
+    # they are scaled by the height ratio.
     template_resolution: tuple[Annotated[int, Field(gt=0)], Annotated[int, Field(gt=0)]] | None = (
         None
     )
@@ -98,10 +107,10 @@ class DetectionConfig(_Model):
         default_factory=lambda: [1.0], min_length=1
     )
     threshold: Fraction = 0.82
+    # Scores below this need no precise look: the coarse search stops there.
     uncertain_low: Fraction = 0.70
     consecutive_frames: Annotated[int, Field(ge=1)] = 2
     cooldown_s: Annotated[float, Field(ge=0.0)] = 1.2
-    ocr_keywords: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _uncertain_below_threshold(self) -> Self:
@@ -123,7 +132,7 @@ class ClipWindow(_Model):
 
 
 class ClipEncode(_Model):
-    """Re-encoding cut clips (out of matches): a stream copy keeps OBS's bitrate."""
+    """Re-encoding clips once the game is closed, to lay the held keys on them."""
 
     # "copy": clips stay as cut. "auto": the best encoder this machine's GPU has (encode.py).
     # Else that encoder: NVIDIA (nvenc), AMD (amf) or Intel (qsv).
@@ -136,9 +145,6 @@ class ClipEncode(_Model):
     cq: int = Field(34, ge=1, le=51)
     preset: Literal["p1", "p2", "p3", "p4", "p5", "p6", "p7"] = "p6"  # p7: slowest, best
     keyframe_s: Seconds = 2.0  # keyframe interval: seeking in a player
-    # Re-encode between matches too (in the game's menus; a match start stops it after the
-    # clip at hand), not only once the game is closed. Needs the match HUD (match_only).
-    between_matches: bool = True
 
     @property
     def label(self) -> str:
@@ -151,16 +157,19 @@ class ClipConfig(_Model):
     post_roll_s: Seconds = 4.0
     # Per event type, overriding pre_roll_s / post_roll_s above.
     window: dict[EventType, ClipWindow] = Field(default_factory=dict)
-    max_extension_s: Seconds = 10.0  # scans: a moment to review groups events this close
-    # Live mode: a clip chains events (merge_gap_s) up to this long after its first, so that
-    # pre roll + this + post roll fits OBS's replay buffer (90 s).
+    # An event less than merge_gap_s after the clip's previous one joins the clip, so a chain
+    # of kills 10 s and then 14 s apart is one clip...
+    merge_gap_s: Seconds = 15.0
+    # ...but only this long after its first event, so that pre roll + this + post roll fits
+    # the recording buffer ([recording] buffer_s).
     live_chain_s: Seconds = 40.0
-    # Live mode: a clip saved with the hotkey keeps this much video before the key press.
+    # The key that saves the last hotkey_s seconds as a clip; "none": no key.
+    save_hotkey: str = "F8"
     hotkey_s: Annotated[float, Field(gt=0.0, le=85.0)] = 30.0
     # Text put on the clipboard next to a shared clip's file (Discord pastes it with the
     # message); "" for none.
     share_caption: str = "Клип сделан с помощью Finals Clipper"  # noqa: RUF001
-    # Live mode: note the game keys and mouse buttons held during a match (only while the
+    # Note the game keys and mouse buttons held during a match (only while the
     # game is in front), for the key overlay over a clip in the player and on its copies.
     keys: bool = False
     # ...and lay the overlay on the clip file itself when it is compressed after the game.
@@ -174,12 +183,21 @@ class ClipConfig(_Model):
         """Where the encode lays the key overlay on a clip; None: it does not."""
         return self.keys_position if self.keys and self.keys_on_clip else None
 
-    # Cutting a recording: an event less than merge_gap_s after the clip's previous event joins
-    # the clip, so a chain of kills 10 s and then 14 s apart is one clip.
-    merge_gap_s: Seconds = 15.0
     output_dir: Path
-    # Without extension: the clip keeps the extension of the file OBS wrote (.mp4, .mkv, ...).
+    # Without extension: .mp4 (.mkv if the codec does not fit mp4).
     filename: str = "{time}_{event}-x{count}"
+
+    @property
+    def save_key(self) -> str | None:
+        """The save hotkey's name ("F8"), None when there is none."""
+        return None if self.save_hotkey == "none" else self.save_hotkey
+
+    @field_validator("save_hotkey")
+    @classmethod
+    def _known_key(cls, value: str) -> str:
+        if value not in ("none", *SAVE_HOTKEYS):
+            raise ValueError(f"unknown key {value!r}; none or one of: {', '.join(SAVE_HOTKEYS)}")
+        return value
 
     @model_validator(mode="after")
     def _valid_filename_template(self) -> Self:
@@ -220,53 +238,6 @@ class ScoringConfig(_Model):
     keep_max_gb: Annotated[float, Field(ge=0.0)] = 0.0
 
 
-class ObsProcessConfig(_Model):
-    manage: bool = True
-    exe: Path = Path("C:/Program Files/obs-studio/bin/64bit/obs64.exe")
-    profile: str = "FinalsClipper"
-    collection: str = "FinalsClipper"
-    startup_timeout_s: Annotated[float, Field(gt=0.0)] = 30.0
-    close_delay_s: Annotated[float, Field(ge=0.0)] = 60.0
-
-
-# Keys the save hotkey may be (OBS's key names); "" binds none.
-SAVE_HOTKEYS: dict[str, str] = {
-    **{f"F{n}": f"OBS_KEY_F{n}" for n in range(5, 13)},
-    "Insert": "OBS_KEY_INSERT",
-    "Home": "OBS_KEY_HOME",
-    "PageUp": "OBS_KEY_PAGEUP",
-    "Pause": "OBS_KEY_PAUSE",
-    "Num*": "OBS_KEY_NUMASTERISK",
-    "Num+": "OBS_KEY_NUMPLUS",
-}
-
-
-class ObsConfig(_Model):
-    host: str = "localhost"
-    port: Annotated[int, Field(ge=1, le=65535)] = 4455
-    password_env: str = "OBS_WS_PASSWORD"
-    # The key OBS saves its replay buffer with ("Настроить OBS" binds it); live mode cuts the
-    # last clip.hotkey_s of each such save into a clip. "none": no key.
-    save_hotkey: str = "F8"
-    process: ObsProcessConfig = Field(default_factory=ObsProcessConfig)
-
-    def password(self) -> str | None:
-        """Read the WebSocket password from the environment; it is never stored in the file."""
-        return os.environ.get(self.password_env) or None
-
-    @property
-    def save_key(self) -> str | None:
-        """The save hotkey's name ("F8"), None when there is none."""
-        return self.save_hotkey if self.save_hotkey in SAVE_HOTKEYS else None
-
-    @field_validator("save_hotkey")
-    @classmethod
-    def _known_key(cls, value: str) -> str:
-        if value not in ("none", *SAVE_HOTKEYS):
-            raise ValueError(f"unknown key {value!r}; none or one of: {', '.join(SAVE_HOTKEYS)}")
-        return value
-
-
 def _default_row_templates() -> dict[EventType, Path]:
     return {
         EventType.ELIMINATION: Path("templates/row_elimination.png"),
@@ -301,75 +272,31 @@ class PlayerStateConfig(_Model):
     own_row_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.65
 
 
-class ReviewConfig(_Model):
-    """The recordings dashboard (`finals-clipper review`)."""
-
-    # Folders whose video files the dashboard lists (not their subfolders).
-    recordings_dirs: list[Path] = Field(default_factory=list)
-    # Frames scored per second when a recording is scanned for review. The streak lengths in
-    # [detection] count frames at capture.fps, so keep this equal to it.
-    fps: Annotated[float, Field(gt=0, le=240)] = 30.0
-    hwaccel: str | None = None  # ffmpeg hardware decoding for scans, e.g. "cuda"
-    # Frames template-matched at once while scanning (also when a session recording is
-    # processed). Matching, not decoding, is the slow part: one thread does ~1.4x real time.
-    scan_threads: Annotated[int, Field(ge=1, le=64)] = 8
-    # Preview frames of the recordings (small JPEGs, made once per recording).
-    cache_dir: Path = Path(".cache")
-
-
 class SessionConfig(_Model):
-    """Session mode: OBS records the whole game session, clips are cut from it afterwards.
-
-    Runs inside the app (`finals-clipper ui`) or on its own (`finals-clipper session`).
-    """
+    """The session: the app waits for the game, keeps the recording buffer during a match and
+    saves clips from it. Runs inside the app or on its own (`finals-clipper session`)."""
 
     enabled: bool = False
-    start_after_s: Seconds = 3.0  # the game must be seen this long before recording starts
+    start_after_s: Seconds = 3.0  # the game must be seen this long before the capture starts
     stop_after_s: Seconds = 15.0  # and gone this long before it stops (launcher hand-off)
-    process: bool = True  # cut clips from the recording once the game has exited
-    # Cut a match's clips while the game still runs (the next match). Off: the scan takes
-    # the GPU and 8 cores, so it waits until the game has exited.
-    process_during_game: bool = False
-    # Delete the session recording after its clips are cut. Off while recordings are still
-    # being reviewed: they are the labelled dataset.
-    delete_source: bool = False
-    min_free_gb: Annotated[float, Field(ge=0.0)] = 20.0  # warn below this on the record drive
+    min_free_gb: Annotated[float, Field(ge=0.0)] = 20.0  # warn below this on the clips' drive
     log_file: Path = Path("logs/session.log")
-    # Record matches only, not the menus: OBS runs from game start, looks at the game every
-    # couple of seconds and records while the match HUD is on screen, or the death bar once
-    # recording. A match starts once the HUD has been seen for match_start_s and ends once
-    # neither has been seen for match_end_s: each tournament round is its own recording.
-    match_only: bool = True
-    # "record": OBS records each match, clips are cut from the recording after the game.
-    # "live": OBS keeps its replay buffer during a match, and each clip is saved from it
-    # moments after its events; no recording (needs match_only and the replay buffer on).
-    mode: Literal["record", "live"] = "record"
-    # Who captures the game in live mode: "obs" (OBS's replay buffer) or "builtin" (the app
-    # itself, through ffmpeg: no OBS needed; [builtin]).
-    recorder: Literal["obs", "builtin"] = "obs"
-    dry_run: bool = False  # live mode: log the clips it would save, save none
-    # Live mode: during a match only save the buffer; cut the clips out of the saved files
-    # once it is over (the game keeps the disk to itself mid-fight).
+    dry_run: bool = False  # log the clips it would save, save none
+    # During a match only save the buffer; cut the clips out of the saved files once it is
+    # over (the game keeps the disk to itself mid-fight).
     cut_after_match: bool = True
     # A Windows notification when a match ends (its clips) and when the hotkey saved a clip.
     notify: bool = True
+    # A match starts once its HUD has been on screen for match_start_s, and ends once neither
+    # the HUD nor the death bar has been seen for match_end_s.
     match_start_s: Seconds = 2.0
     match_end_s: Seconds = 30.0
     match_template: Path = Path("templates/match_hud.png")
     match_threshold: Annotated[float, Field(gt=0.0, le=1.0)] = 0.6
 
-    @model_validator(mode="after")
-    def _live_needs_matches(self) -> Self:
-        if self.mode == "live" and not self.match_only:
-            raise ValueError("session.mode = 'live' needs match_only = true")
-        if self.recorder == "builtin" and self.mode != "live":
-            raise ValueError("session.recorder = 'builtin' needs mode = 'live'")
-        return self
 
-
-class BuiltinConfig(_Model):
-    """The built-in recorder ([session] recorder = "builtin"): the game's window captured
-    by ffmpeg into a rolling buffer on disk (`builtin_capture.py`)."""
+class RecordingConfig(_Model):
+    """The game's window captured by ffmpeg into a rolling buffer on disk (`recorder.py`)."""
 
     # NVIDIA's encoders take the captured picture straight from the GPU.
     codec: Literal["hevc_nvenc", "h264_nvenc", "av1_nvenc"] = "hevc_nvenc"
@@ -383,22 +310,11 @@ class BuiltinConfig(_Model):
     detector_width: int = Field(1280, ge=320)  # frames for the match HUD detector
 
 
-class StorageConfig(_Model):
-    """Old session recordings are deleted once they have served (see `storage.py`).
-
-    Only recordings that are scanned and not reviewed: a reviewed one is labelled data, an
-    unscanned one may still need its clips cut.
-    """
-
-    keep_days: Annotated[float, Field(ge=0.0)] = 7.0  # 0: never by age
-    max_gb: Annotated[float, Field(ge=0.0)] = 0.0  # all recordings at most this big; 0: no limit
-
-
 class AppSection(_Model):
     """The app itself."""
 
-    # Show the developer's tools: recordings and their labelling, what the detector sees,
-    # every setting and the raw config.toml. Off: what a player needs.
+    # Show the developer's tools: what the detector sees, every setting and the raw
+    # config.toml. Off: what a player needs.
     developer: bool = False
     # "auto": as Windows (Russian if its language, format or a keyboard is Russian-speaking).
     language: Literal["auto", "ru", "en"] = "auto"
@@ -412,11 +328,8 @@ class AppConfig(_Model):
     player_state: PlayerStateConfig = Field(default_factory=PlayerStateConfig)
     clip: ClipConfig
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
-    obs: ObsConfig = Field(default_factory=ObsConfig)
-    review: ReviewConfig = Field(default_factory=ReviewConfig)
     session: SessionConfig = Field(default_factory=SessionConfig)
-    builtin: BuiltinConfig = Field(default_factory=BuiltinConfig)
-    storage: StorageConfig = Field(default_factory=StorageConfig)
+    recording: RecordingConfig = Field(default_factory=RecordingConfig)
 
     @model_validator(mode="after")
     def _every_detected_event_has_roi(self) -> Self:
@@ -424,6 +337,43 @@ class AppConfig(_Model):
         if missing:
             raise ValueError(f"no capture.roi for detected event(s): {', '.join(missing)}")
         return self
+
+
+# What configs of earlier versions hold and this one no longer has: OBS, recording whole
+# matches and reviewing them. Such a file loads as it is, without them.
+_RETIRED_SECTIONS = ("obs", "review", "storage")
+_RETIRED_KEYS: dict[str, tuple[str, ...]] = {
+    "game": ("require_foreground",),
+    "clip": ("max_extension_s",),
+    "session": (
+        "process", "process_during_game", "delete_source", "match_only", "mode", "recorder",
+    ),
+}  # fmt: skip
+
+
+def _table(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    found = raw.get(name)
+    return found if isinstance(found, dict) else {}
+
+
+def drop_retired(raw: dict[str, Any]) -> None:
+    """Bring an earlier version's config up to date, in place: retired keys go, the save
+    hotkey moves from [obs] to [clip], and [builtin] is [recording] now."""
+    hotkey = _table(raw, "obs").get("save_hotkey")
+    if hotkey is not None and isinstance(raw.get("clip"), dict):
+        raw["clip"].setdefault("save_hotkey", hotkey)
+    if "builtin" in raw:
+        old = raw.pop("builtin")
+        raw["recording"] = {**old, **_table(raw, "recording")} if isinstance(old, dict) else old
+    for section in _RETIRED_SECTIONS:
+        raw.pop(section, None)
+    for section, keys in _RETIRED_KEYS.items():
+        for key in keys:
+            _table(raw, section).pop(key, None)
+    _table(_table(raw, "clip"), "encode").pop("between_matches", None)
+    for rule in _table(raw, "detection").values():
+        if isinstance(rule, dict):
+            rule.pop("ocr_keywords", None)
 
 
 def ensure_config(path: Path) -> bool:
@@ -474,6 +424,7 @@ def parse_config(text: str, base: Path, *, name: str = "config") -> AppConfig:
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{name}: invalid TOML: {exc}") from exc
+    drop_retired(raw)
     try:
         config = AppConfig.model_validate(raw)
     except ValidationError as exc:
@@ -497,12 +448,6 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
         for kind, rule in config.detection.items()
     }
     clip = config.clip.model_copy(update={"output_dir": resolve(config.clip.output_dir)})
-    review = config.review.model_copy(
-        update={
-            "recordings_dirs": [resolve(d) for d in config.review.recordings_dirs],
-            "cache_dir": resolve(config.review.cache_dir),
-        }
-    )
     session = config.session.model_copy(
         update={
             "log_file": resolve(config.session.log_file),
@@ -515,7 +460,6 @@ def _resolve_paths(config: AppConfig, base: Path) -> AppConfig:
         update={
             "detection": detection,
             "clip": clip,
-            "review": review,
             "session": session,
             "player_state": player_state,
         }

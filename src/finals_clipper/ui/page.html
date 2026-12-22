@@ -91,9 +91,9 @@
                  align-self: flex-start; }
   .track .err { color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
   .track .err:empty { display: none; }
-  .obs-shot { display: flex; flex-direction: column; gap: 10px; }
-  .obs-shot h3 { font-size: 15px; font-weight: 600; }
-  .obs-shot .screen { max-width: 420px; }
+  .rec-shot { display: flex; flex-direction: column; gap: 10px; }
+  .rec-shot h3 { font-size: 15px; font-weight: 600; }
+  .rec-shot .screen { max-width: 420px; }
 
   .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .stats div { background: var(--sunken); border-radius: 12px; padding: 12px; }
@@ -179,9 +179,9 @@
         <div class="note" id="screen-note">Нет источника кадров</div>
       </div>
       <div class="tracks" id="tracks"></div>
-      <div class="obs-shot" id="obs-shot" hidden>
+      <div class="rec-shot" id="rec-shot" hidden>
         <h3>Что пишет запись</h3>
-        <div class="screen"><img id="obsframe" alt=""></div>
+        <div class="screen"><img id="recframe" alt=""></div>
       </div>
     </section>
 
@@ -235,9 +235,9 @@ const when = iso => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1] || ""} 
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 // --- checks: the session hero, the four steps, problems, every check --------------------------
-const STEPS = [["game", "Игра"], ["obs", "OBS"], ["detector", "Детектор"], ["clips", "Клипы"]];
+const STEPS = [["game", "Игра"], ["recording", "Запись"], ["detector", "Детектор"], ["clips", "Клипы"]];
 const HINTS = { detector: ["игрок", "событий", "разрешение"], clips: ["папка", "свободно"] };
-const SUB = ["сейчас", "живой режим", "запись", "что делает"];
+const SUB = ["сейчас", "что делает"];
 
 function hints(c) {
   const pref = HINTS[c.key] || [];
@@ -417,7 +417,7 @@ function badgeClass(c) {
   const main = (kinds(c)[0] || [""])[0];
   return main === "elimination" ? "" : main === "assist" || main === "revive" ? main : "low";
 }
-const clipUrl = path => "/clips/" + path.split("/").map(encodeURIComponent).join("/");
+const clipUrl = path => "/clipfile?c=" + encodeURIComponent(path);
 const PLAY = `<svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="17" fill="#0B0D11" opacity=".7"/>
   <path d="M14 11l11 7-11 7z" fill="currentColor"/></svg>`;
 
@@ -458,14 +458,14 @@ $("player-close").onclick = () => {
   for (const a of $("clips").querySelectorAll("a.active")) a.classList.remove("active");
 };
 
-let obsAt = 0;
-function refreshObs(shown) {
-  $("obs-shot").hidden = !shown;
-  if (!shown || Date.now() - obsAt < 3000) return;
-  obsAt = Date.now();
+let captureAt = 0;
+function refreshCapture(shown) {
+  $("rec-shot").hidden = !shown;
+  if (!shown || Date.now() - captureAt < 3000) return;
+  captureAt = Date.now();
   const img = new Image();
-  img.onload = () => { $("obsframe").src = img.src; };
-  img.src = `/api/obs.jpg?${obsAt}`;
+  img.onload = () => { $("recframe").src = img.src; };
+  img.src = `/api/capture.jpg?${captureAt}`;
 }
 
 async function poll() {
@@ -478,9 +478,9 @@ async function poll() {
     renderClips(data.clips);
     const clipsCheck = data.checks.find(c => c.key === "clips");
     $("clips-count").textContent = clipsCheck ? clipsCheck.summary : "";
-    // What the detector and OBS see: developer mode only (each picture costs a capture).
+    // What the detector and the recorder see: developer mode only (each picture costs a capture).
     $("detector-panel").hidden = !developer;
-    if (developer) refreshObs(data.obs_frame);
+    if (developer) refreshCapture(data.captured);
     $("stamp").textContent = "обновлено " + new Date().toLocaleTimeString(LOCALE);
     $("stamp").classList.remove("lost");
   } catch (err) {

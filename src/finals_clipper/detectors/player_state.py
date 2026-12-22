@@ -25,12 +25,9 @@ import numpy as np
 from finals_clipper.media import PixelRegion
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
     from numpy.typing import NDArray
 
     from finals_clipper.config import PlayerStateConfig
-    from finals_clipper.events import GameEvent
 
 _X0, _X1 = 0.03, 0.97  # the bar spans the full width; stay clear of the screen edges
 _SEARCH = 0.012  # look for the top edge this far (of the height) above and below `top`
@@ -53,7 +50,7 @@ def edge_share(strip: NDArray[np.uint8], rows: range, gap: int) -> float:
     part = np.ascontiguousarray(strip[first : rows.stop + gap])
     if part.size == 0:
         return 0.0
-    b, g, r = cv2.split(part)[:3]  # OBS screenshots come with an alpha channel
+    b, g, r = cv2.split(part)[:3]
     total = cv2.add(cv2.add(b, g, dtype=cv2.CV_16S), r, dtype=cv2.CV_16S)  # B + G + R
     best = 0.0
     for y in rows:
@@ -121,18 +118,3 @@ class DeathBar:
     def _gap(height: int) -> int:
         """Rows above and below a candidate edge row that are compared (~3 px at 1080p)."""
         return max(2, round(0.0028 * height))
-
-
-def split_by_life(
-    events: Iterable[GameEvent], dead_at: Callable[[float], bool]
-) -> tuple[list[GameEvent], list[GameEvent]]:
-    """`(kept, dropped)`: dropped are the events whose popup appeared while the player was dead.
-
-    `dead_at(t)` tells whether the player was dead at `t` seconds (the event's `at.mono`,
-    the first frame of its popup).
-    """
-    kept: list[GameEvent] = []
-    dropped: list[GameEvent] = []
-    for event in events:
-        (dropped if dead_at(event.at.mono) else kept).append(event)
-    return kept, dropped

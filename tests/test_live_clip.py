@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from finals_clipper import notify
+from finals_clipper.clip_files import read_sidecars
 from finals_clipper.config import AppConfig
 from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.input_log import InputRecorder
 from finals_clipper.live_clip import LiveClipper, match_summary
 from finals_clipper.media import MediaError, VideoInfo
-from finals_clipper.obs import ObsError
-from finals_clipper.process import read_sidecars
+from finals_clipper.recorder import CaptureError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -38,17 +38,17 @@ class FakeSaver:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.saved: list[Path] = []
-        self.last: Path | None = None  # by us or by OBS's hotkey
+        self.last: Path | None = None  # by us or by the save key
 
     def save_replay(self) -> Path:
-        path = self.folder / f"Replay {len(self.saved) + 1}.mkv"
+        path = self.folder / f"Replay {len(self.saved) + 1}.mp4"
         path.write_bytes(b"replay")
         self.saved.append(path)
         self.last = path
         return path
 
     def hotkey(self, name: str) -> Path:
-        """The player pressed OBS's save key."""
+        """The player pressed the save key."""
         path = self.folder / name
         path.write_bytes(b"replay")
         self.last = path
@@ -131,7 +131,7 @@ def test_match_end_saves_what_waits_and_events_outside_a_match_are_ignored(
 
     clipper.arm()
     clipper.on_event(event(ASSIST, now.wall))
-    clipper.disarm(flush=False)  # OBS went away: nothing to save from
+    clipper.disarm(flush=False)  # the capture stopped: nothing to save from
     assert len(saver.saved) == 1
 
 
@@ -158,22 +158,22 @@ def test_a_buffer_that_cannot_be_cut_is_kept_whole(tmp_path: Path) -> None:
     now.advance(20)
     clipper.tick()
     [entry] = clipper.snapshot()["saved"]
-    assert entry["clips"] == ["Replay 1.mkv"]
-    assert (tmp_path / "clips" / "2026-12-13" / "Replay 1.mkv").exists()
+    assert entry["clips"] == ["Replay 1.mp4"]
+    assert (tmp_path / "clips" / "2026-12-13" / "Replay 1.mp4").exists()
 
 
 def test_a_hotkey_save_becomes_a_clip_of_its_last_seconds(
     tmp_path: Path, shown: list[tuple[str, str]]
 ) -> None:
     clipper, now, saver, cuts = make(tmp_path)
-    saver.hotkey("Replay old.mkv")  # from before the match: not this match's
+    saver.hotkey("Replay old.mp4")  # from before the match: not this match's
     clipper.arm()
     clipper.check_hotkey()
-    assert cuts == [] and (tmp_path / "Replay old.mkv").exists()
+    assert cuts == [] and (tmp_path / "Replay old.mp4").exists()
 
-    pressed = saver.hotkey("Replay pressed.mkv")
+    pressed = saver.hotkey("Replay pressed.mp4")
     now.advance(1.0)
-    clipper.tick()  # polls OBS once a second
+    clipper.tick()  # asks the recorder once a second
     assert cuts == [(BUFFER_S - 30, BUFFER_S)]  # the last hotkey_s (30 s)
     assert not pressed.exists()  # cut, then deleted like our own saves
     [(_, sidecar)] = list(read_sidecars(tmp_path / "clips"))
@@ -189,7 +189,7 @@ def test_a_hotkey_save_just_before_ours_is_not_taken_for_it(tmp_path: Path) -> N
     clipper.arm()
     clipper.on_event(event(ELIM, now.wall))
     now.advance(10)
-    saver.hotkey("Replay pressed.mkv")  # pressed before the clipper polled
+    saver.hotkey("Replay pressed.mp4")  # pressed before the clipper polled
     now.advance(9.9)  # due now; no poll in between (the poll comes after due saves)
     clipper._last_poll = now.mono
     clipper.tick()
@@ -328,8 +328,8 @@ def test_a_save_of_ours_written_late_is_not_taken_for_a_press(tmp_path: Path) ->
     real_save = saver.save_replay
 
     def slow() -> Path:
-        real_save()  # OBS writes it, but answers too late
-        raise ObsError("OBS did not save the replay buffer")
+        real_save()  # written, but too late
+        raise CaptureError("буфер не сохранён")
 
     saver.save_replay = slow  # type: ignore[method-assign]
     clipper.on_event(event(ELIM, now.wall))
@@ -339,25 +339,25 @@ def test_a_save_of_ours_written_late_is_not_taken_for_a_press(tmp_path: Path) ->
     clipper.tick()  # the hotkey poll now sees that file
     assert cuts == []  # no "saved with F8" clip for a key nobody pressed
     assert [bool(h.error) for h in clipper.history] == [True, False]  # failed, then kept
-    [_kept] = (tmp_path / "clips").rglob("Replay 1.mkv")  # whole: its events are gone
-    assert not (tmp_path / "Replay 1.mkv").exists()
+    [_kept] = (tmp_path / "clips").rglob("Replay 1.mp4")  # whole: its events are gone
+    assert not (tmp_path / "Replay 1.mp4").exists()
 
 
 def test_a_press_in_the_last_seconds_is_found_after_the_buffer_stops(
     tmp_path: Path, shown: list[tuple[str, str]]
 ) -> None:
     clipper, _now, saver, cuts = make(tmp_path, sleep=lambda s: None)
-    saver.hotkey("Replay before.mkv")  # an earlier match's: left alone
+    saver.hotkey("Replay before.mp4")  # an earlier match's: left alone
     clipper.arm()
-    clipper.disarm()  # the match ends; OBS has not reported the save yet
-    saver.last = None  # and can no longer be asked: the buffer is stopped
-    (tmp_path / "Replay pressed.mkv").write_bytes(b"replay")  # written after the stop
-    (tmp_path / "2026-12-16 19-00-00.mkv").write_bytes(b"own recording")  # not a replay
+    clipper.disarm()  # the match ends; the save is not reported yet
+    saver.last = None  # and will not be: the buffer is stopped
+    (tmp_path / "Replay pressed.mp4").write_bytes(b"replay")  # written after the stop
+    (tmp_path / "2026-12-16 19-00-00.mp4").write_bytes(b"own recording")  # not a replay
     clipper.after_stop(tmp_path)
     assert cuts == [(BUFFER_S - 30, BUFFER_S)]
-    assert not (tmp_path / "Replay pressed.mkv").exists()
-    assert (tmp_path / "Replay before.mkv").exists()
-    assert (tmp_path / "2026-12-16 19-00-00.mkv").exists()
+    assert not (tmp_path / "Replay pressed.mp4").exists()
+    assert (tmp_path / "Replay before.mp4").exists()
+    assert (tmp_path / "2026-12-16 19-00-00.mp4").exists()
     assert shown[-1] == ("Клип сохранён", "по F8: последние 30 с")
     clipper.after_stop(tmp_path)
     assert len(cuts) == 1  # once
@@ -397,7 +397,7 @@ def test_an_earlier_matchs_save_is_not_taken_for_a_press(tmp_path: Path) -> None
     clipper.disarm()
     [ours] = saver.saved
     ours.write_bytes(b"still there")  # say it was not deleted
-    saver.last = None  # the next match: OBS's buffer is still starting, it names no save...
+    saver.last = None  # the next match: no save is named at first...
     clipper.arm()
     saver.last = ours  # ...then names the earlier match's save again
     now.advance(2)
@@ -407,15 +407,15 @@ def test_an_earlier_matchs_save_is_not_taken_for_a_press(tmp_path: Path) -> None
 
 def test_a_save_from_before_the_app_started_is_not_taken_for_a_press(tmp_path: Path) -> None:
     clipper, now, saver, cuts = make(tmp_path)
-    old = saver.hotkey("Replay earlier.mkv")
-    saver.last = None  # a fresh app: OBS names no save while its buffer starts...
+    old = saver.hotkey("Replay earlier.mp4")
+    saver.last = None  # a fresh app: no save is named at first...
     clipper.arm()
     clipper._armed_epoch += 600  # the match began ten minutes after that save
     saver.last = old  # ...then the save of a match before the app started
     now.advance(2)
     clipper.tick()
     assert cuts == [] and clipper.history == []
-    gone = tmp_path / "Replay deleted.mkv"  # ours from that match: cut and deleted
+    gone = tmp_path / "Replay deleted.mp4"  # ours from that match: cut and deleted
     saver.last = gone
     now.advance(2)
     clipper.tick()
@@ -436,7 +436,7 @@ def test_in_a_match_only_the_buffer_is_saved_the_clips_are_cut_after_it(
     assert left.read_text(encoding="utf-8") == f"{replay}\n"  # a crash keeps it
     snap = clipper.snapshot()
     assert snap["to_cut"] == 1 and snap["saved"][-1]["deferred"] is True
-    pressed = saver.hotkey("Replay pressed.mkv")  # F8: saved, and also cut after the match
+    pressed = saver.hotkey("Replay pressed.mp4")  # F8: saved, and also cut after the match
     now.advance(1)
     clipper.tick()
     assert cuts == [] and pressed.exists()

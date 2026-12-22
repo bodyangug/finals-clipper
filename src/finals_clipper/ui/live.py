@@ -1,8 +1,6 @@
 """The live detector behind the status page: frames in, scores, events and previews out.
 
-A `FrameSource` yields BGR frames with their time: the screen (`ScreenSource`), or a
-recording played at real speed (`VideoFileSource`), which shows the whole live pipeline
-working without the game.
+A `FrameSource` yields BGR frames with their time: the screen (`capture.ScreenSource`).
 
 The detectors read only a band of the image: the popups' region and the death bar. While
 nobody looks at the preview, the detector asks the source for just that band (`crop_to`),
@@ -12,8 +10,6 @@ the whole frame back for as long as it is watched.
 
 from __future__ import annotations
 
-import subprocess
-import tempfile
 import threading
 import time
 from collections import deque
@@ -29,11 +25,10 @@ from finals_clipper.detectors.score_row import SAMPLES_S, ScoreRow
 from finals_clipper.detectors.template import TemplateDetector, TemplateError, detector_for
 from finals_clipper.engine import EventEngine, EventRule
 from finals_clipper.events import EventType, GameEvent, Timestamp
-from finals_clipper.media import NO_WINDOW, MediaError, PixelRegion, find_tool, probe
+from finals_clipper.media import PixelRegion
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
-    from pathlib import Path
+    from collections.abc import Callable, Iterator
 
     from numpy.typing import NDArray
 
@@ -64,68 +59,6 @@ class FrameSource(Protocol):
     def crop_to(self, box: Box | None) -> None:
         """Deliver only `box` (fractions of the image) from now on, or all of it; may ignore it."""
         ...
-
-
-class VideoFileSource:
-    """A recording decoded by ffmpeg at real speed (or as fast as possible)."""
-
-    def __init__(
-        self,
-        path: Path,
-        *,
-        fps: float = 10.0,
-        start_s: float = 0.0,
-        realtime: bool = True,
-        hwaccel: str | None = None,
-    ) -> None:
-        if fps <= 0:
-            raise ValueError("fps must be positive")
-        self.path, self.fps, self.start_s = path, fps, max(0.0, start_s)
-        self.realtime, self.hwaccel = realtime, hwaccel
-
-    @property
-    def description(self) -> str:
-        return f"запись {self.path.name}" + (f" с {_clock(self.start_s)}" if self.start_s else "")
-
-    def crop_to(self, box: Box | None) -> None:
-        """Ignored: ffmpeg decodes whole frames anyway."""
-
-    def frames(self) -> Generator[tuple[float, BgrFrame, Placement | None]]:
-        info = probe(self.path)
-        args = [find_tool("ffmpeg"), "-v", "error", "-nostdin"]
-        if self.hwaccel:
-            args += ["-hwaccel", self.hwaccel]
-        if self.start_s:
-            args += ["-ss", f"{self.start_s:.3f}"]
-        if self.realtime:
-            args += ["-readrate", "1"]
-        args += [
-            "-i", str(self.path), "-an", "-sn", "-dn",
-            "-vf", f"fps={self.fps}", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
-        ]  # fmt: skip
-        size = info.width * info.height * 3
-        with tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(
-                args, stdout=subprocess.PIPE, stderr=err, creationflags=NO_WINDOW
-            )
-            assert proc.stdout is not None
-            finished = False
-            try:
-                index = 0
-                while len(chunk := proc.stdout.read(size)) == size:
-                    frame = np.frombuffer(chunk, dtype=np.uint8).reshape(info.height, info.width, 3)
-                    yield self.start_s + index / self.fps, frame, None
-                    index += 1
-                finished = True
-            finally:
-                if not finished:  # closed early: stop ffmpeg, its exit code means nothing
-                    proc.kill()
-                proc.stdout.close()
-                code = proc.wait()
-            if code != 0:
-                err.seek(0)
-                lines = err.read().decode("utf-8", "replace").strip().splitlines()
-                raise MediaError(lines[-1] if lines else f"ffmpeg exit code {code}")
 
 
 @dataclass(slots=True)

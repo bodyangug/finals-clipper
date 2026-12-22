@@ -1,7 +1,7 @@
 [project]
 name = "finals-clipper"
 version = "1.0.0"
-description = "Passive auto-clipper for The Finals: detects on-screen events and saves the OBS replay buffer."
+description = "Passive auto-clipper for The Finals: sees your eliminations, assists and revives on the screen and saves them as clips."
 readme = "README.md"
 authors = [
     { name = "bodyangug", email = "aseevbogdan5@gmail.com" }
@@ -17,7 +17,6 @@ dependencies = [
     "pydantic>=2.14.4",
     "pystray>=0.19",
     "tomlkit>=0.13",
-    "websocket-client>=1.9.2",
 ]
 
 [project.scripts]
@@ -66,10 +65,7 @@ known-first-party = ["finals_clipper", "conftest"]
 "src/finals_clipper/tray.py" = ["RUF001"]
 "src/finals_clipper/settings.py" = ["RUF001"]
 "src/finals_clipper/capture.py" = ["RUF001"]
-"src/finals_clipper/obs.py" = ["RUF001"]
-"src/finals_clipper/obs_launcher.py" = ["RUF001"]
 "src/finals_clipper/session.py" = ["RUF001"]
-"src/finals_clipper/obs_setup.py" = ["RUF001"]
 "src/finals_clipper/live_clip.py" = ["RUF001"]
 "src/finals_clipper/notify.py" = ["RUF001"]
 "src/finals_clipper/report.py" = ["RUF001"]
@@ -80,7 +76,6 @@ known-first-party = ["finals_clipper", "conftest"]
 runtime-evaluated-base-classes = [
     "pydantic.BaseModel",
     "finals_clipper.config._Model",
-    "finals_clipper.review.store._Model",
 ]
 
 [tool.mypy]

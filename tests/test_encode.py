@@ -11,6 +11,7 @@ import pytest
 
 from conftest import h264
 from finals_clipper import encode
+from finals_clipper.clip_files import ClipSidecar, read_sidecars
 from finals_clipper.config import ClipEncode
 from finals_clipper.encode import (
     Encoded,
@@ -23,13 +24,18 @@ from finals_clipper.encode import (
 )
 from finals_clipper.events import EventType
 from finals_clipper.media import MediaError, probe
-from finals_clipper.process import ClipSidecar, read_sidecars
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 WHEN = datetime(2026, 12, 13, 20, 0, 0)
 AV1 = ClipEncode(codec="av1_nvenc", cq=34)
+
+
+@pytest.fixture(autouse=True)
+def every_clip_is_worth_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in clips are tiny; a real one this small is left as it was cut."""
+    monkeypatch.setattr(encode, "COMPACT_MBIT_S", 0.0)
 
 
 def nvenc(codec: str) -> bool:
@@ -153,7 +159,7 @@ def test_a_clip_that_would_grow_is_kept_and_failures_are_counted(tmp_path: Path)
 @pytest.mark.skipif(not nvenc("av1_nvenc"), reason="no NVENC AV1 encoder here")
 def test_a_real_clip_gets_smaller_and_keeps_its_length(tmp_path: Path) -> None:
     clip = tmp_path / "clip.mp4"
-    fat = ["-qp", "5"] if h264() == "libx264" else ["-b:v", "20M"]  # a bitrate like OBS's
+    fat = ["-qp", "5"] if h264() == "libx264" else ["-b:v", "20M"]  # a high bitrate
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=3",
@@ -300,23 +306,25 @@ def test_a_clip_held_open_for_a_moment_is_still_replaced(
         encode_module._replace(part, clip, tries=3, wait_s=0)
 
 
-def test_a_compact_clip_is_re_encoded_only_to_lay_its_keys_on(tmp_path: Path) -> None:
+def test_a_compact_clip_is_re_encoded_only_to_lay_its_keys_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(encode, "COMPACT_MBIT_S", 40.0)
     day = tmp_path / "2026-12-17"
-    make_clip(day, "small.mp4")  # 1000 bytes in 5 s: compact, as the built-in recording's
+    make_clip(day, "small.mp4")  # 1000 bytes in 5 s: compact, as the recording's clips are
     keyed = make_clip(day, "small-keys.mp4")
     sidecar = ClipSidecar.model_validate_json(keyed.with_suffix(".json").read_bytes())
     sidecar.inputs = [(0.5, "W", True)]
     sidecar.save(keyed.with_suffix(".json"))
-    big = make_clip(day, "obs.mp4")
+    big = make_clip(day, "big.mp4")
     with big.open("r+b") as f:
-        f.truncate(30_000_000)  # 48 Mbit/s: OBS's buffer, worth re-encoding
+        f.truncate(30_000_000)  # 48 Mbit/s: worth re-encoding
 
-    def names(**kw: bool) -> list[str]:
-        return sorted(s.clip for _, s in pending_clips(tmp_path, AV1, **kw))
+    def names(*, keys: bool = False) -> list[str]:
+        return sorted(s.clip for _, s in pending_clips(tmp_path, AV1, keys=keys))
 
-    assert names() == ["obs.mp4", "small-keys.mp4", "small.mp4"]  # OBS: every clip
-    assert names(skip_compact=True, keys=True) == ["obs.mp4", "small-keys.mp4"]
-    assert names(skip_compact=True) == ["obs.mp4"]  # keys are not put on clips
+    assert names(keys=True) == ["big.mp4", "small-keys.mp4"]
+    assert names() == ["big.mp4"]  # keys are not put on clips
     sidecar.keys_burned = True
     sidecar.save(keyed.with_suffix(".json"))
-    assert names(skip_compact=True, keys=True) == ["obs.mp4"]
+    assert names(keys=True) == ["big.mp4"]

@@ -1,6 +1,5 @@
 // The app's top bar, shared by every page: the mark, the sections, and the session's state
-// (with the game, OBS and detector lights on the other pages, so they stay in view while
-// reviewing). Pages link /theme.css themselves; this adds it if one does not.
+// (with the game, recording and detector lights on the pages other than the overview). Pages link /theme.css themselves; this adds it if one does not.
 (() => {
   const head = document.head;
   if (!document.querySelector('link[href="/theme.css"]')) {
@@ -56,30 +55,22 @@
     <div class="tabs">` +
     tab("/", "Обзор", here === "/") +
     tab("/clips", "Клипы", here === "/clips") +
-    tab("/records", "Записи", here === "/records" || here === "/rec") +
     tab("/settings", "Настройки", here === "/settings") +
     tab("/about", "О программе", here === "/about") +
     `</div><div class="right"><span class="lights"></span></div></div>`;
   document.body.prepend(nav);
-  // Recordings are a developer's tool: their tab shows in developer mode (or on their pages).
-  const onRecords = here === "/records" || here === "/rec";
-  const recordsTab = nav.querySelector('.tabs a[href="/records"]');
-  recordsTab.hidden = !onRecords;
-
   // The session's state reads as one pill; a level of "ok" while it only waits shows blue.
-  const SHOWN = { game: "Игра", obs: "OBS", detector: "Детектор" }; // obs: its card's title (OBS or Запись)
+  const SHOWN = { game: "Игра", recording: "Запись", detector: "Детектор" };
   const right = nav.querySelector(".right");
   async function poll() {
     try {
       const res = await fetch("/api/status", { cache: "no-store" });
-      if (res.status === 404) { recordsTab.hidden = false; return; } // no status part: the library
       const data = await res.json();
-      recordsTab.hidden = !(data.developer || onRecords);
       const session = data.checks.find((c) => c.key === "session");
       if (here !== "/") {
         nav.querySelector(".lights").innerHTML = data.checks
           .filter((c) => c.key in SHOWN)
-          .map((c) => `<a class="light ${c.level}" href="/" title="${esc(c.summary)}"><i></i>${c.key === "obs" ? esc(c.title) : SHOWN[c.key]}</a>`)
+          .map((c) => `<a class="light ${c.level}" href="/" title="${esc(c.summary)}"><i></i>${SHOWN[c.key]}</a>`)
           .join("");
       }
       let pill = right.querySelector(".state");
@@ -90,7 +81,7 @@
         right.appendChild(pill);
       }
       if (session) {
-        const busy = /матч идёт|пишет|буфер/i.test(session.summary);
+        const busy = /матч идёт/i.test(session.summary);
         const level = session.level === "ok" ? (busy ? "error" : "info") : session.level;
         pill.className = `state ${level}`;
         pill.title = session.summary;

@@ -8,22 +8,20 @@ from pathlib import Path
 from finals_clipper import report
 
 
-def test_the_report_holds_the_log_and_config_without_secrets(tmp_path: Path) -> None:
+def test_the_report_holds_the_log_and_config_without_the_users_name(tmp_path: Path) -> None:
     home = Path("C:/Users/Player")
     config = tmp_path / "config.toml"
     config.write_text('[clip]\noutput_dir = "C:/Users/Player/Videos/Clips"\n', encoding="utf-8")
     logs = tmp_path / "logs"
     logs.mkdir()
     (logs / "session.log").write_text(
-        "connected with s3cret-pw\nC:\\Users\\player\\AppData\\x\n", encoding="utf-8"
+        "capture running\nC:\\Users\\player\\AppData\\x\n", encoding="utf-8"
     )
     out = report.build(
         logs,
         config_path=config,
         logs=[logs / "session.log", logs / "gone.log"],
-        status=lambda: {"checks": [{"key": "obs", "summary": "pw s3cret-pw"}], "clips": [1, 2]},
-        obs_setup=lambda: {"ready": True},
-        secrets=["s3cret-pw", ""],
+        status=lambda: {"checks": [{"key": "game", "summary": "ok"}], "clips": [1, 2]},
         machine=lambda: {"gpu": "RTX"},
         home=home,
         now=datetime(2026, 12, 16, 18, 0, 0),
@@ -33,11 +31,10 @@ def test_the_report_holds_the_log_and_config_without_secrets(tmp_path: Path) -> 
         names = set(zf.namelist())
         text = {n: zf.read(n).decode("utf-8") for n in names}
     assert names == {
-        "README.txt", "machine.json", "config.toml", "status.json", "obs-setup.json",
-        "logs/session.log",
+        "README.txt", "machine.json", "config.toml", "status.json", "logs/session.log",
     }  # fmt: skip
     joined = "\n".join(text.values())
-    assert "s3cret-pw" not in joined and "Player" not in joined and "player" not in joined
+    assert "Player" not in joined and "player" not in joined
     assert "%USERPROFILE%/Videos/Clips" in text["config.toml"]
     assert "%USERPROFILE%\\AppData" in text["logs/session.log"]
     status = json.loads(text["status.json"])

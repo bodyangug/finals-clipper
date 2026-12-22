@@ -1,19 +1,15 @@
-"""Smaller clips: re-encode cut clips between matches and once the game is closed.
+"""Clips re-encoded once the game is closed: the held keys laid on, big clips made smaller.
 
-A clip is cut without re-encoding, so it keeps OBS's bitrate: ~150 Mbit/s at 1440p60, about
-250 MB for 15 s. Re-encoding it with the GPU's encoder (NVENC) at constant quality makes it
-~6x smaller (AV1, cq 34: VMAF 94 against the cut clip) in ~6 s per clip. Decoding runs on
-the CPU, so this waits for the game's menus or its exit and stops between clips when a
-match starts ([clip.encode] between_matches).
+A clip is cut without re-encoding, and the recording is compact already (`COMPACT_MBIT_S`),
+so a clip is re-encoded only to lay the keys held during it on the picture ([clip] keys and
+keys_on_clip), or when its bitrate is high. It runs on the GPU's encoder, ~6 s per clip,
+and stops between clips when the game starts.
 
-The clip keeps its name and timeline; its sidecar records the encoding (`encoded`) and the
-size it had, so a clip is never encoded twice. A clip with the keys held during it ([clip]
-keys, live mode) gets the key overlay laid on in the same encode ([clip] keys_on_clip), so
-the file itself shows them; its sidecar notes `keys_burned`. A clip that would not get
-smaller is kept as it was, and marked all the same. The built-in recording's clips are
-compact as cut (`COMPACT_MBIT_S`): they are re-encoded only to lay their keys on, after the
-game's exit, not between matches. A clip ffmpeg fails on is tried again
-on the next pass, and left as cut after `MAX_FAILURES` failures with the same encoding.
+The clip keeps its name and timeline; its sidecar records the encoding (`encoded`), the
+size it had and whether the keys are on it (`keys_burned`), so a clip is never encoded
+twice. A clip that would not get smaller is kept as it was, and marked all the same. A clip
+ffmpeg fails on is tried again on the next pass, and left as cut after `MAX_FAILURES`
+failures with the same encoding.
 
 `codec = "auto"` takes the first encoder this machine's GPU and ffmpeg can run (NVIDIA, then
 AMD, then Intel; AV1, then HEVC, then H.264), found with a few frames' test encode. `cq` is on
@@ -33,17 +29,17 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from finals_clipper.clip_files import read_sidecars
 from finals_clipper.filelock import FileLock
 from finals_clipper.media import NO_WINDOW, MediaError, Runner, find_tool, probe, run_tool
-from finals_clipper.process import read_sidecars
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
+    from finals_clipper.clip_files import ClipSidecar
     from finals_clipper.config import ClipEncode
     from finals_clipper.media import VideoInfo
-    from finals_clipper.process import ClipSidecar
 
 log = logging.getLogger(__name__)
 
@@ -304,9 +300,9 @@ class EncodePass:
         self.after += other.after
 
 
-# A clip at no more than this bitrate as cut is compact already: the built-in recording's
-# HEVC is ~16 Mbit/s, and AV1 at cq 34 comes out about the same (71 clips of an evening:
-# 3627 MB as cut, 3612 MB encoded). OBS's buffer is ~150 Mbit/s.
+# A clip at no more than this bitrate is compact as cut: the recording's HEVC is ~16 Mbit/s,
+# and AV1 at cq 34 comes out about the same (71 clips of an evening: 3627 MB as cut, 3612 MB
+# encoded).
 COMPACT_MBIT_S = 40.0
 
 
@@ -320,13 +316,12 @@ def pending_clips(
     output_dir: Path,
     enc: ClipEncode | None = None,
     *,
-    skip_compact: bool = False,
     keys: bool = False,
 ) -> list[tuple[Path, ClipSidecar]]:
     """Sidecars of clips not re-encoded yet whose clip is there, oldest folder first.
 
-    With `enc`, not the clips that failed with it MAX_FAILURES times already. With
-    `skip_compact`, a `compact` clip only to lay its keys on (`keys`: they go on clips).
+    With `enc`, not the clips that failed with it MAX_FAILURES times already. A
+    `compact` clip only to lay its keys on (`keys`: they go on clips).
     """
     found = []
     for path, sidecar in read_sidecars(output_dir):
@@ -336,7 +331,7 @@ def pending_clips(
         if not clip.is_file():
             continue
         to_key = keys and bool(sidecar.inputs) and not sidecar.keys_burned
-        if skip_compact and not to_key and compact(clip, sidecar):
+        if not to_key and compact(clip, sidecar):
             continue  # as cut it stays: small already, and no keys to put on it
         found.append((path, sidecar))
     return found
@@ -358,12 +353,10 @@ def encode_pending(
     progress: Callable[[int, int], None] | None = None,
     encode: Callable[[Path, Path, ClipSidecar, ClipEncode], Encoded] = encode_clip,
     keys_position: str | None = None,
-    skip_compact: bool = False,
 ) -> EncodePass | None:
-    """Re-encode every clip not re-encoded yet; None if another pass is running.
+    """Re-encode the clips that need it (`pending_clips`); None if another pass is running.
 
-    With `keys_position`, the key overlay goes on the clips that have their keys. With
-    `skip_compact` (the built-in recording), a compact clip is re-encoded only for that."""
+    With `keys_position`, the key overlay goes on the clips that have their keys."""
     if keys_position is not None and encode is encode_clip:
         encode = functools.partial(encode_clip, keys_position=keys_position)
     done = EncodePass()
@@ -384,9 +377,7 @@ def encode_pending(
         with folder_lock(output_dir) as mine:
             if not mine:
                 return None
-            todo = pending_clips(
-                output_dir, enc, skip_compact=skip_compact, keys=keys_position is not None
-            )
+            todo = pending_clips(output_dir, enc, keys=keys_position is not None)
             return _encode_all(todo, enc, stop, progress, encode)
     finally:
         _ONE_PASS.release()

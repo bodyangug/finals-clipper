@@ -199,7 +199,7 @@ def for_discord(
     if fresh and dst.stat().st_size <= DISCORD_LIMIT:
         return dst
     try:
-        info = probe(clip, ffprobe=ffprobe, measure_cut_off=False)
+        info = probe(clip, ffprobe=ffprobe)
     except MediaError as exc:
         raise ShareError(f"не удалось прочитать клип: {exc}") from None
     small = clip.stat().st_size <= DISCORD_TARGET and clip.suffix.lower() == ".mp4"

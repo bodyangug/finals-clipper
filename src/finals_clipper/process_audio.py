@@ -1,9 +1,9 @@
 """One process's sound, as Windows plays it (process loopback, Windows 10 2004 and later).
 
-The game's sound only: not the microphone, Discord or music, the way OBS's game capture
-takes it. Windows hands the sound over in packets while the process plays something and
-sends nothing while it is quiet, so silence is filled in by the clock: the stream stays as
-long as the time that passed, and the video and the sound stay together.
+The game's sound only: not the microphone, Discord or music. Windows hands the sound over in
+packets while the process plays something and sends nothing while it is quiet, so silence is
+filled in by the clock: the stream stays as long as the time that passed, and the video and
+the sound stay together.
 
 The audio is 48 kHz stereo 32-bit float, written to a sink (ffmpeg's stdin) as it comes.
 Windows only: the COM calls go through comtypes.

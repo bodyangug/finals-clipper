@@ -1,29 +1,25 @@
-"""Live mode: clips saved from OBS's replay buffer while the match goes on.
+"""Clips saved from the replay buffer while the match goes on.
 
-No recording of the whole match. While a match is on, OBS keeps its replay buffer (the last
-90 s, `RecRBTime` in the OBS profile) and the live detector watches the screen. Each own
-event is handed here. Events join a clip as when cutting a recording (each less than
-`merge_gap_s` after the previous one), but only within `live_chain_s` of its first event,
-so the clip still fits the buffer. Once nothing can join any more (`merge_gap_s` after the
-last event, or the extension is over and its post roll filmed), the buffer is
-saved, and the clip window is cut out of the saved file without re-encoding, with the same
-naming, score and sidecar JSON as clips cut from recordings. The saved buffer is deleted.
+While a match is on, the recorder keeps the last 90 s of the game on disk and the detector
+watches the screen. Each own event is handed here. An event joins a clip if it comes less
+than `merge_gap_s` after the previous one, but only within `live_chain_s` of the clip's
+first event, so the clip still fits the buffer. Once nothing can join any more, the buffer
+is saved, and the clip's window is cut out of the saved file without re-encoding and gets a
+sidecar JSON. The saved buffer is deleted.
 
-The player can save a moment too, with OBS's own "save replay" hotkey (`[obs] save_hotkey`,
-bound by the OBS set-up): no key is read here. Every second the clipper asks OBS for the
-file it saved last; one it did not save itself is the player's, and its last `hotkey_s` are
-cut into a clip of a `manual` event. OBS can be asked only while the buffer runs, so a save
-made in the match's last seconds is found in OBS's folder once the buffer has stopped. When
-the match ends, a notification sums up its clips.
+The player can save a moment too, with the save key ([clip] save_hotkey, read by the
+recorder). Every second the clipper asks for the file saved last by the key and cuts its
+last `hotkey_s` into a clip of a `manual` event; a save made in the match's last seconds is
+found in the recorder's folder once the match is over. When the match ends, a notification
+sums up its clips.
 
-During the match only the buffer is saved (OBS writes it): the clips are cut out of the
-saved files once the match is over ([session] cut_after_match), so the game does not share
-the disk with ffmpeg mid-fight. A saved file waiting for that is noted as left, so a crash
-before then keeps it (whole) rather than losing it.
+During the match only the buffer is saved: the clips are cut out of the saved files once
+the match is over ([session] cut_after_match), so the game does not share the disk with
+ffmpeg mid-fight. A saved file waiting for that is noted as left, so a crash before then
+keeps it (whole) rather than losing it.
 
 A saved buffer that cannot be cut is kept whole among the clips; one that cannot even be
-moved there (a full disk) is noted and moved at the end of a later match, so the 1-2 GB
-files do not pile up in OBS's folder.
+moved there (a full disk) is noted and moved at the end of a later match.
 
 Times: an event carries the wall time of its popup's first frame. The saved file ends when
 the save was asked for, so it starts `duration` before that; event times inside it follow.
@@ -42,21 +38,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from finals_clipper import notify
+from finals_clipper.clip_files import cut_clip, plan
 from finals_clipper.clips import ClipPolicy, ClipScheduler, move_clip
 from finals_clipper.events import EventType, GameEvent, Timestamp
 from finals_clipper.media import MediaError, cut_copy, probe, run_gentle
 from finals_clipper.planner import PlannedClip, Window, plan_clips, score_events
-from finals_clipper.process import cut_clip, plan
-from finals_clipper.storage import VIDEO_SUFFIXES
+from finals_clipper.recorder import REPLAY_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from finals_clipper.clip_files import ClipSidecar
     from finals_clipper.clips import ClipRequest
     from finals_clipper.config import AppConfig
     from finals_clipper.input_log import InputRecorder
     from finals_clipper.media import VideoInfo
-    from finals_clipper.process import ClipSidecar
 
 log = logging.getLogger(__name__)
 
@@ -64,12 +60,12 @@ TICK_S = 0.25
 # A match this long without one own event most likely means the detector does not see the
 # game's popups (another HUD scale, resolution or language): the player is told.
 QUIET_MATCH_S = 300.0
-HOTKEY_POLL_S = 1.0  # how often OBS is asked whether the player saved the buffer
+HOTKEY_POLL_S = 1.0  # how often the recorder is asked whether the player saved the buffer
 # During the match: ffprobe and ffmpeg below the game for the CPU and the disk, and the clip
 # written once (its index goes to the front when it is re-encoded after the game).
 GENTLE_PROBE = functools.partial(probe, run=run_gentle)
 GENTLE_CUT = functools.partial(cut_copy, run=run_gentle, faststart=False)
-REPLAY_PREFIX = "Replay"  # OBS names its replay buffer saves "Replay <date> <time>.mkv"
+VIDEO_SUFFIXES = (".mp4", ".ts")  # what the recorder saves
 WRITTEN_SETTLE_S = 0.5  # a file this long the same size is written
 WRITTEN_TIMEOUT_S = 20.0
 
@@ -81,11 +77,11 @@ def _created(path: Path) -> float:
 
 class ReplaySaver(Protocol):
     def save_replay(self) -> Path:
-        """Save the replay buffer; returns the file once it is written. ObsError if not."""
+        """Save the replay buffer; returns the file once it is written. CaptureError if not."""
         ...
 
     def last_replay(self) -> Path | None:
-        """The file OBS saved the buffer to last, by whoever. ObsError if OBS is gone."""
+        """The file the save key saved the buffer to last."""
         ...
 
 
@@ -161,7 +157,7 @@ class LiveClipper:
         self.dry_run = dry_run
         self._clock, self._now = clock, now
         self._prober, self._cutter = prober, cutter
-        self._left_list = left_list  # saved buffers a failure left in OBS's folder
+        self._left_list = left_list  # saved buffers a failure left behind
         self._cut_after_match = cut_after_match
         self._waiting: list[_Waiting] = []  # saved this match, cut when it is over
         self._sleep = sleep
@@ -178,13 +174,13 @@ class LiveClipper:
         self.history: list[SavedClip] = []  # newest last
         self._seen: Path | None = None  # the last saved buffer known not to be the player's
         self._handled: set[Path] = set()  # saved buffers of this match already dealt with
-        self._armed_epoch = 0.0  # time.time() at arm: files OBS saved since are this match's
+        self._armed_epoch = 0.0  # time.time() at arm: files saved since are this match's
         self._last_poll = -1e9
         self._clips = 0  # this match's clips, for the notification at its end
         self._kinds: Counter[EventType] = Counter()
         self._events = 0  # own events this match
         self._armed_at = 0.0
-        self._unclaimed = False  # a save of ours timed out: OBS may write it later
+        self._unclaimed = False  # a save of ours failed: it may be written later
         self.quiet_matches = 0  # long matches in a row without one event
 
     # --- the match ------------------------------------------------------------------------
@@ -199,13 +195,11 @@ class LiveClipper:
             self._clips, self._kinds = 0, Counter()
             self._events, self._armed_at = 0, self._clock()
         self._armed_epoch = time.time()
-        try:  # what OBS saved before this match is not a hotkey save of this one
+        try:  # what was saved before this match is not a hotkey save of this one
             last = self._saver.last_replay()
         except Exception as exc:
             log.debug("last replay unknown: %s", exc)
             last = None
-        # OBS answers "none" while its buffer is still starting, then names its last save
-        # again: the saves already seen (earlier matches of this OBS) are kept, not forgotten.
         if last is not None:
             self._seen = last
             self._handled.add(last)
@@ -223,7 +217,7 @@ class LiveClipper:
     def disarm(self, *, flush: bool = True) -> None:
         """The match ended: save what still waits (while the buffer still runs), then stop.
 
-        `flush=False` drops it instead (the buffer is gone, OBS stopped).
+        `flush=False` drops it instead (the buffer is gone).
         """
         with self._lock:
             if not self._armed:
@@ -307,27 +301,26 @@ class LiveClipper:
             self.check_hotkey()
 
     def check_hotkey(self) -> None:
-        """Cut a clip from a buffer the player saved with OBS's hotkey, if there is a new one."""
+        """Cut a clip from a buffer the player saved with the save key, if there is a new one."""
         with self._saving:
             self._hotkey_locked()
 
     def _hotkey_locked(self) -> None:
         try:
             last = self._saver.last_replay()
-        except Exception as exc:  # OBS busy or gone: the session loop sees to that
-            log.debug("could not ask OBS for its last replay: %s", exc)
+        except Exception as exc:  # the session loop sees to that
+            log.debug("last replay unknown: %s", exc)
             return
         if last is None or last == self._seen or last in self._handled:
             return
-        if self._before_this_match(last):  # OBS naming an earlier match's save again
+        if self._before_this_match(last):  # an earlier match's save
             self._seen = last
             self._handled.add(last)
             return
         self._take(last)
 
     def _before_this_match(self, replay: Path) -> bool:
-        """A save made before this match was armed (one deleted since counts too): OBS names
-        its last save again once a new buffer runs, also to an app started meanwhile."""
+        """A save made before this match was armed (one deleted since counts too)."""
         try:
             return _created(replay) < self._armed_epoch - 2.0
         except OSError:
@@ -355,7 +348,7 @@ class LiveClipper:
         with self._lock:
             self.history = [*self.history[-49:], entry]
         if (entry.clips or entry.deferred) and not late and self.config.session.notify:
-            key = self.config.obs.save_key or "клавише"
+            key = self.config.clip.save_key or "клавише"
             notify.notify("Клип сохранён", f"по {key}: последние {self.config.clip.hotkey_s:.0f} с")
 
     def _cut_hotkey(self, replay: Path, entry: SavedClip) -> list[str]:
@@ -368,7 +361,7 @@ class LiveClipper:
             )
             return plan_clips(
                 [press],
-                max_extension_s=0.0,
+                merge_gap_s=0.0,
                 default_window=Window(self.config.clip.hotkey_s, 0.0),
                 bounds=(0.0, info.duration_s),
             )
@@ -403,7 +396,7 @@ class LiveClipper:
         try:
             replay = self._saver.save_replay()
         except Exception:
-            self._unclaimed = True  # OBS may still write it: not to be taken for a press
+            self._unclaimed = True  # it may still be written: not to be taken for a press
             raise
         self._seen = replay  # ours, not the player's (even if it cannot be read below)
         self._handled.add(replay)
@@ -461,8 +454,8 @@ class LiveClipper:
                     w.entry.clips, w.entry.deferred = made, False
 
     def _saved_at(self, replay: Path) -> datetime:
-        """When the player pressed the save key: OBS creates the file then, and reports it
-        only once written (seconds later). Now, if the file's time is not believable."""
+        """When the player pressed the save key: the file is created then, and reported only
+        once written (seconds later). Now, if the file's time is not believable."""
         now = self._now()
         try:
             st = replay.stat()
@@ -523,9 +516,8 @@ class LiveClipper:
     # --- after the buffer stopped ---------------------------------------------------------
 
     def after_stop(self, folder: Path | None) -> None:
-        """The match's buffer has stopped: OBS can no longer be asked for its saves, so a
-        save the player made in the match's last seconds (written only now) is looked for
-        in `folder`, OBS's. Buffers an earlier failure left there are moved now too."""
+        """The match is over: a save the player made in its last seconds (written only now) is
+        looked for in `folder`, the recorder's. Buffers an earlier failure left are moved too."""
         if self.dry_run:
             return
         with self._saving:
@@ -539,7 +531,7 @@ class LiveClipper:
                     if self._written(replay):
                         self._take(replay)
                     else:
-                        log.warning("%s is still being written: left in OBS's folder", replay)
+                        log.warning("%s is still being written: left where it is", replay)
             self._move_left()
 
     def _fresh_saves(self, folder: Path) -> list[Path]:
@@ -559,7 +551,7 @@ class LiveClipper:
         return [p for _, p in sorted(found)]
 
     def _written(self, path: Path) -> bool:
-        """Wait until `path` stops growing (OBS writes a save for a second or two)."""
+        """Wait until `path` stops growing (a save takes a second or two)."""
         waited, size = 0.0, -1
         while waited <= WRITTEN_TIMEOUT_S:
             try:
@@ -606,7 +598,7 @@ class LiveClipper:
         return [Path(line) for line in text.splitlines() if line.strip()]
 
     def _move_left(self) -> None:
-        """Move into the clips the buffers a failure left in OBS's folder (noted then)."""
+        """Move into the clips the buffers a failure left behind (noted then)."""
         try:
             left = self._left_files()
         except OSError as exc:

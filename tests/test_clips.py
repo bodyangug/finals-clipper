@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from conftest import MakeEvent, ts
 from finals_clipper.clips import (
-    ClipManager,
     ClipPolicy,
     ClipRequest,
     ClipScheduler,
@@ -19,22 +17,8 @@ from finals_clipper.events import EventType
 
 ELIM = EventType.ELIMINATION
 DEATH = EventType.DEATH
-POLICY = ClipPolicy(post_roll_s=4.0, max_extension_s=10.0)
+POLICY = ClipPolicy(post_roll_s=4.0, max_chain_s=10.0, merge_gap_s=4.0)
 TEMPLATE = "{time}_{event}-x{count}"
-
-
-class FakeRecorder:
-    def __init__(self) -> None:
-        self.saves = 0
-
-    def ensure_ready(self) -> None: ...
-    def arm(self) -> None: ...
-    def disarm(self) -> None: ...
-    def on_saved(self, callback: Callable[[Path], None]) -> None: ...
-    def shutdown(self) -> None: ...
-
-    def save(self) -> None:
-        self.saves += 1
 
 
 # --- scheduling -------------------------------------------------------------------------
@@ -43,12 +27,10 @@ class FakeRecorder:
 def test_single_event_is_saved_after_post_roll(make_event: MakeEvent) -> None:
     scheduler = ClipScheduler(POLICY)
     scheduler.add(make_event(0))
-    assert scheduler.next_due() == ts(4).mono
     assert scheduler.pop_due(ts(3.99).mono) == []
     [clip] = scheduler.pop_due(ts(4).mono)
     assert clip.started_at == ts(0)
     assert scheduler.pending_count == 0
-    assert scheduler.next_due() is None
 
 
 def test_multikill_extends_the_same_clip(make_event: MakeEvent) -> None:
@@ -74,7 +56,7 @@ def test_extension_is_capped_and_later_events_start_a_new_clip(make_event: MakeE
 
 
 def test_with_a_merge_gap_events_chain_until_the_extension_ends(make_event: MakeEvent) -> None:
-    scheduler = ClipScheduler(ClipPolicy(post_roll_s=4.0, max_extension_s=40.0, merge_gap_s=15.0))
+    scheduler = ClipScheduler(ClipPolicy(post_roll_s=4.0, max_chain_s=40.0, merge_gap_s=15.0))
     for t in (0, 9.5, 20):  # each within 15 s of the previous one: one clip
         scheduler.add(make_event(t))
     assert scheduler.pending_count == 1
@@ -109,7 +91,7 @@ def test_events_must_arrive_in_time_order(make_event: MakeEvent) -> None:
 
 def test_policy_validation() -> None:
     with pytest.raises(ValueError):
-        ClipPolicy(post_roll_s=-1, max_extension_s=10)
+        ClipPolicy(post_roll_s=-1, max_chain_s=10, merge_gap_s=1)
 
 
 # --- naming -----------------------------------------------------------------------------
@@ -171,7 +153,7 @@ def test_move_clip_retries_while_file_is_locked(
     def flaky_move(a: Path, b: Path) -> object:
         calls["n"] += 1
         if calls["n"] < 3:
-            raise PermissionError("locked by OBS")
+            raise PermissionError("locked by a player")
         return real_move(a, b)
 
     monkeypatch.setattr("finals_clipper.clips.shutil.move", flaky_move)
@@ -194,66 +176,6 @@ def test_move_clip_gives_up_after_all_attempts(
     with pytest.raises(PermissionError):
         move_clip(src, tmp_path / "out.mp4", attempts=2, sleep=lambda _: None)
     assert src.exists()
-
-
-# --- manager ----------------------------------------------------------------------------
-
-
-def test_manager_saves_due_clips_and_files_them_in_order(
-    tmp_path: Path, make_event: MakeEvent
-) -> None:
-    recorder = FakeRecorder()
-    out = tmp_path / "clips"
-    manager = ClipManager(recorder, POLICY, out, TEMPLATE)
-
-    manager.on_event(make_event(0))
-    manager.on_event(make_event(1))
-    manager.on_event(make_event(30, DEATH))
-    assert manager.tick(ts(4).mono) == []
-    assert recorder.saves == 0
-
-    assert len(manager.tick(ts(5).mono)) == 1
-    assert len(manager.tick(ts(34).mono)) == 1
-    assert recorder.saves == 2
-    assert manager.awaiting_file_count == 2
-
-    first = tmp_path / "Replay 1.mp4"
-    second = tmp_path / "Replay 2.mp4"
-    first.write_text("1")
-    second.write_text("2")
-    assert manager.on_replay_saved(first) == out / "2026-12-11" / "16-20-05_elim-x2.mp4"
-    assert manager.on_replay_saved(second) == out / "2026-12-11" / "16-20-35_death-x1.mp4"
-    assert (out / "2026-12-11" / "16-20-35_death-x1.mp4").read_text() == "2"
-    assert manager.awaiting_file_count == 0
-
-
-def test_manager_flush_saves_everything_now(tmp_path: Path, make_event: MakeEvent) -> None:
-    recorder = FakeRecorder()
-    manager = ClipManager(recorder, POLICY, tmp_path, TEMPLATE)
-    manager.on_event(make_event(0))
-    assert len(manager.flush()) == 1
-    assert recorder.saves == 1
-    assert manager.pending_count == 0
-
-
-def test_unrequested_replay_is_left_alone(tmp_path: Path) -> None:
-    manager = ClipManager(FakeRecorder(), POLICY, tmp_path / "clips", TEMPLATE)
-    stray = tmp_path / "manual.mp4"
-    stray.write_text("x")
-    assert manager.on_replay_saved(stray) is None
-    assert stray.exists()
-
-
-def test_failed_save_does_not_leave_a_stale_request(make_event: MakeEvent) -> None:
-    class BrokenRecorder(FakeRecorder):
-        def save(self) -> None:
-            raise ConnectionError("OBS is gone")
-
-    manager = ClipManager(BrokenRecorder(), POLICY, Path("unused"), TEMPLATE)
-    manager.on_event(make_event(0))
-    with pytest.raises(ConnectionError):
-        manager.tick(ts(10).mono)
-    assert manager.awaiting_file_count == 0
 
 
 def test_a_move_that_fails_midway_leaves_no_half_copy(

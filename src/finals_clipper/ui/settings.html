@@ -36,11 +36,6 @@
   #bar.error .acts .btn:not(.primary) { border-color: #4A2326; color: var(--error); }
   #bar.sticky { position: sticky; top: 12px; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
 
-  /* OBS set-up lists */
-  .setup-list { margin: 12px 0 0; padding-left: 20px; color: var(--text-2); }
-  .setup-list li { margin: 4px 0; }
-  .setup-list.done li::marker { color: var(--ok); }
-
   /* section cards */
   .card { padding: 8px 24px; scroll-margin-top: 90px; }
   .card > h2 { font-size: 18px; font-weight: 600; margin: 16px 0 4px; }
@@ -79,13 +74,6 @@
   .window .mark { flex: none !important; width: 4px; padding: 0 !important; background: var(--accent); }
   .window .post { background: #3A3220; color: #F5D58E; }
 
-  /* OBS password */
-  .pw-state { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 4px; }
-  .pw-state .pill .dot { width: 6px; height: 6px; box-shadow: none; }
-  .pw-state .where { font-size: 13px; color: var(--dim); }
-  .pw-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0 20px; }
-  .pw-row .input { flex: 0 1 320px; }
-
   /* the whole file */
   details.card { padding: 18px 24px; }
   details.card > summary { cursor: pointer; font-family: var(--font-display); font-size: 18px; font-weight: 600; }
@@ -117,39 +105,6 @@
 
     <div class="content" id="sections"></div>
 
-    <section class="panel card" id="obs-setup" data-menu="Настройка OBS">
-      <h2>Настройка OBS</h2>
-      <div class="pw-state" id="setup-state"><span class="pill"><span class="dot"></span>проверяю…</span></div>
-      <ul class="setup-list" id="setup-problems" hidden></ul>
-      <p class="note">Клипперу нужны профиль OBS с буфером повтора, сцена с захватом игры по её
-        exe и включённый WebSocket с паролем. Кнопка создаёт то, чего нет, и правит то, что
-        есть, в профиле и коллекции сцен клиппера: ваши остальные профили и сцены не меняются,
-        а всё, что меняется, сначала копируется в папку резервной копии OBS. Пароль WebSocket
-        сохраняется в переменной Windows, как в карточке ниже. OBS должен быть закрыт.</p>
-      <div class="pw-row">
-        <button class="btn small primary" id="setup-run">Настроить OBS</button>
-        <a class="btn small" id="setup-download" href="https://obsproject.com/download" target="_blank" rel="noopener" hidden>Скачать OBS</a>
-      </div>
-      <ul class="setup-list done" id="setup-done" hidden></ul>
-    </section>
-
-    <section class="panel card" id="obs-password" data-menu="Пароль OBS">
-      <h2>Пароль OBS WebSocket</h2>
-      <div class="pw-state">
-        <span id="pw-here" class="pill"></span>
-        <span id="pw-saved" class="pill"></span>
-        <span class="where"><span class="mono" id="pw-name"></span> · хранится только в переменной Windows</span>
-      </div>
-      <p class="note">Пароль из OBS: Инструменты → Настройки сервера WebSocket. Он хранится не в
-        файле, а в переменной Windows вашей учётной записи: его увидят и это приложение сразу,
-        и программы, запущенные позже. Обратно на страницу он не показывается.</p>
-      <div class="pw-row">
-        <input type="password" class="input mono" id="pw" autocomplete="new-password" placeholder="новый пароль" aria-label="Новый пароль OBS">
-        <button class="btn small" id="pw-set">Сохранить пароль</button>
-        <button class="btn small danger" id="pw-clear">Убрать</button>
-      </div>
-    </section>
-
     <section class="panel card" id="app" data-menu="Приложение">
       <h2>Приложение</h2>
       <div class="field">
@@ -163,7 +118,7 @@
         <div class="info">
           <span class="name">Перезапуск</span>
           <span class="help" id="restart-help">Настройки читаются при запуске: сохранённые изменения
-            вступают в силу после перезапуска. Пароль OBS — сразу.</span>
+            вступают в силу после перезапуска.</span>
         </div>
         <div class="ctl"><button class="btn" id="restart">Перезапустить приложение</button></div>
       </div>
@@ -171,15 +126,15 @@
         <div class="info">
           <span class="name">Сообщить о проблеме</span>
           <span class="help" id="report-help">Собирает в один zip журнал, настройки, проверки
-            и сведения о компьютере (Windows, экран, видеокарта, OBS). Паролей там нет. Пришлите
-            файл разработчику.</span>
+            и сведения о компьютере (Windows, экран, видеокарта). Пришлите файл
+            разработчику.</span>
         </div>
         <div class="ctl"><button class="btn" id="report">Собрать отчёт</button></div>
       </div>
       <div class="field">
         <div class="info">
           <span class="name">Мастер настройки</span>
-          <span class="help">Три шага первого запуска: клипы и клавиша, OBS, готово.</span>
+          <span class="help">Папка клипов, клавиша и уведомления, как при первом запуске.</span>
         </div>
         <div class="ctl"><a class="btn" href="/welcome">Открыть мастер</a></div>
       </div>
@@ -208,8 +163,6 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
 let form = null;         // the last /api/settings answer
 const fields = {};       // key -> {item, el, read, row}
 let restartHint = false; // something was saved and the app has not restarted since
-const pwPanel = $("obs-password"); // shown right after the OBS section
-const setupPanel = $("obs-setup"); // and the OBS set-up before it
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? {} : {
@@ -294,13 +247,6 @@ function control(item) {
         read = () => el.value;
       }
       break;
-    case "paths":
-      el = Object.assign(document.createElement("textarea"), { id, className: "input mono" });
-      el.value = (item.value || []).join("\n");
-      el.rows = Math.max(2, (item.value || []).length + 1);
-      el.spellcheck = false;
-      read = () => el.value.split("\n").map((s) => s.trim()).filter(Boolean);
-      break;
     default:
       el = Object.assign(document.createElement("input"), {
         type: "text", id, value: item.value ?? "",
@@ -313,7 +259,6 @@ function control(item) {
 }
 
 function original(item) {
-  if (item.kind === "paths") return item.value || [];
   if (item.kind === "choice" || item.kind === "text" || item.kind === "path")
     return item.value ?? "";
   return item.value;
@@ -404,14 +349,9 @@ function render(data, keep = {}) {
   for (const k of Object.keys(fields)) delete fields[k];
   const used = new Set();
   const menu = [];
-  let pwPlaced = false;
   const dev = !!data.developer; // developer mode: every setting and the raw file
-  // What is recorded with: the other recorder's settings and OBS's panels stay out of the way.
-  const recorder = data.sections.flatMap((s) => s.items).find((i) => i.key === "session.recorder");
-  const builtin = (("session.recorder" in keep ? keep["session.recorder"] : recorder?.value) === "builtin");
-  const other = builtin ? "obs." : "builtin.";
   for (const sec of data.sections) {
-    const items = sec.items.filter((i) => (dev || !i.advanced) && !(i.key.startsWith(other) && !dev));
+    const items = sec.items.filter((i) => dev || !i.advanced);
     if (!items.length) continue;
     const s = document.createElement("section");
     s.className = "panel card";
@@ -421,7 +361,7 @@ function render(data, keep = {}) {
     for (const item of items) {
       const row = document.createElement("div");
       const { el, read } = control(item.key in keep ? { ...item, value: keep[item.key] } : item);
-      const wide = item.kind === "path" || item.kind === "paths";
+      const wide = item.kind === "path";
       row.className = "field" + (wide ? " wide" : "");
       const labelTag = el.tagName === "DIV"
         ? `<span class="name" id="${el.id}-l">${esc(item.label)}</span>`
@@ -438,47 +378,19 @@ function render(data, keep = {}) {
       el.addEventListener("input", edited);
       el.addEventListener("change", edited);
       fields[item.key] = { item, el, read, row, err };
-      if (item.key === "session.recorder") // the other recorder's settings come and go with it
-        el.addEventListener("change", () => { const keep = changes(); render(form, keep); refreshDirty(); });
       s.appendChild(row);
       if (item.key === "clip.post_roll_s" && fields["clip.pre_roll_s"])
         s.appendChild(clipWindow(fields["clip.pre_roll_s"], fields[item.key]));
     }
     box.appendChild(s);
-    if (!pwPlaced && !builtin && items.some((i) => i.key.startsWith("obs."))) {
-      for (const panel of [setupPanel, pwPanel]) {
-        box.appendChild(panel);
-        menu.push([panel.id, panel.dataset.menu]);
-      }
-      pwPlaced = true;
-    }
-  }
-  setupPanel.hidden = pwPanel.hidden = builtin; // no OBS to set up
-  if (!pwPlaced && !builtin) {
-    for (const panel of [setupPanel, pwPanel]) {
-      box.appendChild(panel);
-      menu.push([panel.id, panel.dataset.menu]);
-    }
   }
   $("raw-box").hidden = !dev;
   for (const id of dev ? ["app", "raw-box"] : ["app"]) menu.push([id, $(id).dataset.menu]);
   $("menu").innerHTML = menu.map(([id, title]) => `<a href="#${esc(id)}">${esc(title)}</a>`).join("");
   spy();
 
-  // OBS password, autostart, restart
-  const pw = data.obs_password;
-  $("pw-name").textContent = pw.name;
-  $("pw-here").innerHTML = `<span class="dot"></span>` + (pw.here ? "приложение его знает" : "приложение его не знает");
-  $("pw-here").className = "pill " + (pw.here ? "ok" : "warn");
-  $("pw-saved").innerHTML = `<span class="dot"></span>` + (pw.saved ? "сохранён в Windows" : "не сохранён в Windows");
-  $("pw-saved").className = "pill " + (pw.saved ? "ok" : "warn");
-  $("pw-clear").disabled = !pw.here && !pw.saved;
   $("autostart").checked = !!data.autostart;
   $("autostart").disabled = data.autostart === null;
-  $("restart").disabled = !data.can_restart;
-  if (!data.can_restart)
-    $("restart-help").textContent = "Это приложение запущено так, что само не перезапускается: " +
-      "закройте его и запустите снова, чтобы применить сохранённое.";
   if (!$("raw").dataset.edited) $("raw").value = data.text;
   refreshDirty();
 }
@@ -511,9 +423,7 @@ function saved(data) {
   restartHint = true;
   delete $("raw").dataset.edited;
   render(data);
-  say(form.can_restart
-    ? "Сохранено. Изменения вступят в силу после перезапуска приложения."
-    : "Сохранено. Изменения вступят в силу, когда приложение запустится снова.", "ok");
+  say("Сохранено. Изменения вступят в силу после перезапуска приложения.", "ok");
 }
 
 $("save").onclick = async () => {
@@ -536,60 +446,6 @@ $("raw-save").onclick = async () => {
   try { saved(await api("/api/settings/text", { text: $("raw").value })); }
   catch (e) { say("Файл не сохранён:\n" + e.message, "error"); }
 };
-
-async function setPassword(value) {
-  try {
-    const { obs_password } = await api("/api/settings/obs-password", { password: value });
-    form.obs_password = { ...form.obs_password, ...obs_password }; // the answer has no name
-    $("pw").value = "";
-    render(form, changes());
-    say(value ? "Пароль сохранён: OBS переподключится через пару секунд." : "Пароль убран.", "ok");
-  } catch (e) { say("Пароль не сохранён: " + e.message, "error"); }
-}
-$("pw-set").onclick = () => {
-  if (!$("pw").value) { say("Введите пароль.", "warn"); return; }
-  setPassword($("pw").value);
-};
-$("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pw-set").click(); });
-$("pw-clear").onclick = () => {
-  if (confirm("Убрать пароль OBS? Без него приложение не подключится к OBS, если там включена проверка.")) setPassword("");
-};
-
-// OBS set-up: what is missing, and the button that makes it
-function showSetup(s) {
-  const pill = (cls, text) => `<span class="pill ${cls}"><span class="dot"></span>${esc(text)}</span>`;
-  $("setup-state").innerHTML = !s.installed ? pill("error", "OBS не установлен")
-    : s.ready ? pill("ok", "OBS настроен для клиппера")
-    : pill("warn", "OBS не настроен для клиппера");
-  if (s.running && !s.ready) $("setup-state").innerHTML += pill("", "OBS запущен: закройте его перед настройкой");
-  $("setup-problems").hidden = s.ready || !s.problems.length;
-  $("setup-problems").innerHTML = s.problems.map((p) => `<li>${esc(p)}</li>`).join("");
-  $("setup-download").hidden = s.installed;
-  $("setup-run").hidden = !s.installed;
-  $("setup-run").textContent = s.ready ? "Настроить заново" : "Настроить OBS";
-  $("setup-run").className = "btn small " + (s.ready ? "" : "primary");
-}
-async function loadSetup() {
-  try { showSetup((await api("/api/settings/obs-setup")).obs_setup); }
-  catch (e) { $("setup-state").innerHTML = `<span class="pill error"><span class="dot"></span>${esc(e.message)}</span>`; }
-}
-$("setup-run").onclick = async () => {
-  $("setup-run").disabled = true;
-  try {
-    const { obs_setup } = await api("/api/settings/obs-setup", {});
-    showSetup(obs_setup);
-    $("setup-done").hidden = false;
-    $("setup-done").innerHTML = obs_setup.done.map((d) => `<li>${esc(d)}</li>`).join("") +
-      (obs_setup.backup ? `<li class="mute">резервная копия: <span class="mono">${esc(obs_setup.backup)}</span></li>` : "");
-    restartHint = true; // the running session still has the old OBS settings
-    say(form.can_restart
-      ? "OBS настроен. Перезапустите приложение, и клиппер будет запускать OBS сам, когда начнётся игра."
-      : "OBS настроен. Клиппер начнёт с ним работать после перезапуска.", "ok");
-    load(); // the password card and the paths may have changed
-  } catch (e) { say("OBS не настроен: " + e.message, "error"); loadSetup(); }
-  finally { $("setup-run").disabled = false; }
-};
-loadSetup();
 
 $("autostart").onchange = async () => {
   try {

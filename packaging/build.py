@@ -105,7 +105,7 @@ def main() -> int:
 # The packages inside the exe, whose licence texts go with it (THIRD-PARTY-NOTICES.txt).
 BUNDLED = (
     "numpy", "opencv-python", "pillow", "psutil", "pydantic", "pydantic-core", "pystray",
-    "tomlkit", "websocket-client", "dxcam", "comtypes", "six", "typing-extensions",
+    "tomlkit", "dxcam", "comtypes", "six", "typing-extensions",
     "annotated-types", "typing-inspection",
 )  # fmt: skip
 LICENCE_NAMES = ("licen", "copying", "notice", "authors")

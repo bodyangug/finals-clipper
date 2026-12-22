@@ -1,7 +1,7 @@
 """Screen capture: frames of the game as the player sees them (DXGI Desktop Duplication).
 
-Passive: it copies what Windows composes for the monitor, the same way OBS's display
-capture does. The game process is never touched.
+Passive: it copies what Windows composes for the monitor, the way screen recorders
+do. The game process is never touched.
 
 `ScreenSource` follows the game: while the game window is found, it captures that window's
 monitor and cuts out the window's drawing area, so ROI fractions are measured against the

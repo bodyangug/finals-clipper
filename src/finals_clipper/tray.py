@@ -1,10 +1,10 @@
 """The app in the notification area: no console window, a menu, and its state at a glance.
 
 The icon's dot shows what the app is doing: grey, no game; blue, the game is on (waiting
-for a match); red, a match is being clipped (recording or replay buffer); orange, something
+for a match); red, a match is being clipped; orange, something
 needs a look (the status page says what). Hovering shows the session's own summary. The
 menu opens the pages and the clip folder, turns starting with Windows on and off, and quits
-the app (a recording or a replay buffer in progress is stopped as when closing the console).
+the app (a match going on is ended: its clips are cut first).
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def tray_state(payload: dict[str, Any]) -> tuple[str, str]:
     summary = session["summary"] if session else "нет конфига"
     if session and session["level"] in ("warn", "error"):
         state = "attention"
-    elif session and summary.startswith(("матч идёт", "пишет")):
+    elif session and summary.startswith("матч идёт"):
         state = "clipping"
     elif game and game["level"] == "ok" and game["summary"].startswith("запущена"):
         state = "game"
@@ -107,7 +107,6 @@ def run_tray(
     config_path: Path,
     clip_dir: Callable[[], Path | None],
     quit: threading.Event | None = None,
-    developer: Callable[[], bool] = lambda: False,
     report: Callable[[], Path] | None = None,
 ) -> None:
     """Show the icon until Quit (or `quit` is set); `base` is the app's local address."""
@@ -140,11 +139,6 @@ def run_tray(
 
     menu = pystray.Menu(
         pystray.MenuItem(tr("Открыть"), lambda: webbrowser.open(base + "/"), default=True),
-        pystray.MenuItem(
-            tr("Записи"),
-            lambda: webbrowser.open(base + "/records"),
-            visible=lambda item: developer(),
-        ),
         pystray.MenuItem(tr("Клипы"), lambda: webbrowser.open(base + "/clips")),
         pystray.MenuItem(tr("Папка клипов"), lambda: open_folder(clip_dir())),
         pystray.MenuItem(tr("Настройки"), lambda: webbrowser.open(base + "/settings")),

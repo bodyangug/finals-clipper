@@ -11,13 +11,14 @@ from finals_clipper.config import (
     ClipConfig,
     ConfigError,
     DetectionConfig,
-    ObsConfig,
     Roi,
     load_config,
 )
 from finals_clipper.events import EventType
 
-REPO_CONFIG = Path(__file__).resolve().parents[1] / "config.toml"
+DEFAULT_CONFIG = (
+    Path(__file__).resolve().parents[1] / "src" / "finals_clipper" / "default_config.toml"
+)
 
 MINIMAL = """
 [capture.roi.elimination]
@@ -40,11 +41,11 @@ def write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_repository_config_is_valid() -> None:
-    config = load_config(REPO_CONFIG)
+def test_the_default_config_is_valid() -> None:
+    config = load_config(DEFAULT_CONFIG)
     assert config.game.process_names == ("Discovery-d.exe", "Discovery.exe")
     assert EventType.ELIMINATION in config.detection
-    assert config.obs.process.profile == "FinalsClipper"
+    assert config.recording.codec == "hevc_nvenc" and config.session.enabled
 
 
 def test_defaults_and_relative_paths(tmp_path: Path) -> None:
@@ -54,7 +55,7 @@ def test_defaults_and_relative_paths(tmp_path: Path) -> None:
     assert rule.consecutive_frames == 2
     assert rule.templates == [tmp_path.resolve() / "templates" / "elim.png"]
     assert config.clip.output_dir == tmp_path.resolve() / "clips"
-    assert config.obs.port == 4455
+    assert config.recording.buffer_s == 90
 
 
 def test_absolute_paths_are_kept(tmp_path: Path) -> None:
@@ -127,12 +128,51 @@ def test_bad_filename_template_is_rejected(template: str, message: str) -> None:
         ClipConfig(output_dir=Path("clips"), filename=template)
 
 
-def test_obs_password_comes_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    obs = ObsConfig(password_env="TEST_OBS_PW")
-    monkeypatch.delenv("TEST_OBS_PW", raising=False)
-    assert obs.password() is None
-    monkeypatch.setenv("TEST_OBS_PW", "secret")
-    assert obs.password() == "secret"
+OLD = """
+[obs]
+port = 4455
+password_env = "OBS_WS_PASSWORD"
+save_hotkey = "F9"
+
+[obs.process]
+exe = "C:/obs/obs64.exe"
+
+[review]
+recordings_dirs = ["D:/recordings"]
+
+[storage]
+max_gb = 100
+
+[builtin]
+cq = 20
+audio = false
+
+[session]
+enabled = true
+mode = "live"
+recorder = "builtin"
+match_only = true
+delete_source = false
+"""
+
+
+def test_a_config_of_an_earlier_version_loads(tmp_path: Path) -> None:
+    text = MINIMAL.replace(
+        'output_dir = "clips"', 'output_dir = "clips"\nmax_extension_s = 10.0'
+    ).replace("[detection.elimination]", "[detection.elimination]\nocr_keywords = []")
+    config = load_config(write(tmp_path, text + OLD))
+    assert config.session.enabled
+    assert config.clip.save_key == "F9"  # moved from [obs]
+    assert (config.recording.cq, config.recording.audio) == (20, False)  # was [builtin]
+
+    both = text + OLD + "\n[recording]\ncq = 28\n"  # what the settings page writes now
+    config = load_config(write(tmp_path, both))
+    assert (config.recording.cq, config.recording.audio) == (28, False)
+
+
+def test_the_new_place_of_the_save_key_wins(tmp_path: Path) -> None:
+    text = MINIMAL + 'save_hotkey = "none"\n' + OLD
+    assert load_config(write(tmp_path, text)).clip.save_key is None
 
 
 def test_config_is_immutable(tmp_path: Path) -> None:

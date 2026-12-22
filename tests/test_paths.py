@@ -41,7 +41,6 @@ def test_a_first_start_writes_a_working_config(home: Path, tmp_path: Path) -> No
     assert not ensure_config(path)  # never overwritten
     config = load_config(path)
     assert config.clip.output_dir == tmp_path / "Videos" / "FC"
-    assert config.review.recordings_dirs == []
     assert config.session.log_file == home.resolve() / "logs" / "session.log"
     templates = [t for rule in config.detection.values() for t in rule.templates]
     templates += [config.session.match_template, *config.player_state.own_row_templates.values()]

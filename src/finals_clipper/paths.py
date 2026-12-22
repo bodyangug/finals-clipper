@@ -1,6 +1,6 @@
 """Where the app's files live, run from the project or as a built exe.
 
-The user's files (config.toml, logs, scans) live in one folder of their own: %APPDATA%\\Finals
+The user's files (config.toml, logs) live in one folder of their own: %APPDATA%\\Finals
 Clipper, or FINALS_CLIPPER_HOME. The app's own files (the detector's templates, the default
 config) come with it: next to the code in the project, inside the bundle in the exe. A
 config.toml in the current folder wins when run from the project, as before.
@@ -24,7 +24,7 @@ def frozen() -> bool:
 
 
 def app_home() -> Path:
-    """The user's folder: config, logs, scan cache."""
+    """The user's folder: config, logs."""
     if override := os.environ.get(HOME_ENV):
         return Path(override)
     if appdata := os.environ.get("APPDATA"):

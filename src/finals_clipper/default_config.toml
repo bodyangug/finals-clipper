@@ -3,14 +3,13 @@
 # folder; templates/... missing here come with the app.
 
 [app]
-# true: show the developer's tools (recordings, what the detector sees, every setting).
+# true: show the developer's tools (what the detector sees, every setting).
 developer = false
 language = "auto"   # "ru", "en"; auto: Russian when Windows' language, format or a keyboard is
 
 [game]
 # Discovery.exe is the launcher; the game itself runs as Discovery-d.exe.
 process_names = ["Discovery-d.exe", "Discovery.exe"]
-require_foreground = true
 
 [capture]
 fps = 30
@@ -20,7 +19,7 @@ template_resolution = [2560, 1440]   # the templates below were cut at this scre
 # The popup line "ELIMINATED <name>" / "ASSIST <name>" sits under the crosshair and is
 # centred as a whole, so the word moves left as the name gets longer: the ROI is wide.
 # Templates are the bare words cut from a 2560x1440 recording; another resolution or HUD
-# scale needs new ones (finals-clipper calibrate).
+# scale needs new ones.
 [capture.roi.elimination]
 x = 0.30
 y = 0.62
@@ -40,13 +39,12 @@ templates = ["templates/elimination_light.png", "templates/elimination_dark.png"
 # 1.0 stays for the YouTube match. Every scale costs one more match per template.
 scales = [0.9125, 1.0]
 threshold = 0.82
-uncertain_low = 0.70        # 0.70..0.82 -> confirm with OCR
+uncertain_low = 0.70        # 0.70..0.82: near misses, kept out
 consecutive_frames = 2
 # The popup stays up to ~3.6 s and its score dips while it animates, so one popup must not
 # count twice. But a second kill's popup follows the first one as soon as it is gone (~3.7-3.9 s
 # later) or even replaces it (~3.2 s): 4.0 lost such kills. 3.4 already splits one popup in two.
 cooldown_s = 3.6
-ocr_keywords = ["ELIMINATED"]
 
 [capture.roi.revive]
 x = 0.30
@@ -61,19 +59,17 @@ threshold = 0.82
 uncertain_low = 0.70
 consecutive_frames = 2
 cooldown_s = 3.6
-ocr_keywords = ["ASSIST"]
 
 [detection.revive]
-# Cut from this game's own 1440p recordings (2026-12-11 23:06 and 2026-12-12 17:35), so 1.0 is
+# Cut from this game's own 1440p recordings (2026-12-11 and 2026-12-12), so 1.0 is
 # this HUD; 1.0959 (= 1 / 0.9125) is the YouTube match's. The ASSIST templates score REVIVE
 # ~0.71, these ~0.97 (0.98-1.0 at the popup's best frame even on snow); kills and assists 0.73 at most.
 templates = ["templates/revive_light.png", "templates/revive_dark.png"]
 scales = [1.0, 1.0959]
 threshold = 0.82
-uncertain_low = 0.78        # ASSIST popups score up to ~0.74 here: keep them out of review
+uncertain_low = 0.78        # ASSIST popups score up to ~0.74 here
 consecutive_frames = 2
 cooldown_s = 3.6
-ocr_keywords = ["REVIVE"]
 
 [player_state]
 # While you are dead (killcam, spectating, team wiped) a red bar runs across the bottom of
@@ -93,32 +89,29 @@ own_row_threshold = 0.65   # own events 0.81-1.00, spectated teammates' 0.14-0.4
 [clip]
 pre_roll_s = 12             # video kept before an event (per type: [clip.window.<event>])
 post_roll_s = 4             # and after it
-max_extension_s = 10        # scans: a moment to review groups events within 10 s of its first
-live_chain_s = 40           # live mode: a clip chains events (merge_gap_s) for at most 40 s
+merge_gap_s = 15            # an event < 15 s after the previous one joins its clip...
+live_chain_s = 40           # ...for at most 40 s from the clip's first event
+                            # (pre_roll + 40 + post_roll must fit [recording] buffer_s)
+save_hotkey = "F8"          # saves the last hotkey_s seconds as a clip, while the game is in front; "none": off
+hotkey_s = 30               # a clip saved with the key keeps this much before the press
 share_caption = "Клип сделан с помощью Finals Clipper"  # with a copied clip on the clipboard; "": none
-keys = false                # live mode: note the game keys held in a match, for the key overlay
+keys = false                # note the game keys held in a match, for the key overlay
 keys_position = "middle-left"  # where the overlay goes: middle-/bottom-/top- + left/right
 keys_on_clip = true         # with keys: the overlay goes into the clip file when it is compressed
-hotkey_s = 30               # live mode: a clip saved with [obs] save_hotkey keeps this much before the press
-                            # (pre_roll + 40 + post_roll must fit OBS's 90 s replay buffer)
-merge_gap_s = 15            # recordings: an event < 15 s after the previous one joins its clip
 output_dir = "{clip_dir}"   # set when this file was made: Videos\Finals Clipper
-# Placeholders: {date} {time} {event} {count} {events} {score}. No extension: cut clips
-# are .mp4 (.mkv if the codec does not fit mp4), replays keep the extension OBS wrote.
+# Placeholders: {date} {time} {event} {count} {events} {score}. No extension:
+# clips are .mp4 (.mkv if the codec does not fit mp4).
 filename = "{time}_{event}-x{count}_s{score}"
 
-# Clips are cut without re-encoding, so they keep OBS's bitrate (~150 Mbit/s at 1440p60,
-# ~250 MB for a 15 s clip). Once the game is closed (after a session's clips are cut, after
-# a live session, at app start) each clip not yet re-encoded is encoded with codec, which
-# makes it ~6x smaller: av1_nvenc cq 34 measured VMAF 94 against the cut. Starting the
-# game stops the pass between clips. "copy" keeps clips as cut. `finals-clipper compress`
-# does all of them by hand.
+# Clips are cut without re-encoding. Once the game is closed (and at app start), the clips
+# that need it are encoded once more: to lay the key overlay on them, or because they are
+# big (over 40 Mbit/s). Starting the game stops the pass between clips. "copy" keeps clips
+# as cut. `finals-clipper compress` does the pass by hand.
 [clip.encode]
 codec = "auto"              # the GPU's best: av1_nvenc, else HEVC / H.264 (NVIDIA, AMD, Intel); "copy": as cut
 cq = 34                     # constant quality: higher is smaller and worse (30: ~55 MB, 38: ~33 MB)
 preset = "p6"
 keyframe_s = 2
-between_matches = true      # also between matches, in the game's menus; false: once the game is closed
 
 [clip.window.assist]
 pre_roll_s = 10
@@ -135,77 +128,29 @@ keep_min_score = 0          # clips below this are deleted keep_low_days after c
 keep_low_days = 7           # (finals-clipper prune); keep_min_score = 0 keeps everything
 keep_max_gb = 0             # all clips together at most this big: the lowest-scoring go first; 0 = no limit
 
-[obs]
-save_hotkey = "F8"          # saves the last clip.hotkey_s seconds as a clip; OBS reads the key; "none": off
-host = "localhost"
-port = 4455
-password_env = "OBS_WS_PASSWORD"   # the password itself is never stored in this file
-
-[obs.process]
-manage = true                        # the clipper starts and closes OBS itself
-exe = "C:/Program Files/obs-studio/bin/64bit/obs64.exe"
-profile = "FinalsClipper"
-collection = "FinalsClipper"
-startup_timeout_s = 30
-close_delay_s = 60                   # close OBS this long after the game exits
-
-[review]
-# `finals-clipper review` opens a dashboard of the recordings in these folders: scan one,
-# walk through its moments, correct what the detector got wrong, add what it missed.
-recordings_dirs = []        # OBS's recording folder(s), e.g. ["D:/video"]
-fps = 30                    # = capture.fps: streak lengths in [detection] count these frames
-hwaccel = "cuda"            # decode on the GPU while scanning
-scan_threads = 8            # frames matched at once: ~6x real time instead of ~1.4x
-
 [session]
-# Session mode: while the app runs (finals-clipper ui, or finals-clipper session without the
-# page), OBS records every game: started hidden when the game starts, recording stopped when
-# it exits, clips cut from the recording right after, OBS closed close_delay_s later.
+# While the app runs, it waits for the game and clips its matches. A match is on while the
+# loadout key labels Q 1 2 3 4 are at the bottom right of the screen (looked for every 2 s).
+# While dead the labels are gone, but the red death bar is up (a team wipe: 80 s); the match
+# is over once neither has been seen for match_end_s.
 enabled = true
-start_after_s = 3           # the game must run this long before recording starts
+start_after_s = 3           # the game must run this long before the capture starts
 stop_after_s = 15           # and be gone this long before it stops
-process = true              # cut clips from the recording after the game
-process_during_game = false # true: cut each match right away, while the next one is played
-delete_source = false       # keep the recording: it can still be reviewed in the dashboard
-min_free_gb = 20            # warn when the recording drive has less free space
+min_free_gb = 20            # warn when a drive in use has less free space
 log_file = "logs/session.log"
-# Only matches are recorded, not the menus: from game start OBS runs without recording, and
-# every 2 s the clipper looks at the game (a screenshot of OBS's game capture) for the
-# loadout key labels Q 1 2 3 4 at the bottom right. Recording starts once they have been
-# on screen for match_start_s. While dead the labels are gone, but the red death bar is up
-# (a team wipe: 80 s); recording stops once neither has been seen for match_end_s, so each
-# tournament round is its own recording, without the summary, bracket and loadout screens.
-match_only = true
-# mode = "record": OBS records each match; clips are cut from the recording after the game,
-# and the recording can be reviewed. mode = "live": no recording. During a match OBS keeps
-# its replay buffer (90 s in the FinalsClipper profile) and the screen is watched at
-# capture.fps; a clip chains events as recordings do (merge_gap_s, up to live_chain_s) and
-# is saved from the buffer once nothing more can join, then cut to its window. dry_run = true
-# only logs the clips it would save.
-mode = "live"
-recorder = "obs"            # who captures the game: "obs" (its replay buffer) or "builtin" (the app itself, no OBS)
-dry_run = false
-cut_after_match = true        # live mode: in a match only save the buffer; cut clips when it ends
-notify = true                 # Windows notifications: a match's clips, a clip saved with the hotkey
+dry_run = false             # true: only log the clips it would save
+cut_after_match = true      # in a match only save the buffer; cut clips when it ends
+notify = true               # Windows notifications: a match's clips, a clip saved with the hotkey
 match_start_s = 2
-match_end_s = 30              # in a round, neither is seen for 14 s at most (32 recordings)
+match_end_s = 30            # in a round, neither is seen for 14 s at most (32 recordings)
 match_template = "templates/match_hud.png"
 match_threshold = 0.6
 
-[builtin]
-# The built-in recorder ([session] recorder = "builtin"): the game's window captured by
-# ffmpeg on the GPU into a rolling buffer on disk; a clip is cut out of it like out of OBS's.
+[recording]
+# The game's window captured by ffmpeg on the GPU into a rolling buffer on disk; clips are
+# cut out of it.
 codec = "hevc_nvenc"          # NVIDIA: hevc_nvenc, h264_nvenc or av1_nvenc
 cq = 23                       # constant quality: higher is smaller and worse
 fps = 60
 buffer_s = 90                 # seconds kept: pre_roll + live_chain + post_roll must fit
 audio = true                  # the game's sound only (not Discord, not the microphone)
-
-[storage]
-# A session recording takes ~1 GB a minute at 1440p. Once scanned (session mode scans it while
-# cutting its clips), a recording with no answers in its review is deleted keep_days after it
-# was made, together with its scan. Reviewed recordings (labelled data) and unscanned ones are
-# never deleted: delete those by hand on the recording's page. Runs after each session's
-# cutting, when the app starts, and with `finals-clipper prune`.
-keep_days = 7               # 0: never by age
-max_gb = 0                  # all recordings together at most this big: oldest deletable go first; 0: no limit

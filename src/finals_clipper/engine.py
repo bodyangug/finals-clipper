@@ -76,10 +76,6 @@ class EventEngine:
     def from_config(cls, config: AppConfig) -> Self:
         return cls({kind: EventRule.from_config(cfg) for kind, cfg in config.detection.items()})
 
-    @property
-    def event_types(self) -> frozenset[EventType]:
-        return frozenset(self._rules)
-
     def feed(self, at: Timestamp, scores: Mapping[EventType, float | None]) -> list[GameEvent]:
         """Process one frame.
 
@@ -101,11 +97,6 @@ class EventEngine:
             if event is not None:
                 fired.append(event)
         return fired
-
-    def reset(self) -> None:
-        """Forget all streaks and cooldowns, e.g. when detection is paused or a match ends."""
-        self._tracks = {kind: _Track() for kind in self._rules}
-        self._last_mono = None
 
     def _break_all_streaks(self) -> None:
         for track in self._tracks.values():

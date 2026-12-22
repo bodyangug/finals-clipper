@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-- Built-in recording, no OBS needed (experimental; the first-start wizard offers it, or
-  Settings → Session → "What captures the game"): the game's window captured by ffmpeg
-  (Windows.Graphics.Capture) and encoded on an NVIDIA GPU into a rolling buffer of
-  one-second pieces on disk, the game's own sound through Windows' process loopback
-  (Windows 11), the save key read by the app. A save is joined and remuxed to MP4; clips
-  are cut from it as from OBS's buffer. Settings → "Built-in recording": codec, quality,
-  fps, sound. With it, OBS's settings and set-up are out of the way.
+- **Removed: OBS and record mode.** The app records the game itself now, with nothing else to
+  install: the game's window captured by ffmpeg (Windows.Graphics.Capture) and encoded on an
+  NVIDIA GPU into a rolling buffer of one-second pieces on disk, the game's own sound through
+  Windows' process loopback (Windows 11), the save key read by the app. An NVIDIA card is
+  required. Gone with it: whole-match recordings, their review pages, and the commands
+  `review`, `calibrate`, `eval` and `process`. A config from before still loads: what is
+  retired is ignored, the save key and the recording's settings are taken over. The app does
+  not change what it once set up in OBS; its `FinalsClipper` profile and scenes can be
+  removed there by hand.
+- The first-start wizard has two steps: the folder and the key, then play.
 - Clips: pick several (the box on a card, Ctrl+click, Shift+click for a run, Ctrl+A) and
   copy them to the clipboard together, make their Discord copies in one go (all of them
   then on the clipboard), or delete them with one question.
@@ -16,28 +19,27 @@
   the match, the keys of its first minutes were gone by then (180 s were kept; an hour is).
 - A compressed clip that cannot replace the original because a player has it open is
   tried again for a few seconds instead of waiting for the next pass.
-- The built-in recording's sound is in step with the picture. It lagged ~0.2 s from the
+- The recording's sound is in step with the picture. It lagged ~0.2 s from the
   capture's start (more under load): ffmpeg counted the picture's time from the window's
   first frame and the sound's from its first sample. Both now count from the capture's
   launch; measured on a window that flashes and beeps at once: 180 ms before, 10-17 ms
   after (the window's own).
-- The built-in recording's sound no longer falls behind the picture. When Windows handed
+- The recording's sound no longer falls behind the picture. When Windows handed
   the game's sound over late, its time had already been filled with silence, and the late
   sound was kept as well: each time the sound slipped further behind, for the rest of the
   evening. Such sound is now dropped, and the log says how much (`process audio: … ms
   came late`).
-- With the built-in recording, clips are re-encoded only to lay their keys on, and only
-  after the game's exit: its clips are compact as cut (an evening's 71 clips: 3627 MB as
-  cut, 3612 MB re-encoded), so re-encoding them between matches only took the GPU's time.
-  OBS's clips (~150 Mbit/s) are re-encoded as before.
+- Clips are re-encoded only to lay their keys on or when their bitrate is high, and only
+  after the game's exit: they are compact as cut (an evening's 71 clips: 3627 MB as cut,
+  3612 MB re-encoded).
 - The game closing its window at exit is not reported as the capture failing.
-- The built-in recording deletes its buffer's pieces (~200 MB) when the game exits, once
+- The recording deletes its buffer's pieces (~200 MB) when the game exits, once
   what the match needed is saved, instead of leaving them until the next game.
-- When the built-in recording stops, the page says which ffmpeg ended, its exit code and
+- When the recording stops, the page says which ffmpeg ended, its exit code and
   its real reason, not a note on the sound's channel layout.
 - A session error that repeats every step is logged with its traceback once, then briefly
   (it once wrote the same traceback 487 times in a match).
-- The clips and recordings pages say the clipper does not answer when it is closed or
+- The clips page says the clipper does not answer when it is closed or
   restarting, instead of a fetch or JSON error.
 - Unused code removed; tests for the game's sound capture.
 

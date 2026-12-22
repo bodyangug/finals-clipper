@@ -23,7 +23,7 @@ import numpy as np
 from finals_clipper.detectors.template import resize_template, size_factor
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -91,14 +91,6 @@ class ScoreRow:
         result = cv2.matchTemplate(yellow, template, cv2.TM_CCOEFF_NORMED)
         best = float(np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0).max())
         return min(1.0, best)
-
-    def seen(
-        self, read: Callable[[float], NDArray[np.uint8]], kind: EventType, at_s: float, height: int
-    ) -> bool:
-        """Whether the row shows in any of the frames `read(t)` gives after the popup at `at_s`."""
-        if not self.knows(kind):
-            return False
-        return any(self.score(read(at_s + dt), kind, height) >= self.threshold for dt in SAMPLES_S)
 
     def _template(self, kind: EventType, frame_height: int) -> NDArray[np.uint8] | None:
         key = (kind, frame_height)

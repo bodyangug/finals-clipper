@@ -2,17 +2,16 @@ from __future__ import annotations
 
 import http.client
 import json
-import shutil
-import subprocess
 import threading
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import cv2
 import numpy as np
-import pytest
-from test_process import make_popup, write_clip
+from test_clip_files import write_clip
 from test_score_row import YELLOW, row_template, scene
 
 from finals_clipper.capture import crop_region
@@ -20,17 +19,24 @@ from finals_clipper.config import load_config
 from finals_clipper.detectors.score_row import ScoreRow
 from finals_clipper.events import EventType, GameEvent
 from finals_clipper.game import GameState
-from finals_clipper.obs import ObsAuthError, ObsState
-from finals_clipper.review.library import Library
-from finals_clipper.review.server import LibraryApp
-from finals_clipper.ui import status
-from finals_clipper.ui.live import LiveDetector, VideoFileSource
+from finals_clipper.ui.clips import ClipLibrary
+from finals_clipper.ui.live import LiveDetector
 from finals_clipper.ui.server import StatusApp
-from finals_clipper.ui.status import Level, check_clips, check_config, check_obs, recent_clips
+from finals_clipper.ui.status import Level, check_clips, check_config, recent_clips
 from finals_clipper.web import start_server
+
+if TYPE_CHECKING:
+    from finals_clipper.session import SessionRunner
 
 ELIM = EventType.ELIMINATION
 POPUP_AT = (520, 300)  # top-left of the popup in a 1280x720 frame
+
+
+def make_popup(word: str) -> np.ndarray:
+    img = np.full((70, 240, 3), 20, dtype=np.uint8)
+    cv2.rectangle(img, (3, 3), (236, 66), (0, 200, 255), 3)
+    cv2.putText(img, word, (14, 47), cv2.FONT_HERSHEY_DUPLEX, 1.0, (255, 255, 255), 2)
+    return img
 
 
 def no_game(names: Sequence[str]) -> GameState:
@@ -62,12 +68,6 @@ cooldown_s = 1.0
 
 [clip]
 output_dir = "clips"
-
-[obs]
-port = 1  # nothing listens there: tests never reach a real OBS
-
-[obs.process]
-exe = "{(root / "obs64.exe").as_posix()}"
 """,
         encoding="utf-8",
     )
@@ -101,33 +101,37 @@ def test_check_config(tmp_path: Path) -> None:
     assert config is None and check.level is Level.ERROR
 
 
-def test_check_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = load_config(write_config(tmp_path))
-    monkeypatch.delenv("OBS_WS_PASSWORD", raising=False)
-    # Not the real %APPDATA%: a running OBS keeps its crash marker there.
-    monkeypatch.setattr(status, "sentinel_dir", lambda: tmp_path / "sentinel")
-    up, down = (lambda name: True), (lambda name: False)
-    assert check_obs(config.obs, probe_port=lambda h, p: True, is_running=up).level is Level.ERROR
+def test_the_recording_card_follows_the_capture(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    game = [no_game(["Discovery.exe"])]
+    said: list[str | None] = [None]
+    on = [False]
+    capture = SimpleNamespace(
+        folder=tmp_path / ".buffer",
+        recording=False,
+        alive=lambda: on[0],
+        problem=lambda: said[0],
+    )
 
-    (tmp_path / "obs64.exe").write_bytes(b"")
-    stopped = check_obs(config.obs, probe_port=lambda h, p: False, is_running=down)
-    assert stopped.level is Level.OFF and stopped.summary.startswith("не запущен")
-    no_ws = check_obs(config.obs, probe_port=lambda h, p: False, is_running=up)
-    assert no_ws.level is Level.WARN and "WebSocket выключен" in no_ws.summary
-    assert ("процесс", "запущен") in no_ws.details
-    # No password set: fine while OBS's WebSocket needs none, a warning once it asks for one.
-    open_ws = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up)
-    assert open_ws.level is Level.OK
+    def card(session: object) -> tuple[str, str]:
+        app = StatusApp(
+            path, locate=lambda names: game[0], session=cast("SessionRunner | None", session)
+        )
+        check = app._check_recording()
+        assert ("звук", "только игра") in check.details
+        return check.level.value, check.summary
 
-    def asks() -> ObsState:
-        raise ObsAuthError("authentication failed")
-
-    locked = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up, query=asks)
-    assert locked.level is Level.WARN and "Пароль OBS" in locked.summary
-    monkeypatch.setenv("OBS_WS_PASSWORD", "Zq7-secret")
-    ok = check_obs(config.obs, probe_port=lambda h, p: True, is_running=up)
-    assert ok.level is Level.OK
-    assert "Zq7-secret" not in json.dumps(ok.payload())  # the password itself is never shown
+    session = SimpleNamespace(recorder=capture)
+    assert card(None) == ("off", "сессия выключена")
+    assert card(session) == ("off", "ждёт игру")
+    on[0] = True
+    assert card(session) == ("ok", "окно игры, ждёт матч")
+    capture.recording = True
+    assert card(session) == ("ok", "окно игры, буфер идёт (матч)")
+    on[0] = False
+    game[0] = GameState("Discovery.exe", (42,), None, foreground=False, foreground_process=None)
+    said[0] = "No capable devices found"  # not an NVIDIA card, say
+    assert card(session) == ("warn", "No capable devices found")
 
 
 def test_check_clips_lists_newest_first(tmp_path: Path) -> None:
@@ -319,7 +323,7 @@ def test_live_detector_rescales_templates_to_the_frame(tmp_path: Path) -> None:
             "checks"
         ]
     }
-    assert list(checks) == ["game", "source", "detector", "obs", "session", "clips", "config"]
+    assert list(checks) == ["game", "source", "detector", "recording", "session", "clips", "config"]
     assert checks["detector"]["level"] == "ok"  # a known scale is not a problem
     assert ["разрешение", "кадр 1280×720, шаблоны сняты под 2560×1440: масштаб ×0.5"] in checks[
         "detector"
@@ -330,67 +334,36 @@ def test_live_detector_rescales_templates_to_the_frame(tmp_path: Path) -> None:
 # --- server --------------------------------------------------------------------------------
 
 
-def get(port: int, path: str, host: str | None = None, headers: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+def get(port: int, path: str, host: str | None = None):  # type: ignore[no-untyped-def]
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", path, headers={"Host": host or f"127.0.0.1:{port}", **(headers or {})})
+    conn.request("GET", path, headers={"Host": host or f"127.0.0.1:{port}"})
     res = conn.getresponse()
     return res.status, res.getheader("Content-Type"), res.read()
 
 
-def test_server_serves_status_previews_and_only_real_clips(tmp_path: Path) -> None:
+def test_server_serves_status_and_previews(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     live = LiveDetector(config, ListSource([]), preview_every_s=0.0)
     for t, f in popup_frames()[:15]:
         live.process(t, f)
-    clip = write_clip(tmp_path / "clips" / "2026-12-11", "16-20-10_elim-x1_s10", 10, datetime.now())
-    (tmp_path / "clips" / "secret.mp4").write_bytes(b"no sidecar")
+    write_clip(tmp_path / "clips" / "2026-12-11", "16-20-10_elim-x1_s10", 10, datetime.now())
     app = StatusApp(tmp_path / "config.toml", live, locate=no_game)
-    server = start_server(LibraryApp(Library([], lambda: config)), app)
+    server = start_server(ClipLibrary(config), app)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        status, ctype, body = get(port, "/")
+        status, _, body = get(port, "/")
         assert status == 200 and b"Finals Clipper" in body and "Состояние".encode() in body
-        assert get(port, "/records")[0] == 200
-        assert get(port, "/api/obs.jpg")[0] == 404  # OBS is not running in tests
+        assert get(port, "/api/capture.jpg")[0] == 404  # nothing is captured in tests
         status, _, body = get(port, "/api/status")
         data = json.loads(body)
-        assert status == 200 and len(data["checks"]) == 7 and data["obs_frame"] is False
+        assert status == 200 and len(data["checks"]) == 7 and data["captured"] is False
         assert data["clips"][0]["path"] == "2026-12-11/16-20-10_elim-x1_s10.mp4"
         assert get(port, "/api/preview.jpg")[1] == "image/jpeg"
         assert get(port, "/api/roi/elimination.jpg")[0] == 200
         assert get(port, "/api/roi/nope.jpg")[0] == 404
 
-        status, ctype, body = get(port, "/clips/2026-12-11/16-20-10_elim-x1_s10.mp4")
-        assert (status, ctype, body) == (200, "video/mp4", clip.read_bytes())
-        status, _, body = get(
-            port, "/clips/2026-12-11/16-20-10_elim-x1_s10.mp4", headers={"Range": "bytes=1-2"}
-        )
-        assert (status, body) == (206, b"li")
-        assert get(port, "/clips/secret.mp4")[0] == 404  # no sidecar
-        assert get(port, "/clips/../config.toml")[0] == 404
-        assert get(port, "/clips/%2E%2E/config.toml")[0] == 404
         assert get(port, "/api/status", host="evil.example")[0] == 403
     finally:
         server.shutdown()
         server.server_close()
-
-
-# --- recording source ----------------------------------------------------------------------
-
-
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
-def test_video_file_source(tmp_path: Path) -> None:
-    video = tmp_path / "v.mp4"
-    lavfi = "testsrc2=size=320x180:rate=30:duration=3"
-    args = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", lavfi, "-pix_fmt", "yuv420p", str(video)]
-    subprocess.run(args, check=True)
-    source = VideoFileSource(video, fps=5, start_s=1.0, realtime=False)
-    frames = list(source.frames())
-    assert len(frames) == pytest.approx(10, abs=1)
-    assert frames[0][0] == 1.0 and frames[1][0] == pytest.approx(1.2)
-    assert frames[0][1].shape == (180, 320, 3)
-
-    early = VideoFileSource(video, fps=5, realtime=False).frames()
-    next(early)
-    early.close()  # stops ffmpeg without raising

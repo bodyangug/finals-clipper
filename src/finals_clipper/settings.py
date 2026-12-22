@@ -3,8 +3,7 @@
 The file stays the one source of truth, comments and all: changes are written into it
 with tomlkit, which keeps everything it does not touch as it was. Nothing is written
 unless the whole file still validates, and the previous version is kept as
-`config.toml.bak`. The OBS password is not here: it lives in an environment variable
-(`userenv.py`).
+`config.toml.bak`.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from finals_clipper.config import (
     SAVE_HOTKEYS,
     AppConfig,
     ConfigError,
+    drop_retired,
     parse_config,
     read_config_text,
 )
@@ -39,7 +39,7 @@ class SettingsError(ValueError):
 class Setting:
     key: str  # dotted path in the TOML file, e.g. "clip.encode.cq"
     label: str
-    kind: str  # bool, int, float, text, path, paths, choice
+    kind: str  # bool, int, float, text, path, choice
     help: str = ""
     choices: tuple[tuple[str, str], ...] = ()  # (value, label)
     minimum: float | None = None
@@ -63,34 +63,15 @@ SECTIONS = (
                 "session.enabled",
                 "Работать с игрой",
                 "bool",
-                "Следить за игрой: запускать запись (OBS или встроенную), ловить события, резать "
-                "клипы.",
+                "Следить за игрой: держать буфер записи во время матча, ловить события, "
+                "сохранять клипы.",
             ),
             Setting(
-                "session.mode",
-                "Режим",
-                "choice",
-                "Живой: клипы из буфера повтора OBS через секунды после события, без "
-                "записи. Запись: OBS пишет матч целиком, клипы режутся после игры.",
-                choices=(("live", "живой (буфер повтора)"), ("record", "запись матчей")),
-                advanced=True,
-            ),
-            Setting(
-                "session.recorder",
-                "Чем захватывать игру",
-                "choice",
-                "OBS: его буфер повтора, OBS должен быть установлен и настроен. Встроенный: "
-                "приложение само снимает окно игры (видеокарта NVIDIA) и звук только игры, "
-                "OBS не нужен; пробный. Только в живом режиме. Включается после перезапуска.",
-                choices=(("obs", "OBS"), ("builtin", "встроенный, без OBS")),
-            ),
-            Setting(
-                "obs.save_hotkey",
+                "clip.save_hotkey",
                 "Клавиша сохранения момента",
                 "choice",
-                "Сохраняет последние секунды игры в клип. С OBS клавишу читает OBS: после "
-                "смены нажмите «Настроить OBS» при закрытом OBS. Со встроенным захватом её "
-                "читает клиппер, пока игра на переднем плане.",
+                "Сохраняет последние секунды игры в клип. Работает во время матча, пока игра "
+                "на переднем плане.",
                 choices=(("none", "нет"), *((k, k) for k in SAVE_HOTKEYS)),
             ),
             Setting(
@@ -104,14 +85,7 @@ SECTIONS = (
                 "session.dry_run",
                 "Пробный прогон",
                 "bool",
-                "Живой режим: только писать в журнал, какие клипы были бы сохранены.",
-                advanced=True,
-            ),
-            Setting(
-                "session.delete_source",
-                "Удалять запись после нарезки",
-                "bool",
-                "Режим записи: запись матча удаляется, когда клипы из неё вырезаны.",
+                "Только писать в журнал, какие клипы были бы сохранены.",
                 advanced=True,
             ),
             Setting(
@@ -132,8 +106,8 @@ SECTIONS = (
                 "app.developer",
                 "Режим разработчика",
                 "bool",
-                "Показывает записи матчей и их разметку, что видит детектор, все настройки "
-                "и config.toml целиком. Нужен для подстройки детектора.",
+                "Показывает, что видит детектор, все настройки и config.toml целиком. Нужен "
+                "для подстройки детектора.",
             ),
         ),
     ),
@@ -147,7 +121,7 @@ SECTIONS = (
                 "clip.hotkey_s",
                 "Клип по кнопке, секунд до нажатия",
                 "float",
-                "Живой режим: сколько видео до нажатия клавиши сохранения попадает в клип.",
+                "Сколько видео до нажатия клавиши сохранения попадает в клип.",
                 minimum=1,
                 maximum=85,
             ),
@@ -163,7 +137,7 @@ SECTIONS = (
                 "clip.keys",
                 "Схема клавиш и мыши",
                 "bool",
-                "Живой режим: во время матча, пока игра на переднем плане, запоминать нажатия "
+                "Во время матча, пока игра на переднем плане, запоминать нажатия "
                 "игровых клавиш и кнопок мыши (без перехвата, только для клипов). Схема видна "
                 "поверх клипа в плеере и на копии «Для Discord». Включается после перезапуска.",
             ),
@@ -198,10 +172,10 @@ SECTIONS = (
             ),
             Setting(
                 "clip.live_chain_s",
-                "Длина цепочки в живом режиме, с",
+                "Длина цепочки событий, с",
                 "float",
                 "Предел склейки от первого события: до + это + после должно влезать в "
-                "буфер повтора OBS (90 с).",
+                "буфер записи (90 с).",
                 minimum=0,
                 advanced=True,
             ),
@@ -216,7 +190,8 @@ SECTIONS = (
                 "clip.encode.codec",
                 "Сжатие клипов",
                 "choice",
-                "Между матчами и после игры клипы пережимаются на видеокарте. «Авто» берёт лучший "
+                "После выхода из игры большие клипы и клипы со схемой клавиш пережимаются на "
+                "видеокарте. «Авто» берёт лучший "
                 "кодек, который есть у видеокарты: AV1 на NVIDIA RTX 40, иначе HEVC или H.264 "
                 "(NVIDIA, AMD, Intel).",
                 choices=(
@@ -235,15 +210,6 @@ SECTIONS = (
                 "Шкала AV1: для HEVC и H.264 значение пересчитывается к тому же качеству.",
                 minimum=1,
                 maximum=51,
-            ),
-            Setting(
-                "clip.encode.between_matches",
-                "Сжимать между матчами",
-                "bool",
-                "Пока вы в меню игры, клипы прошедшего матча пережимаются сразу. Начался матч: "
-                "сжатие останавливается после текущего клипа. Выключено: только после выхода "
-                "из игры. Со встроенной записью клипы и так небольшие: они пережимаются, только "
-                "чтобы впечатать клавиши, и после выхода из игры.",
             ),
         ),
     ),
@@ -265,57 +231,13 @@ SECTIONS = (
                 "0 — без предела; сверх него уходят самые слабые.",
                 minimum=0,
             ),
-            Setting(
-                "review.recordings_dirs",
-                "Папки записей",
-                "paths",
-                "По одной на строку: их видео видны в разделе «Записи».",
-                advanced=True,
-            ),
-            Setting(
-                "storage.keep_days",
-                "Неразмеченные записи удалять через, дней",
-                "float",
-                "0 — не удалять по возрасту.",
-                minimum=0,
-                advanced=True,
-            ),
-            Setting(
-                "storage.max_gb",
-                "Все записи не больше, ГБ",
-                "float",
-                "0 — без предела.",
-                minimum=0,
-                advanced=True,
-            ),
         ),
     ),
     Section(
-        "OBS",
-        (
-            Setting("obs.host", "Адрес WebSocket", "text", advanced=True),
-            Setting("obs.port", "Порт WebSocket", "int", minimum=1, maximum=65535, advanced=True),
-            Setting(
-                "obs.process.manage", "Запускать и закрывать OBS самому", "bool", advanced=True
-            ),
-            Setting("obs.process.exe", "obs64.exe", "path", advanced=True),
-            Setting("obs.process.profile", "Профиль OBS", "text", advanced=True),
-            Setting("obs.process.collection", "Коллекция сцен OBS", "text", advanced=True),
-            Setting(
-                "obs.process.close_delay_s",
-                "Закрывать OBS через, с после игры",
-                "float",
-                minimum=0,
-                advanced=True,
-            ),
-        ),
-        note="Пароль WebSocket хранится не в файле, а в переменной Windows: см. ниже.",
-    ),
-    Section(
-        "Встроенная запись",
+        "Запись",
         (
             Setting(
-                "builtin.codec",
+                "recording.codec",
                 "Кодек",
                 "choice",
                 "Кодирует видеокарта NVIDIA, игре это почти ничего не стоит. HEVC — меньше "
@@ -327,7 +249,7 @@ SECTIONS = (
                 ),
             ),
             Setting(
-                "builtin.cq",
+                "recording.cq",
                 "Качество (CQ)",
                 "int",
                 "Меньше — лучше и больше. 23 почти не отличить от игры; клипы потом всё "
@@ -335,15 +257,15 @@ SECTIONS = (
                 minimum=1,
                 maximum=51,
             ),
-            Setting("builtin.fps", "Кадров в секунду", "int", minimum=24, maximum=240),
+            Setting("recording.fps", "Кадров в секунду", "int", minimum=24, maximum=240),
             Setting(
-                "builtin.audio",
+                "recording.audio",
                 "Звук игры",
                 "bool",
                 "Только звук самой игры: Discord, музыка и микрофон в клип не попадают.",
             ),
             Setting(
-                "builtin.buffer_s",
+                "recording.buffer_s",
                 "Буфер, с",
                 "float",
                 "Сколько секунд игры держится на диске (кусками по секунде).",
@@ -351,9 +273,8 @@ SECTIONS = (
                 advanced=True,
             ),
         ),
-        note="Работает, когда в «Сессии» выбран встроенный захват. Нужна видеокарта NVIDIA; "
-        "звук только игры — с Windows 11 (на Windows 10 клипы без звука). Изменения — после "
-        "перезапуска.",
+        note="Нужна видеокарта NVIDIA; звук игры — с Windows 11 (на Windows 10 клипы без "
+        "звука). Изменения — после перезапуска.",
     ),
     Section(
         "Захват",
@@ -365,13 +286,6 @@ SECTIONS = (
                 "Пороги подобраны под 30.",
                 minimum=1,
                 maximum=240,
-                advanced=True,
-            ),
-            Setting(
-                "review.hwaccel",
-                "Декодирование при сканировании",
-                "choice",
-                choices=(("cuda", "видеокарта (cuda)"), ("", "процессор")),
                 advanced=True,
             ),
         ),
@@ -399,12 +313,8 @@ def _get(obj: Any, key: str) -> Any:
 
 
 def _plain(value: Any) -> Any:
-    """A value as the page shows it: paths as text, lists of paths as lists of text."""
-    if value is None:
-        return None
-    if isinstance(value, list | tuple):
-        return [_plain(v) for v in value]
-    if isinstance(value, bool | int | float | str):
+    """A value as the page shows it: paths as text."""
+    if value is None or isinstance(value, bool | int | float | str):
         return value
     return str(value)
 
@@ -416,6 +326,7 @@ def read_settings(path: Path) -> dict[str, Any]:
         doc = tomlkit.parse(text).unwrap()
     except TOMLKitError:
         doc = {}
+    drop_retired(doc)  # an earlier version's file: its values under today's names
     defaults = _defaults()
     sections = []
     for section in SECTIONS:
@@ -423,8 +334,6 @@ def read_settings(path: Path) -> dict[str, Any]:
         for s in section.settings:
             in_file = _get(doc, s.key)
             value = in_file if in_file is not None else _get(defaults, s.key)
-            if s.kind == "choice" and value is None:
-                value = ""
             items.append(
                 {
                     "key": s.key,
@@ -444,7 +353,7 @@ def read_settings(path: Path) -> dict[str, Any]:
 
 
 def coerce(setting: Setting, value: Any) -> Any:
-    """The TOML value for what the page sent, or SettingsError. None: remove the key."""
+    """The TOML value for what the page sent, or SettingsError."""
     label = setting.label
     match setting.kind:
         case "bool":
@@ -476,17 +385,11 @@ def coerce(setting: Setting, value: Any) -> Any:
             if not text and not setting.allow_empty:
                 raise SettingsError(f"{label}: не может быть пустым")
             return text
-        case "paths":
-            if isinstance(value, str):
-                value = value.splitlines()
-            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-                raise SettingsError(f"{label}: ожидается список папок")
-            return [v.strip() for v in value if v.strip()]
         case "choice":
             allowed = [c[0] for c in setting.choices]
             if value not in allowed:
                 raise SettingsError(f"{label}: можно только {', '.join(map(repr, allowed))}")
-            return None if value == "" else value
+            return value
     raise SettingsError(f"{label}: неизвестный тип {setting.kind}")
 
 
@@ -511,12 +414,7 @@ def apply_changes(text: str, changes: dict[str, Any]) -> str:
             raise SettingsError(f"неизвестная настройка {key}")
         value = coerce(setting, raw)
         *parents, name = key.split(".")
-        table = _table(doc, parents)
-        if value is None:
-            if name in table:
-                del table[name]
-        else:
-            table[name] = value
+        _table(doc, parents)[name] = value
     return tomlkit.dumps(doc)
 
 

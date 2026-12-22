@@ -52,19 +52,6 @@ def test_own_row_is_seen_and_a_teammates_popup_is_not(rows: ScoreRow, height: in
     assert rows.score(scene(height, "ELIMINATION", WHITE), ELIM, height) < 0.5
 
 
-def test_seen_looks_at_frames_after_the_popup_appears(rows: ScoreRow) -> None:
-    asked: list[float] = []
-
-    def read(t: float) -> np.ndarray:
-        asked.append(round(t, 1))
-        return scene(1440, "ASSIST" if t > 10.5 else None, YELLOW)  # slides in late
-
-    assert rows.seen(read, ASSIST, 10.0, 1440)
-    assert asked == [10.3, 10.8]  # stops at the first frame that shows it
-    assert not rows.seen(read, REVIVE, 10.0, 1440)  # no row template: never own while dead
-    assert not rows.seen(lambda t: scene(1440, None, YELLOW), ELIM, 10.0, 1440)
-
-
 def test_from_files_refuses_a_missing_template(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="score-row template"):
         ScoreRow.from_files({ELIM: tmp_path / "missing.png"}, 0.65)
